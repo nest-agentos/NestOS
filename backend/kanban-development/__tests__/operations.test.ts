@@ -719,10 +719,10 @@ it('does not require a product acceptance checkbox to retry a proven source hand
  await f.run('accept','handoff-retry');expect(f.service.execute).toHaveBeenCalledOnce();
 });
 
-async function automaticAnalysisFixture(steps=['analyze','merge','accept','cleanup']){
+async function automaticAnalysisFixture(steps=['analyze','merge','accept','cleanup'],manualActions?:string[]){
  const f=await fixture(options=>{
   options.automatic=async()=>true;
-  options.deliveryPlan=async()=>({ordering:'configured',steps,acceptance:'source',acceptanceConfirmation:null});
+  options.deliveryPlan=async()=>({ordering:'configured',steps,manualActions,acceptance:manualActions?'runtime':'source',acceptanceConfirmation:null});
   options.cleanup=vi.fn(async()=>true);options.reportAutomatic=vi.fn();
   options.adapter.prepareOperation=vi.fn(async input=>({expectedSessionId:'original',expectedBranch:'main',submission:{id:input.id,source:{kind:'conversation',ownerId:'original',id:input.id}}}));
   options.adapter.readOperation=vi.fn(async job=>job.action==='analyze'?{...job.snapshot,summary:'No unresolved choices',conflicts:[]}:{schema:'nestos.kanban.operation-result/1',operationId:job.id,status:'succeeded',sourceVersion:job.snapshot.sourceVersion,targetVersion:job.snapshot.targetVersion,targetHead:'merged'});
@@ -1103,4 +1103,27 @@ it('uses a Session conflict proposal only after host publication supplies a veri
     await expect(advanceReviewJob(f.options,job)).resolves.toMatchObject({phase:'settled',state:'succeeded',result:output});
     expect(publishProposal).toHaveBeenCalledWith(expect.objectContaining({id:job.id}),proposal);
     expect(f.submission.start).toHaveBeenCalledOnce();
+});
+
+it('continues from separate merge and deployment receipts through automatic cleanup',async()=>{
+ const steps=['analyze','merge','build','deploy','accept','cleanup'];
+ const f=await automaticAnalysisFixture(steps,['merge','deploy']);
+ const read=f.options.adapter.readOperation!;
+ f.options.adapter.readOperation=vi.fn(async job=>job.action==='build'
+    ? {...f.result(job.id),status:'succeeded',evidence:{path:'artifact.json',sha256:'a'.repeat(64)}}
+    : job.action==='deploy'?{...f.result(job.id),status:'succeeded'}:read(job));
+ for(const action of ['merge','deploy']){
+    await scans(f.api);
+    const view=await f.api.itemOperations('board','task');
+    expect(view.automatic,JSON.stringify(view.automatic)).toMatchObject({state:'waiting-confirmation',stage:action});
+    expect(view.operations.find(row=>row.id==='build')?.followUp).toBeUndefined();
+    expect(view.operations.find(row=>row.id===action)).toMatchObject({enabled:true,state:'waiting-confirmation'});
+    await expect(f.run(action,'no-'+action)).rejects.toMatchObject({code:'OPERATION_CONFIRMATION_REQUIRED'});
+    await f.run(action,'approved-'+action,{confirmed:true});
+ }
+ await scans(f.api);
+ const final=await f.api.itemOperations('board','task');
+ expect(f.item.status,JSON.stringify([final.automatic,final.operations.map(row=>[row.id,row.state,row.code])])).toBe('completed');
+ expect(f.options.cleanup).toHaveBeenCalledOnce();
+ expect((await f.api.itemOperations('board','task')).automatic?.state).toBe('completed');
 });

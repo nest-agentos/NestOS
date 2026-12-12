@@ -10,14 +10,22 @@ import type {UserPermissionsApi} from './user-permissions-api';
 const helper = '/usr/local/libexec/nestos-firecracker/cells-manager.py';
 const id = z.string().regex(/^[a-z0-9][a-z0-9_.-]{0,63}$/);
 const operationId = z.string().uuid();
+const safeSegment = (value: string) => value.split('/').slice(1).every(part => part.length > 0 && part !== '.' && part !== '..');
+const hostPath = z.string().min(2).max(512).refine(v => v.startsWith('/') && !v.includes('\0') && !/[\r\n]/.test(v) && safeSegment(v));
+const guestPath = z.string().min(6).max(256).refine(v => (v.startsWith('/workspace/') || v.startsWith('/home/')) && !v.includes('\0') && !/[\r\n]/.test(v) && safeSegment(v));
+const subpath = z.string().min(1).max(256).refine(v => v.split('/').every(part => /^[a-zA-Z0-9_.-]+$/.test(part) && part !== '.' && part !== '..'));
+const subdirectory = z.object({path: subpath, readOnly: z.boolean()}).strict();
 const base = z.object({id, operationId, revision: z.string().regex(/^[a-f0-9]{64}$/)});
-const commands = z.discriminatedUnion('action', [
+const commands = z.union([
     base.extend({action: z.literal('start-host'), id: z.literal('firecracker-server')}).strict(),
     base.extend({action: z.enum(['enable','disable','start','stop'])}).strict(),
     base.extend({action: z.literal('upgrade'), upgrade: id}).strict(),
     base.extend({action: z.literal('layout'), layout: id}).strict(),
     base.extend({action: z.literal('resources'), vcpus: z.number().int().min(1).max(32),
         memoryMiB: z.number().int().min(128).max(65536)}).strict(),
+    base.extend({action: z.literal('directory'), clear: z.literal(true)}).strict(),
+    base.extend({action: z.literal('directory'), hostPath, guestPath, readOnly: z.boolean(),
+        subdirectories: z.array(subdirectory).max(32).optional()}).strict(),
 ]);
 class DriverError extends Error {}
 

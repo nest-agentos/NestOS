@@ -2455,26 +2455,60 @@ export class SessionWorkbench implements WorkspaceController {
             ? snapshot.projects.find(item => item.project.id === this.projectNavigation?.currentProject()?.project.id) : view?.project ?? undefined);
         return {...snapshot, project, loadPaths: project ? [projectConversationsPath(project.path, {recent: true})] : []};
     }
-    private async prepareResourceNavigation():Promise<ProjectNavigationView|undefined>{
-        const path=this.pendingNavigation?.path??this.active??this.initialResource;
-        if(!path||!path.startsWith('/')||!this.browser?.readDirectory||!this.projects)return;
-        if(path==='/')return this.preparedDirectoryNavigation(path, {});
-        const target=resolveBrowserTarget(path);
-        const directory = target.kind === 'project-conversations' || target.kind === 'folder' && path !== '/';
-        if(!directory&&target.kind!=='project-files'&&target.kind!=='project-draft'&&(target.kind!=='remote'||!target.nativeSessionId))return;
+    private initialSidebarDirectory(path: string): {directory: string; sessionId?: string} | undefined {
+        const target = resolveBrowserTarget(path);
+        if (['folder', 'project-conversations'].includes(target.kind)) return {directory: path};
+        if (target.kind === 'session') {
+            // Only the path queued after opening the manifest identifies the current Session folder.
+            const pending = this.pendingNavigation;
+            if (this.opening || pending?.path !== path || !pending.options.preserveProject) return;
+            return {directory: folderBrowserPath(browserTargetFolder(target, path)) || '/', sessionId: target.sessionId};
+        }
+        const supported = ['project-files', 'project-draft'].includes(target.kind) || target.kind === 'remote' && target.nativeSessionId;
+        if (supported) return {directory: folderBrowserPath(browserTargetFolder(target, path))};
+    }
+    private async prepareResourceNavigation(): Promise<ProjectNavigationView | undefined> {
+        const path = this.pendingNavigation?.path ?? this.active ?? this.initialResource;
+        if (!path?.startsWith('/') || !this.browser?.readDirectory || !this.projects) return;
+        if (path === '/') return this.preparedDirectoryNavigation(path, {});
+        const target = this.initialSidebarDirectory(path);
+        if (!target) return;
         if (this.opening && this.sources) return (await this.readNavigationSnapshot(path))?.navigation;
-        const started=performance.now(),operationId=randomUUID(),revision=this.navigationFiles!.revision;
-        try{
-            const projectId=this.projectNavigation?.currentProject()?.project.id??null;
-            const directoryPath = directory ? path : folderBrowserPath(browserTargetFolder(target, path));
-            const data=await this.browser.readDirectory(directoryPath,{projectId,includeAncestors:true});
-            if(this.closed||(this.pendingNavigation?.path??this.active??this.initialResource)!==path)return;
-            const stale=revision!==this.navigationFiles!.revision||data.directories.some(directory=>directory.stale);
-            this.directorySeeds?.seed(data.directories.map(directory=>({...directory,nodes:directory.nodes??(directory.entryIndices??[]).map(index=>data.nodes[index]),revision:this.navigationFiles!.revision,stale:stale||directory.stale})));
-            const navigation=data.navigation&&{...data.navigation,path};
-            sidebarLog.debug('project.navigation.prepare',{operationId,stage:'navigation.prepare',result:'success',count:data.directories.length,stale,revision,currentRevision:this.navigationFiles!.revision,sourceRevision:this.browser.fs.revision,preparedRevision:data.directories[0]?.revision,durationMs:Math.round(performance.now()-started)});
-            return stale ? undefined : navigation;
-        }catch(error){const code=(error as {code?:unknown})?.code;sidebarLog.warn('project.navigation.prepare',{operationId,stage:'navigation.prepare',result:'failure',code:typeof code==='string'&&/^[A-Z][A-Z0-9_]{0,79}$/.test(code)?code:'NAVIGATION_PREPARE_FAILED',durationMs:Math.round(performance.now()-started)});}
+        return this.prepareSidebarDirectory(path, target.directory, target.sessionId);
+    }
+    private async prepareSidebarDirectory(path: string, directory: string, sessionId?: string): Promise<ProjectNavigationView | undefined> {
+        const started = performance.now(), operationId = randomUUID(), revision = this.navigationFiles!.revision;
+        const generation = this.directorySeeds?.generation, selected = this.projectNavigation?.currentProject()?.project.id;
+        try {
+            const data = await this.browser!.readDirectory!(directory, {projectId: selected ?? null, includeAncestors: true});
+            if (!this.isSidebarTarget(path)) return;
+            const stale = generation !== this.directorySeeds?.generation || selected !== this.projectNavigation?.currentProject()?.project.id
+                || !this.matchesSidebarSnapshot(data, revision, path, sessionId);
+            this.directorySeeds?.seed(data.directories.map(item => ({...item, revision, stale,
+                nodes: item.nodes ?? (item.entryIndices ?? []).map(index => data.nodes[index])})));
+            sidebarLog.debug('project.navigation.prepare', {operationId, stage: 'navigation.prepare', result: stale ? 'superseded' : 'success',
+                count: data.directories.length, stale, revision, currentRevision: this.navigationFiles!.revision,
+                sourceRevision: this.browser!.fs.revision, preparedRevision: data.directories[0]?.revision, durationMs: Math.round(performance.now() - started)});
+            if (!stale && data.navigation) return {...data.navigation, path, ...(sessionId && {sessionId})};
+        } catch (error) {
+            this.logSidebarReadFailure(error, operationId, started);
+        }
+    }
+    private isSidebarTarget(path: string): boolean {
+        return !this.closed && this.visible && this.resourceNavigationVisible
+            && (this.pendingNavigation?.path ?? this.active ?? this.initialResource) === path;
+    }
+    private matchesSidebarSnapshot(data: SessionDirectoryView, revision: number, path: string, sessionId?: string): boolean {
+        if (revision !== this.navigationFiles!.revision || data.directories.some(item => item.stale)) return false;
+        // A transparent parent can expose the session via a navigation alias in the ancestor snapshot.
+        const matches = (node: FSNode) => (node.metadata.navigationTarget ?? node.path) === path;
+        return !sessionId || data.nodes.some(matches) || data.directories.some(item => item.nodes?.some(matches));
+    }
+    private logSidebarReadFailure(error: unknown, operationId: string, started: number): void {
+        const code = (error as {code?: unknown})?.code;
+        sidebarLog.warn('project.navigation.prepare', {operationId, stage: 'navigation.prepare', result: 'failure',
+            code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'NAVIGATION_PREPARE_FAILED',
+            durationMs: Math.round(performance.now() - started)});
     }
     private async readNavigationSnapshot(path: string, refresh = false, reads?: RefreshReads): Promise<SessionDirectoryView | undefined> {
         const started = performance.now(), operationId = randomUUID(), revision = this.navigationFiles!.revision, active = this.active;
@@ -2505,9 +2539,7 @@ export class SessionWorkbench implements WorkspaceController {
                 count:data.directories.length, durationMs:Math.round(performance.now() - started)});
             return stale ? undefined : data;
         } catch (error) {
-            const code = (error as {code?:string})?.code;
-            sidebarLog.warn('project.navigation.prepare', {operationId, stage:'navigation.prepare', result:'failure',
-                code:code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'NAVIGATION_PREPARE_FAILED', durationMs:Math.round(performance.now() - started)});
+            this.logSidebarReadFailure(error, operationId, started);
             if (refresh) throw error;
         }
     }

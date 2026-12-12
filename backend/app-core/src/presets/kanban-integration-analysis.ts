@@ -6,7 +6,8 @@ import type {DevelopmentReviewOptions} from './kanban-development-review';
 import {developmentWorkspace} from './kanban-development-workspace';
 import {managementBatch} from './kanban-management-snapshot';
 
-export const integrationAnalysisInstruction='Read the `integration-analysis` section via `session_context` and report the frozen integration plan. Its guidance is inline unless it lists separate guidance sections. If the operation has retry evidence, fix the reported rejection against the original task and acceptance criteria using the newly frozen snapshot. Conflict IDs must be unique tokens of 1–128 ASCII letters, digits, underscores, periods or hyphens. File paths belong in the path field.';
+export const integrationAnalysisInstruction='Read the `integration-analysis` section via `session_context` and report the frozen integration plan. Follow the inline or referenced guidance.';
+const analysisRules='If the operation has retry evidence, fix the reported rejection against the original task and acceptance criteria using the newly frozen snapshot. Conflict IDs must be unique tokens of 1–128 ASCII letters, digits, underscores, periods or hyphens. File paths belong in the path field.';
 
 export async function freezeIntegrationPreview(options:DevelopmentReviewOptions, id:string, projectId:string,snapshot:ReviewSnapshot) {
     const key='merge-preview:'+id,existing=await options.journal.get<GitIntegrationPreview>(key);
@@ -26,9 +27,9 @@ export function integrationAnalysisView(context:unknown,prompts:PromptBundle,pol
     const names=[entry,'workspace-rules.md','session-protocol.md','task-merge-post.md','session-learnings.md'];
     const guidance=Object.fromEntries(prompts.files.filter(file=>names.includes(file.name)).map(file=>[file.name,file.content]));
     const lookups={provenance:'commit-contexts',intentAndIdentity:['context','identity'],acknowledgments:'channel-status'};
-    const complete={guidance,operation,gitPreview,policy,lookups};
+    const complete={analysisRules,guidance,operation,gitPreview,policy,lookups};
     const analysis=new TextEncoder().encode(JSON.stringify(complete)).byteLength<=65536
-        ?complete:{guidanceSections:names,lookups,operationSection:'context',policySection:'policy',gitPreview};
+        ?complete:{analysisRules,guidanceSections:names,lookups,operationSection:'context',policySection:'policy',gitPreview};
     return {context:{...value,operation:{...operation,commitContexts}},
         sections:{'integration-analysis':analysis,'commit-contexts':commitContexts}};
 }

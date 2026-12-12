@@ -144,10 +144,10 @@ it('retries the same reserved round after board automation is enabled',async()=>
  expect(projected.managementTasks?.[0]).toMatchObject({id:root.id,reference:managementRef});
  await completeCoordination(f,root.id);
  const [child] = (await f.service.query('source',{parentId:root.id,view:'all'})).items;
- const executionRef = `KBLT-${board.number}-${child.number}`;
+ const executionRef = `KBLT-${board.number}-${child.number}#${child.subNumber}`;
  expect(await f.service.resolve(managementRef)).toMatchObject({itemId:root.id,reference:managementRef});
  expect(await f.service.resolve(executionRef)).toMatchObject({itemId:child.id,reference:executionRef});
- expect(await f.service.resolve(`KBT-${board.number}-${child.number}`)).toMatchObject({itemId:child.id,reference:executionRef});
+ expect(await f.service.resolve(`KBT-${board.number}-${child.number}#${child.subNumber}`)).toMatchObject({itemId:child.id,reference:executionRef});
  expect((await f.service.query('source',{search:executionRef,view:'all'})).items.map(item=>item.id)).toEqual([child.id]);
 });
 it('automatically isolates recurring work from a source board without AI collaboration',async()=>{

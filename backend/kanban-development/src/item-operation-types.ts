@@ -51,6 +51,7 @@ export interface ReviewAdapter {
 }
 export interface DeliveryPlan {ordering?:'configured';manualAfter?:string;manualActions?:string[];steps:string[];acceptance:'source'|'runtime';acceptanceLabel?:string;acceptanceConfirmation?:string|null}
 export interface ReviewOperationsOptions {
+    wake?():void;
     uncancellableActions?:string[];
     scopeId?:string;
     scopes?:OperationScopeProvider;
@@ -61,7 +62,7 @@ export interface ReviewOperationsOptions {
     cleanup?(board:string,item:string,id:string):Promise<boolean>;
     retryCleanup?:import('@nestos/kanban/integration').ReviewCleanupPorts['retryCleanup'];
     cleanupReview?:import('@nestos/kanban/integration').ReviewCleanupPorts['cleanupReview'];
-    reportAutomatic?(state:{id:string;boardId:string;itemId:string;step:number;waitingForUser?:boolean;code?:string;done?:boolean;handoff?:{boardId:string;itemId:string;at:number}}):Promise<void>;
+    reportAutomatic?(state:{id:string;boardId:string;itemId:string;step:number;revisionEpoch?:string;waitingForUser?:boolean;code?:string;done?:boolean;handoff?:{boardId:string;itemId:string;at:number}}):Promise<void>;
     report?(job: ReviewJob): Promise<void>;
     sessionResource?(sessionId: string): Promise<string | undefined>;
     /** The host has verified its direct-item projections require only board metadata. */

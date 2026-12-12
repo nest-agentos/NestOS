@@ -5,6 +5,6 @@ import type {DevelopmentWorkspaceRecord} from './kanban-development';
 export function compatibleRuntimeDelivery(process:GitProcess,record:DevelopmentWorkspaceRecord,proof:Parameters<typeof proveCompatibleGitDelivery>[2],previousVersion:string) {
     const saved=(record.context as {decision?:{snapshot?:{verificationLevel?:string;deliveryMode?:string;deliveryOptions?:{verificationLevel:string;deliveryMode:string}}}})?.decision?.snapshot;
     const choice=saved?.deliveryOptions??saved;
-    if(choice?.verificationLevel!=='none'||choice.deliveryMode!=='release')return Promise.resolve(undefined);
+    if(choice?.verificationLevel!=='none'||!['release','gated-release'].includes(choice.deliveryMode??''))return Promise.resolve(undefined);
     return proveCompatibleGitDelivery(process,record,proof,previousVersion);
 }

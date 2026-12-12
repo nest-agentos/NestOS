@@ -1,10 +1,10 @@
 import {t} from '@nestos/common';
 import {requireValue} from './errors';
-export interface DeliveryPlan {ordering?:'configured';manualAfter?:string;steps:string[];acceptance:'source'|'runtime';acceptanceLabel?:string;acceptanceConfirmation?:string|null}
+export interface DeliveryPlan {ordering?:'configured';manualAfter?:string;manualActions?:string[];steps:string[];acceptance:'source'|'runtime';acceptanceLabel?:string;acceptanceConfirmation?:string|null}
 export interface DeliveryItem {externalRefs?:Array<{system:string;id:string;revision?:string}>}
 export interface FrozenDeliveryPolicy {prompts:{files:Array<{name:string;content:string}>}}
 export interface DeliveryProfile extends DeliveryPlan {id:string;label:string;readOnly?:boolean}
-interface Policy {verificationLevel?:'full'|'quick'|'none';deliveryMode?:'release'|'source'|'build'|'build-cleanup';preferenceInstruction?:string;requireSplitJustification?:boolean;schema:1;profiles:DeliveryProfile[];instruction:string}
+interface Policy {verificationLevel?:'full'|'quick'|'none';deliveryMode?:'release'|'source'|'build'|'build-cleanup'|'gated-release';preferenceInstruction?:string;requireSplitJustification?:boolean;schema:1;profiles:DeliveryProfile[];instruction:string}
 const system='nestos-work-delivery';
 export function deliveryPolicy(policy:FrozenDeliveryPolicy):Policy|undefined {
     const content=policy.prompts.files.find(file=>file.name==='delivery-policy.json')?.content;if(!content)return;
@@ -22,11 +22,11 @@ export function deliveryProfile(policy:FrozenDeliveryPolicy,item:DeliveryItem):D
 /** Frozen decision choices override the default build without deployment or verification. */
 export function decisionDeliveryPolicy(policy:FrozenDeliveryPolicy,context:unknown):Policy|undefined {
     const base=deliveryPolicy(policy);if(!base)return;
-    const saved=(context as {decision?:{snapshot?:{deliveryOptions?:{verificationLevel?:'full'|'quick'|'none';deliveryMode?:'release'|'source'|'build'|'build-cleanup'};verificationLevel?:'full'|'quick'|'none';deliveryMode?:'release'|'source'|'build'|'build-cleanup'}}})?.decision?.snapshot;
+    const saved=(context as {decision?:{snapshot?:{deliveryOptions?:{verificationLevel?:'full'|'quick'|'none';deliveryMode?:'release'|'source'|'build'|'build-cleanup'|'gated-release'};verificationLevel?:'full'|'quick'|'none';deliveryMode?:'release'|'source'|'build'|'build-cleanup'|'gated-release'}}})?.decision?.snapshot;
     const snapshot=saved?.deliveryOptions??saved;
     const verificationLevel=snapshot?.verificationLevel??'none';
     const deliveryMode=snapshot?.deliveryMode??(snapshot?.verificationLevel===undefined?'build-cleanup':'release');
-    requireValue(['full','quick','none'].includes(verificationLevel)&&['release','source','build','build-cleanup'].includes(deliveryMode),'DELIVERY_PREFERENCES_INVALID');
+    requireValue(['full','quick','none'].includes(verificationLevel)&&['release','source','build','build-cleanup','gated-release'].includes(deliveryMode),'DELIVERY_PREFERENCES_INVALID');
     requireValue(verificationLevel==='none'||deliveryMode==='release','DELIVERY_PREFERENCES_INVALID');
     return {...base,verificationLevel,deliveryMode,instruction:base.preferenceInstruction??base.instruction};
 }
@@ -48,8 +48,13 @@ export function validateDeliveryDecomposition(policy:FrozenDeliveryPolicy,output
     const source=ancestors(terminal[0].key);
     requireValue(tasks.every(task=>task.executionProfile!.id!=='source'||task===terminal[0]||source.has(task.key))&&verifiers.every(task=>task.dependsOn.includes(terminal[0].key)),'DELIVERY_CHAIN_INVALID');
 }
+export function gatedDeliveryPlan<T extends DeliveryPlan>(plan:T):T {
+    const gates=new Set([...(plan.manualActions??[]),'merge','deploy']);
+    return {...plan,manualActions:plan.steps.filter(action=>gates.has(action))};
+}
 export function selectedDeliveryProfile(policy:FrozenDeliveryPolicy,item:DeliveryItem,context:unknown):DeliveryProfile|undefined {
     const profile=deliveryProfile(policy,item),selected=decisionDeliveryPolicy(policy,context);
+    if(profile&&selected?.deliveryMode==='gated-release')return gatedDeliveryPlan(profile);
     if(profile?.id==='release'&&selected?.deliveryMode==='source'){const source=selected.profiles.find(value=>value.id==='source');return source?{...source,acceptanceLabel:t('kanban.operationAcceptSource'),acceptanceConfirmation:t('kanban.operationConfirmSource')}:undefined;}
     if(profile?.id==='release'&&selected?.deliveryMode==='build-cleanup')return {...profile,ordering:'configured',steps:['analyze','merge','build','accept','cleanup'],acceptance:'source',acceptanceLabel:t('kanban.operationConfirmBuildReceipt'),acceptanceConfirmation:null};
     return profile?.id==='release'&&selected?.deliveryMode==='build'?{...profile,manualAfter:'build'}:profile;
@@ -69,5 +74,6 @@ export function repositoryDeliveryPlan(plans:DeliveryPlan[]):DeliveryPlan {
     const build=plans.some(plan=>plan.steps.includes('build')),deploy=plans.some(plan=>plan.steps.includes('deploy'));
     const manual=plans.some(plan=>plan.manualAfter==='build');
     const steps=manual?['build','analyze','merge',...deploy?['deploy']:[],'accept','cleanup']:['analyze','merge',...build?['build']:[],...deploy?['deploy']:[],'accept','cleanup'];
-    return {ordering:'configured',steps,acceptance:deploy?'runtime':'source',...(manual?{manualAfter:'build'}:{})};
+    const manualActions=steps.filter(action=>plans.some(plan=>plan.manualActions?.includes(action)));
+    return {ordering:'configured',steps,...(manualActions.length?{manualActions}:{}),acceptance:deploy?'runtime':'source',...(manual?{manualAfter:'build'}:{})};
 }

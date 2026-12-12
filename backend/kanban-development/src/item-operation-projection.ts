@@ -36,7 +36,7 @@ export function operation(context: Context, action: ReviewAction, active: boolea
     const autoFailed=action==='deploy'&&auto?.state==='failed'&&!job;
     const manual=context.deliveryPlan?.manualActions?.includes(action);
     const replacement=job?.action==='deploy'&&job.code===replacementMismatchCode?replacementRecovery(job):undefined;
-    return {...(action==='accept'&&job?.state==='failed'&&enabled?{runLabel:t('kanban.operationRetryVerification')}:{}),...(action==='merge'&&job?.state==='failed'&&enabled?{runLabel:t('kanban.operationRetryMerge')}:{}),...(action==='analyze'&&invalidated?{runLabel:t('kanban.operationReanalyzeMerge')}:{}),...(action==='build'?{runLabel:job?.state==='failed'?t('kanban.operationRetryBuild'):job?.state==='succeeded'?t('kanban.operationRebuild'):undefined,...((!context.deliveryPlan||!context.deliveryPlan.manualAfter&&context.deliveryPlan.steps.includes('deploy'))?{followUp:{action:'deploy',label:t('kanban.operationAutoDeploy'),confirmation:t('kanban.operationConfirmDeploy')}}:{})}:{}),...(action==='deploy'?{hideRun:!!auto&&auto.state!=='failed'&&!(job&&job.createdAt>=(built?.createdAt??0)&&job.state==='failed')}:{}),id: action, label: action==='accept'&&context.deliveryPlan?.acceptanceLabel||t(('kanban.operationAction.' + action) as Parameters<typeof t>[0]),
+    return {...(action==='accept'&&job?.state==='failed'&&enabled?{runLabel:t('kanban.operationRetryVerification')}:{}),...(action==='merge'&&job?.state==='failed'&&enabled?{runLabel:t('kanban.operationRetryMerge')}:{}),...(action==='analyze'&&invalidated?{runLabel:t('kanban.operationReanalyzeMerge')}:{}),...(action==='build'?{runLabel:job?.state==='failed'?t('kanban.operationRetryBuild'):job?.state==='succeeded'?t('kanban.operationRebuild'):undefined,...((!context.deliveryPlan||!context.deliveryPlan.manualAfter&&!context.deliveryPlan.manualActions?.includes('deploy')&&context.deliveryPlan.steps.includes('deploy'))?{followUp:{action:'deploy',label:t('kanban.operationAutoDeploy'),confirmation:t('kanban.operationConfirmDeploy')}}:{})}:{}),...(action==='deploy'?{hideRun:!!auto&&auto.state!=='failed'&&!(job&&job.createdAt>=(built?.createdAt??0)&&job.state==='failed')}:{}),id: action, label: action==='accept'&&context.deliveryPlan?.acceptanceLabel||t(('kanban.operationAction.' + action) as Parameters<typeof t>[0]),
         state:action==='merge'&&invalidated&&(!job||job.phase==='settled')?'unavailable':action==='analyze'&&invalidated?(enabled?'ready':'unavailable'):autoPending?'running':autoFailed?'failed':action === 'accept' && !context.scoped&&context.item.status === 'completed' ? 'succeeded' : job?.phase !== undefined && job.phase !== 'settled' ? job.state : job?.state ?? (enabled ? manual || action === 'accept' || action === 'merge' ? 'waiting-confirmation' : 'ready' : 'unavailable'), enabled,
         ...(replacement||job?.state==='unknown'?{attention:{kind:'recovery' as const}}:action==='merge'&&plan?.conflicts.length?{attention:{kind:'choice' as const}}:{}),
         ...(replacement?{recovery:replacement}:job?.state==='unknown'&&job.phase==='submitting'?{recovery:{runId:job.id,label:t('kanban.operationReconcile'),
@@ -103,15 +103,24 @@ function retryLabel(action:string):{runLabel?:string} {
 }
 
 /** Present the coordinator's current ownership without changing the scheduler's action view. */
+function approvalProgress(view:KanbanItemOperations,status:NonNullable<KanbanItemOperations['automatic']>):KanbanItemOperations {
+    const receipt=view.operations.find(row=>row.id===status.stage&&row.runId);
+    if(receipt&&['failed','cancelled'].includes(receipt.state))
+        return {...view,automatic:{state:'blocked',stage:status.stage,code:receipt.code??'AUTOMATIC_STEP_FAILED'}};
+    if(receipt&&(receipt.progress||['running','unknown','cancelling','succeeded'].includes(receipt.state)))
+        return {...view,automatic:{state:'running',stage:status.stage}};
+    return view;
+}
 export function projectAutomaticOperation(view:KanbanItemOperations):KanbanItemOperations {
     const status=view.automatic;
+    if(status?.state==='waiting-confirmation')return approvalProgress(view,status);
     if(status?.state==='blocked'&&status.code&&status.code!=='OPERATION_SELECTION_REQUIRED'){
         return {...view,operations:view.operations.map(row=>row.id===status.stage&&['ready','failed','unavailable'].includes(row.state)
             ?{...row,state:'failed',code:status.code,...(row.enabled?retryLabel(row.id):{})}:row)};
     }
     if(status?.state!=='running')return view;
     return {...view,operations:view.operations.map(row=>{
-        if(row.id!==status.stage||row.comment||!['ready','waiting-confirmation'].includes(row.state))return row;
+        if(row.id!==status.stage||row.comment||row.fields?.length||!['ready','waiting-confirmation'].includes(row.state))return row;
         return {...row,state:'unavailable',enabled:false,confirmation:undefined,attention:undefined,
             fields:undefined,statusText:t(status.waitingForTarget?'kanban.operationAutomaticWaitingTarget':'kanban.operationAutomaticQueued')};
     })};

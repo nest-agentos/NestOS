@@ -26,7 +26,7 @@ UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
 ERROR = re.compile(r'(?:MANAGEMENT_CONNECTION|DIRECTORY|RESOURCE|INVALID_RESOURCE|REMOUNT|SERVICE_UPDATE|SERVICE_PACKAGE|SERVICE_SOURCE)_[A-Z_]+')
 HOST = 'firecracker-server'
 NETWORK = 'nestos-firecracker-network.service'
-ACTIONS = {'start-host', 'enable', 'disable', 'start', 'stop', 'upgrade', 'resources', 'layout'}
+ACTIONS = {'start-host', 'enable', 'disable', 'start', 'stop', 'upgrade', 'resources', 'layout', 'directory'}
 
 
 class Rejected(Exception):
@@ -69,8 +69,23 @@ def status(vm):
     return json.loads(command(FC, 'service', 'status', vm))
 
 
-def read_export(binding_id, config):
-    binding = config['bindings'][binding_id]
+def load_managed_bindings(config):
+    state_dir = config.get('state_dir')
+    if not state_dir:
+        return {}
+    path = Path(state_dir)/'managed-bindings.json'
+    if not path.is_file():
+        return {}
+    data = json.loads(path.read_text())
+    return {key: {'source': value['source'], 'target': value['target'], 'read_only': value.get('readOnly', False),
+                  'subdirectories': [{'path': item['path'], 'read_only': item.get('readOnly', False)}
+                                     for item in value.get('subdirectories', [])]}
+            for key, value in data.items()}
+
+
+def read_export(binding_id, config, managed=None):
+    binding = config.get('bindings', {}).get(binding_id) or (managed or {}).get(binding_id)
+    require(binding is not None, 'CELLS_BINDING_NOT_FOUND')
     src, dst = binding['source'], binding['target']
     if binding.get('subdirectories'):
         return [{'hostPath':src+'/'+entry['path'], 'guestPath':dst+'/'+entry['path'],
@@ -86,8 +101,9 @@ def fingerprint(value):
 def read_cell(vm, machine, rule, config):
     try:
         current = status(vm)
+        managed = load_managed_bindings(config)
         profile = config['profiles'][machine['profile']]
-        layouts = {layout:read_export(layout, config) for layout in rule.get('layouts', [])
+        layouts = {layout:read_export(layout, config, managed) for layout in rule.get('layouts', [])
                    if layout in profile.get('bindings', [])}
         directories = current['directories']
         active = current['machine'] or {}
@@ -97,8 +113,9 @@ def read_cell(vm, machine, rule, config):
                   'vcpus':resources.get('vcpus'), 'memoryMiB':resources.get('memory_mib'),
                   'maxVcpus':profile.get('max_vcpus', profile['vcpus']),
                   'maxMemoryMiB':profile.get('max_memory_mib', profile['memory_mib']),
-                  'directories':directories, 'exports':[row for key in directories for row in read_export(key, config)],
-                  'layouts':layouts, 'upgrades':sorted(rule.get('upgrades', {})),
+                  'directories':directories, 'exports':[row for key in directories for row in read_export(key, config, managed)],
+                  'layouts':layouts, 'managedRoots':config.get('managed_roots', []),
+                  'upgrades':sorted(rule.get('upgrades', {})),
                   'configurable':current['mode'] == 'resident' and current['rootDisk']['retained']}
         return {**result, 'revision':fingerprint(result)}
     except (Rejected, ValueError, KeyError, subprocess.TimeoutExpired):
@@ -171,10 +188,43 @@ def plan(request, current):
     if action == 'layout':
         require(request['layout'] in current['layouts'] and len(current['directories']) == 1, 'CELLS_LAYOUT_NOT_AUTHORIZED')
         return [FC, 'service', 'remount', vm, current['directories'][0], request['layout']]
+    if action == 'directory':
+        return directory_plan(request, current)
     if action == 'resources':
         validate_resources(request, current)
         return [FC, 'service', 'resize', vm, str(request['vcpus']), str(request['memoryMiB'])]
     return upgrade_plan(request, current)
+
+
+def directory_plan(request, current):
+    vm = request['id']
+    require(len(current['directories']) <= 1, 'DIRECTORY_LAYOUT_CONFLICT')
+    expected = current['directories'][0] if current['directories'] else '-'
+    if request.get('clear'):
+        require(expected != '-', 'DIRECTORY_LAYOUT_CONFLICT')
+        return [FC, 'service', 'directory', vm, expected, '--clear']
+    roots = [Path(root).resolve(strict=True) for root in current.get('managedRoots', [])]
+    require(bool(roots), 'DIRECTORY_NOT_AUTHORIZED')
+    host_path = Path(request['hostPath'])
+    require(host_path.is_absolute() and host_path.is_dir(), 'DIRECTORY_SOURCE_INVALID')
+    resolved = host_path.resolve(strict=True)
+    require(any(resolved == root or root in resolved.parents for root in roots), 'DIRECTORY_NOT_AUTHORIZED')
+    guest_path = request['guestPath']
+    require(guest_path.startswith(('/workspace/', '/home/')) and '..' not in Path(guest_path).parts, 'DIRECTORY_TARGET_INVALID')
+    mode = 'ro' if request.get('readOnly') else 'rw'
+    subs = [f"{item['path']}:{'ro' if item.get('readOnly') else 'rw'}" for item in request.get('subdirectories', [])]
+    return [FC, 'service', 'directory', vm, expected, str(resolved), guest_path, mode, *subs]
+
+
+def expected_exports(request):
+    if request.get('clear'):
+        return []
+    src, dst, ro = str(Path(request['hostPath']).resolve(strict=True)), request['guestPath'], bool(request.get('readOnly'))
+    subs = request.get('subdirectories') or []
+    if not subs:
+        return [{'hostPath': src, 'guestPath': dst, 'readOnly': ro}]
+    return sorted([{'hostPath': src + '/' + item['path'], 'guestPath': dst + '/' + item['path'],
+                    'readOnly': ro or bool(item.get('readOnly'))} for item in subs], key=lambda x: x['hostPath'])
 
 
 def upgrade_plan(request, current):
@@ -213,6 +263,9 @@ def verify(request, before, new):
         return new['state'] == 'stopped' and new['enabled'] == before['enabled']
     if action == 'layout':
         return new['directories'] == [request['layout']] and running(new) == running(before)
+    if action == 'directory':
+        actual = sorted(new['exports'], key=lambda x: x['hostPath'])
+        return actual == expected_exports(request) and running(new) == running(before)
     if action == 'resources':
         return (new['vcpus'],new['memoryMiB']) == (request['vcpus'],request['memoryMiB']) and running(new) == running(before)
     return running(new) == running(before) and new['enabled'] == before['enabled']

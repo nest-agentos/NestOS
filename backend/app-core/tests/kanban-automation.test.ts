@@ -305,9 +305,13 @@ it('retains one planning session while waiting for clarification and resumes the
     // Unrelated work must not invalidate this item's frozen planning definition.
     await f.command({type:'create-item',item:{id:'unrelated',title:'Other',responsibility:'Other',acceptance:'Other'}},reopened);
     vi.mocked(f.analysisOutput).mockResolvedValue({state:'succeeded',output:{ready:true,reason:'Confirmed scope',dependencies:[],estimate:{complexity:1,workUnits:1,durationMs:60000,confidence:'high'}}});
-    await f.scan(reopened);expect(f.executions()).toHaveLength(1);
+    await f.scan(reopened);expect(f.executions()).toHaveLength(2);
     expect(await reopened.planningSession!('board','first')).toMatchObject({analysisId:planningId,state:'completed'});
-    await f.scan(reopened);expect(f.executions()).toHaveLength(1);
+    const firstExecution=(await f.executionItem('first',reopened)).item.id;
+    await f.scan(reopened);
+    const dispatches=Object.values((await reopened.workflow('board')).dispatches);
+    expect(dispatches.filter(row=>row.itemId===firstExecution)).toHaveLength(1);
+    expect(new Set(f.executions().map(([id])=>id))).toEqual(new Set(dispatches.map(row=>row.id)));
 });
 
 it('recovers clarification projection conflicts without restarting the planning session',async()=>{
@@ -398,4 +402,83 @@ it('uses verified channel failure even while the parent call has not settled',as
  vi.mocked(f.calls.list).mockResolvedValue([]);await f.item('channel-completed');await f.scan();
  expect(await f.service.analysisStatus!('board','channel-completed')).toMatchObject({state:'blocked',code:'PLANNING_RESULT_MISSING'});
  expect(f.executions()).toHaveLength(0);
+});
+
+it('observes independent planners together and does not let a clarification stop the other plan',async()=>{
+    const f=await fixture(true);await f.item('clarify');await f.item('research');await f.item('implement');
+    let release!:()=>void;
+    const gate=new Promise<void>(resolve=>{release=resolve;});
+    vi.mocked(f.analysisOutput).mockImplementation(async id=>{
+        const item=promptData(f.submitted.get(id)!.request.source.text,'Snapshot').item;
+        if(item.id==='clarify'){await gate;return {state:'clarification',reason:'Needs a decision',handler:'parent'};}
+        return {state:'succeeded',output:{ready:true,reason:'Independent task',dependencies:[],estimate:{complexity:1,workUnits:1,durationMs:60000,confidence:'high'}}};
+    });
+    const scan=f.service.scan();
+    try{await vi.waitFor(()=>expect(f.analysisOutput).toHaveBeenCalledTimes(3));}finally{release();await scan;}
+    vi.setSystemTime(Date.now()+300001);await f.scan();
+    expect((await f.service.item('board','clarify')).task?.phase).toBe('waiting-input');
+    expect(f.executions()).toHaveLength(2);
+    expect(Object.values((await f.service.workflow('board')).plans).map(plan=>plan.rootItemId).sort()).toEqual(['implement','research']);
+    expect(f.calls.submitPreparedTaskCall).toHaveBeenCalledTimes(5);
+});
+
+async function recoverablePlan(completion:'automatic'|'manual'='automatic') {
+    const f=await fixture();await f.item('research');
+    await f.command({type:'append-record',record:{id:'decision',kind:'decision',title:'Decision',content:'Scope',rationale:'Checked',completion,itemIds:['research'],sources:[]}});
+    await f.command({type:'review-record',recordId:'decision',accept:true});
+    await f.command({type:'link-reference',itemId:'research',reference:{system:'nestos-decision-run',id:'run'}});
+    const snapshot=await f.service.record('board','decision');
+    await f.service.dispose();
+    const origin={sessionId:'native',turnId:'t1',operationId:'op1'},sessionId='retained';
+    const execution={...origin,status:'completed'};
+    const start=vi.fn(async()=>{throw Object.assign(new Error('PRIVATE'),{code:'TRANSPORT_LOST'});});
+    const inspect=vi.fn(async()=>({sessionId,outcome:'running' as const}));
+    f.options.collaboration={submission:{start,inspect},prepare:vi.fn()};
+    f.options.originalSession=vi.fn(async input=>({sessionId,nativeSessionId:origin.sessionId,target:input.request.expectedTarget!,
+        request:(id,text)=>({...input.request,expectedSessionId:sessionId,source:{...input.request.source,text},submission:{id,source:{kind:'conversation',id,ownerId:sessionId}},
+            overrides:{harnessConversation:{mode:'resume',bindingId:'retained',expectedBindingRevision:1,expectedGeneration:1}}})}));
+    let scopeId='';
+    f.options.sessionChannel=vi.fn(async()=>({scopeId,execution})) as never;
+    vi.mocked(f.analysisOutput).mockImplementation(async id=>{
+        scopeId=id;
+        await f.journal.update('development-workspace:'+id,old=>old??{channelId:id,projectId:'project',directory:'/work',context:{
+            decision:{sourceBoardId:'board',recordId:'decision',runId:'run',snapshot}}});
+        return {state:'blocked',handler:'self',code:'PLANNING_RESULT_MISSING',recoveryOrigin:origin};
+    });
+    return {f,start,inspect,execution};
+}
+
+it('resumes a confirmed planner in the original Harness and only inspects a lost continuation across restart',async()=>{
+    const {f,start,inspect}=await recoverablePlan();
+    const first=await f.open();disposers.push(()=>first.dispose());await first.scan();
+    expect(start).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledWith(expect.objectContaining({expectedSessionId:'retained',submission:expect.objectContaining({id:expect.stringMatching(/^plan-resume-/)}),
+        overrides:expect.objectContaining({harnessConversation:expect.objectContaining({mode:'resume',bindingId:'retained'})})}));
+    expect(f.executions()).toHaveLength(0);await first.dispose();
+    const reopened=await f.open();disposers.push(()=>reopened.dispose());await reopened.scan();
+    expect(inspect).toHaveBeenCalledWith(start.mock.calls[0][0]);expect(start).toHaveBeenCalledOnce();
+    vi.mocked(f.analysisOutput).mockResolvedValue({state:'succeeded',output:{ready:true,dependencies:[],reason:'Published after recovery',
+        estimate:{complexity:1,workUnits:1,durationMs:1000,confidence:'high'}}});
+    await f.scan(reopened);
+    expect(f.executions()).toHaveLength(1);expect(f.calls.submitPreparedTaskCall).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledOnce();
+});
+it.each(['manual','changed-turn','running','unbound'] as const)('requires positive authority and the exact retained planning turn (%s)',async mode=>{
+    const {f,start,execution}=await recoverablePlan(mode==='manual'?'manual':'automatic');
+    if(mode==='changed-turn')execution.turnId='newer';
+    if(mode==='running')execution.status='running';
+    if(mode==='unbound')vi.mocked(f.options.originalSession).mockRejectedValue(Object.assign(new Error('busy'),{code:'CONTINUATION_IN_USE'}));
+    const service=await f.open();disposers.push(()=>service.dispose());await service.scan();
+    expect(start).not.toHaveBeenCalled();expect(f.executions()).toHaveLength(0);
+    expect(await service.analysisStatus!('board','research')).toMatchObject({state:'blocked',code:'PLANNING_RESULT_MISSING'});
+});
+
+it('continues inspecting a frozen planning request without resolving a fresh target catalog',async()=>{
+    const f=await fixture();await f.item('research');
+    vi.mocked(f.analysisOutput).mockResolvedValue({state:'clarification',handler:'parent',reason:'Needs a decision'});
+    await f.service.scan();expect(f.calls.submitPreparedTaskCall).toHaveBeenCalledOnce();
+    vi.mocked(f.options.catalog).mockClear();
+    await f.service.scan();
+    expect(f.analysisOutput).toHaveBeenCalledTimes(2);
+    expect(f.calls.submitPreparedTaskCall).toHaveBeenCalledOnce();expect(f.options.catalog).not.toHaveBeenCalled();
 });

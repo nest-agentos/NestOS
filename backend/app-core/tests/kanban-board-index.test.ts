@@ -22,7 +22,7 @@ it('migrates legacy records once and reads only references belonging to the requ
     // Corrupt an unrelated source after migration: scoped reads and reopen must never parse it.
     await fs.meta.seq!.setEntry('/var/lib/kanban/automation.seq', 'review-operation:b', 'INVALID_JSON');
     expect(await journal.findForBoard('review-operation:', 'a', () => true)).toEqual([{key: 'review-operation:a', value: {boardId: 'a', itemId: 'task', phase: 'prepared'}}]);
-    expect(await fs.meta.seq!.getEntry(boardIndexPath, 'version')).toBe('1');
+    expect(await fs.meta.seq!.getEntry(boardIndexPath, 'version')).toBe('2');
     expect(await journal.findForBoard('record-runs:', 'child', () => true)).toHaveLength(1);
     await new KanbanAutomationJournal(fs, kanbanJournalOptions).open();
     expect(await journal.findForBoard('review-operation:', 'a', () => true)).toHaveLength(1);

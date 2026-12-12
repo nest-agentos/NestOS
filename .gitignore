@@ -92,5 +92,5 @@ localhost-recording*.json
 # Worktree-local dependency and bounded verification caches
 /.cache/
 
-# Python verification bytecode
-/tools/nestos-verification/__pycache__/
+# Python bytecode caches
+__pycache__/

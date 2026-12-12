@@ -132,3 +132,6 @@
 [submodule "libraries/vmmmanager"]
 	path = libraries/vmmmanager
 	url = https://github.com/nest-agentos/vmmmanager.git
+[submodule "mcp/bridge"]
+	path = mcp/bridge
+	url = https://github.com/Manimaran-tech/bridge.git

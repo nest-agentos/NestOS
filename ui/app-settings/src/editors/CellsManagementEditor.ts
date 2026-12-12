@@ -1,8 +1,10 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {CellCommand, CellReceipt, CellsManagement, ManagedCell, ManagedCellRow} from '@nestos/app-contracts';
-import {cellDirectories, directoryChanges} from './CellDirectories';
-import {CellsNodeUsersPanel, type CellsUsersPort} from './cells-users';
-import type {ProjectRemoteMountPort, RemoteFileSystemConfig} from '@nestos/app-contracts/services';
+import {cellDirectories, describeDirectoryCommand, directoryChanges} from './CellDirectories';
+import type {CellsIdentityOverview} from '@nestos/app-contracts/user-permissions';
+import type {CellsUsersPort} from './cells-users';
+import {CellsConnectionGroup, groupConnections, matchGroups} from './cells-connections';
+import type {ProjectRemoteMountPort} from '@nestos/app-contracts/services';
 import {BaseSettingsEditor, type EditorOptions} from '@nestos/ui-common-adapter';
 
 type Target = ManagedCell | Pick<ManagedCell, 'id' | 'revision'>;
@@ -16,7 +18,8 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
     private readonly status = element('p');
     private readonly refreshButton = button(t('cellsManagement.refresh'), () => void this.refresh());
     private readonly reconcile = button(t('cellsManagement.reconcile'), () => void this.complete(false));
-    private readonly panels = new Set<CellsNodeUsersPanel>();
+    private readonly others = element('section');
+    private groups: CellsConnectionGroup[] = [];
     private command?: CellCommand;
     private waiting = false;
 
@@ -30,15 +33,14 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         this.reconcile.hidden = true;
         const heading = element('header'); heading.className = 'cells-management__header';
         heading.append(element('h2', t('settings.pages.cellsManagement')), this.refreshButton);
-        page.append(heading, this.status, this.reconcile, this.rows, this.connections());
+        page.append(heading, this.status, this.reconcile, this.rows, this.others);
         this.container.replaceChildren(page);
         await this.refresh();
     }
 
     override async destroy() {
         this.lifetime.abort();
-        for (const panel of this.panels) panel.destroy();
-        this.panels.clear();
+        this.releaseGroups();
         await super.destroy();
     }
 
@@ -48,8 +50,9 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         const started = Date.now(), operationId = randomUUID();
         const signal = this.lifetime.signal;
         try {
-            const view = await this.service.list(signal);
-            if (!signal.aborted) this.renderInventory(view);
+            const [view, identities] = await Promise.all([this.service.list(signal),
+                this.users?.overview(signal).catch(() => undefined)]);
+            if (!signal.aborted) this.renderInventory(view, identities);
             log.debug('cells.loaded', {operationId, operation:'cells.list',stage:'read',result:'success',durationMs:Date.now()-started});
         } catch (error) {
             if (!signal.aborted) this.status.textContent = code(error);
@@ -57,43 +60,89 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         } finally {this.refreshButton.disabled = false;}
     }
 
-    private renderInventory(view: ManagedCellRow[]) {
-        const opened = new Set(Array.from(this.rows.querySelectorAll<HTMLDetailsElement>('details[open][data-cell-panel]'),
-            panel => panel.dataset.cellPanel));
-        this.rows.replaceChildren(...(view.length ? view.map(row => this.renderCell(row)) : [element('p', t('cellsManagement.empty'))]));
-        this.rows.querySelectorAll<HTMLDetailsElement>('details[data-cell-panel]').forEach(panel => {
-            if (opened.has(panel.dataset.cellPanel)) panel.open = true;
+    private releaseGroups() {
+        for (const group of this.groups) group.destroy();
+        this.groups = [];
+    }
+
+    private renderInventory(view: ManagedCellRow[], identities?: CellsIdentityOverview) {
+        const panels = (selector: string) => [...this.rows.querySelectorAll<HTMLDetailsElement>(selector),
+            ...this.others.querySelectorAll<HTMLDetailsElement>(selector)];
+        const opened = new Set(panels('details[open][data-cell-panel]').map(panel => panel.dataset.cellPanel));
+        this.releaseGroups();
+        const cells = view.filter((row): row is ManagedCell => !('code' in row));
+        const {groups, others} = this.assignGroups(cells);
+        const first = !this.rows.hasChildNodes() && cells.length === 1;
+        this.rows.replaceChildren(...(view.length ? view.map(row => this.renderCell(row, groups.get(row.id), identities)) : [element('p', t('cellsManagement.empty'))]));
+        this.renderOthers(others);
+        panels('details[data-cell-panel]').forEach(panel => {
+            if (opened.has(panel.dataset.cellPanel) || first && panel.dataset.cellPanel?.endsWith(':card')) panel.open = true;
         });
     }
 
-    private renderCell(row: ManagedCellRow) {
-        const section = element('section'); section.className = 'cells-management__row';
-        const title = element('h3', row.id);
-        if ('code' in row) {
-            if (!row.targets) section.append(title, element('p', row.code));
-            else {
-                const {id, revision} = row;
-                section.append(element('h3', t('cellsManagement.host')), element('p', hostMessage(row.code)),
-                    element('p', row.targets.join(' · ')));
-                if (revision) section.append(button(t('cellsManagement.startHost'),
-                    () => this.change({id, revision}, {action:'start-host'})));
-            }
-            return section;
+    private assignGroups(cells: ManagedCell[]) {
+        const deps = {remote: this.remote, users: this.users, signal: this.lifetime.signal};
+        let rest = groupConnections(this.remote);
+        const title = t('cellsManagement.usersAndProjects');
+        const groups = new Map<string, CellsConnectionGroup[]>();
+        for (const cell of cells) {
+            const split = matchGroups(rest, [cell.id, cell.service]);
+            rest = split.other;
+            groups.set(cell.id, split.own.map(nodes => this.track(new CellsConnectionGroup(nodes, deps, title))));
         }
-        const heading = element('header'); heading.className = 'cells-management__header';
-        const meta = element('div');
-        const state = element('span', stateLabel(row.state)); state.className = 'cells-management__state';
+        const others = rest.map(nodes => ({nodes, group: this.track(new CellsConnectionGroup(nodes, deps, title))}));
+        return {groups, others};
+    }
+
+    private track(group: CellsConnectionGroup) {
+        this.groups.push(group);
+        return group;
+    }
+
+    private renderOthers(others: Array<{group: CellsConnectionGroup; nodes: Array<{serverId?: string; name: string}>}>) {
+        this.others.className = 'cells-management__others';
+        const nodes = others.map(({group, nodes: members}) => {
+            const card = disclosure(members[0].serverId ?? members[0].name, 'other:' + (members[0].serverId ?? members[0].name) + ':card');
+            card.className = 'cells-vmm';
+            card.append(group.element);
+            card.ontoggle = () => { if (card.open) void group.load(); };
+            return card;
+        });
+        this.others.replaceChildren(...(nodes.length ? [element('h3', t('cellsManagement.otherConnections')), ...nodes] : []));
+    }
+
+    private renderCell(row: ManagedCellRow, groups: CellsConnectionGroup[] = [], identities?: CellsIdentityOverview) {
+        if ('code' in row) return this.renderNotice(row);
+        const card = disclosure('', row.id + ':card');
+        card.className = 'cells-vmm';
+        card.querySelector('summary')!.replaceWith(this.summary(row, cellUsers(row, groups, identities)));
+        card.append(this.lifecycle(row), cellDirectories(row, command => this.change(row, command)));
+        for (const group of groups) card.append(group.element);
+        if (!groups.length) card.append(element('p', t('cellsManagement.noUsersForVmm'), 'cells-vmm__hint'));
+        if (row.configurable) card.append(this.settings(row));
+        if (row.lastOperation) card.append(this.receiptPanel(row.lastOperation));
+        card.ontoggle = () => { if (card.open) for (const group of groups) void group.load(); };
+        return card;
+    }
+
+    private summary(row: ManagedCell, users: string) {
+        const head = element('summary', undefined, 'cells-vmm__summary');
+        const state = element('span', stateLabel(row.state), 'cells-management__state');
         state.dataset.state = row.state;
         if (row.enabled && row.state !== 'ready' && row.state !== 'failed') state.dataset.starting = 'true';
-        const titleRow = element('div'); titleRow.className = 'cells-management__title';
-        titleRow.append(title, state);
         const resources = [row.vcpus === null ? null : row.vcpus + ' vCPU', row.memoryMiB === null ? null : row.memoryMiB + ' MiB'];
-        const autostart = t(row.enabled ? 'cellsManagement.autostartOn' : 'cellsManagement.autostartOff');
-        meta.append(titleRow, element('p', resources.filter(Boolean).join(' · ') || '—'), element('p', autostart));
-        heading.append(meta, this.lifecycle(row));
-        section.append(heading, cellDirectories(row, layout => this.change(row, {action:'layout', layout})));
-        if (row.configurable) section.append(this.settings(row));
-        if (row.lastOperation) section.append(this.receiptPanel(row.lastOperation));
+        const meta = [...resources, t(row.enabled ? 'cellsManagement.autostartOn' : 'cellsManagement.autostartOff')].filter(Boolean);
+        head.append(element('strong', row.id), state, element('span', users, 'cells-vmm__users-line'),
+            element('span', meta.join(' · '), 'cells-vmm__meta'));
+        return head;
+    }
+
+    private renderNotice(row: Exclude<ManagedCellRow, ManagedCell>) {
+        const section = element('section', undefined, 'cells-management__row');
+        if (!row.targets) return (section.append(element('h3', row.id), element('p', row.code)), section);
+        const {id, revision} = row;
+        section.append(element('h3', t('cellsManagement.host')), element('p', hostMessage(row.code)), element('p', row.targets.join(' · ')));
+        if (revision) section.append(button(t('cellsManagement.startHost'), () => this.change({id, revision}, {action:'start-host'})));
         return section;
     }
 
@@ -133,86 +182,6 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
         panel.append(element('p', [receipt.code, receipt.operationId].join(' · ')));
         panel.open = ['failed','unknown'].includes(receipt.state);
         return panel;
-    }
-
-    private connections() {
-        const group = element('section');
-        group.append(element('h3', t('cellsManagement.connections')));
-        const nodes = this.remote?.connections().filter(node => (node.protocol ?? 'cells') === 'cells') ?? [];
-        if (!nodes.length) group.append(element('p', t('cellsManagement.noConnections')));
-        const groups = new Map<string, RemoteFileSystemConfig[]>();
-        for (const node of nodes) {
-            const key = node.serverId ? 'server:' + node.serverId : 'connection:' + node.id;
-            const members = groups.get(key) ?? [];
-            members.push(node);
-            groups.set(key, members);
-        }
-        for (const members of groups.values()) group.append(this.connectionGroup(members));
-        return group;
-    }
-
-    private connectionGroup(nodes: RemoteFileSystemConfig[]) {
-        const details = element('details'), permissions = element('div');
-        const first = nodes[0];
-        const title = nodes.length === 1 ? first.name : (first.serverId ?? first.name) + ' · ' +
-            t('cellsManagement.connectionCount', {count:nodes.length});
-        details.className = 'cells-management__connections';
-        details.append(element('summary', title));
-        const connections = nodes.map(node => this.connection(node, details));
-        details.append(permissions);
-        let panel: CellsNodeUsersPanel | undefined;
-        details.ontoggle = () => {
-            if (panel) {panel.destroy(); this.panels.delete(panel); panel = undefined;}
-            if (!details.open || this.lifetime.signal.aborted) return;
-            panel = new CellsNodeUsersPanel(permissions, this.users);
-            this.panels.add(panel);
-            void Promise.all([panel.load(first, nodes), ...connections.map(load => load())]);
-        };
-        return details;
-    }
-
-    private connection(node: RemoteFileSystemConfig, details: HTMLElement) {
-        const overview = element('div'), actions = element('div');
-        actions.className = 'cells-management__controls';
-        const link = element('a', t('cellsManagement.connectionDetails'));
-        link.href = '#/toolbox/cells/' + encodeURIComponent(node.id);
-        const toggle = button(t(node.enabled === false ? 'cells.enable' : 'cells.disable'),
-            () => void this.toggleConnection(node.id, toggle, overview));
-        actions.append(element('strong', node.name), link);
-        if (this.remote?.setConnectionEnabled) actions.append(toggle);
-        details.append(actions, overview);
-        return () => this.loadProjects(node.id, overview);
-    }
-
-    private async toggleConnection(id: string, control: HTMLButtonElement, overview: HTMLElement) {
-        const signal = this.lifetime.signal, remote = this.remote;
-        const node = remote?.connections().find(value => value.id === id);
-        if (!node || !remote?.setConnectionEnabled || !window.confirm(t('cellsManagement.confirmConnection', {id:node.name}))) return;
-        const enabled = node.enabled === false, started = Date.now(), operationId = randomUUID();
-        const context = {operation:'cells.connection.toggle',operationId,stage:'commit'};
-        control.disabled = true;
-        try {
-            await remote.setConnectionEnabled(id, enabled, {signal, timeoutMs:5000});
-            if (signal.aborted) return;
-            log.info('cells.connection.changed',{...context,result:'success',durationMs:Date.now()-started});
-            control.textContent = t(enabled ? 'cells.disable' : 'cells.enable');
-            await this.loadProjects(id, overview);
-        } catch (error) {
-            if (!signal.aborted) overview.textContent = code(error);
-            log.warn('cells.connection.failed',{...context,result:'failure',code:code(error),durationMs:Date.now()-started});
-        } finally {control.disabled = false;}
-    }
-
-    private async loadProjects(id: string, host: HTMLElement) {
-        const signal = this.lifetime.signal;
-        if (!this.remote) return;
-        try {
-            const info = await this.remote.nodeOverview(id, {signal});
-            if (signal.aborted) return;
-            const list = element('ul');
-            for (const row of info.mounts) list.append(element('li', [row.projectName, row.root, access(row.access === 'ro')].join(' · ')));
-            host.replaceChildren(...(info.mounts.length ? [list] : []));
-        } catch (error) {if (!signal.aborted) host.textContent = code(error);}
     }
 
     private change(row: Target, input: Change) {
@@ -279,15 +248,24 @@ export class CellsManagementEditor extends BaseSettingsEditor<CellsManagement> {
     }
 }
 
+/** Lists users bound to the VMM; an unbound VMM belongs to the administrator. */
+function cellUsers(row: ManagedCell, groups: CellsConnectionGroup[], identities?: CellsIdentityOverview) {
+    const keys = [row.id, row.service, ...groups.map(group => group.serverId)];
+    const names = new Set((identities?.nodes ?? []).filter(node => keys.includes(node.serverId))
+        .flatMap(node => node.users.map(user => user.userId)));
+    return names.size ? [...names].join(', ') : t('cellsManagement.adminOwner');
+}
+
 function stateLabel(state: string) {
     if (state === 'ready') return t('cellsManagement.ready');
     if (state === 'stopped') return t('cellsManagement.stopped');
     return state;
 }
 
-function element<K extends keyof HTMLElementTagNameMap>(name: K, text?: string) {
+function element<K extends keyof HTMLElementTagNameMap>(name: K, text?: string, className?: string) {
     const node = document.createElement(name);
     if (text) node.textContent = text;
+    if (className) node.className = className;
     return node;
 }
 function button(text: string, click: () => void) {
@@ -320,7 +298,6 @@ function form(text: string, fields: HTMLElement[], apply: () => void) {
     node.append(...fields, submit); node.onsubmit = event => {event.preventDefault(); apply();};
     return {node, submit};
 }
-function access(readOnly: boolean) {return t(readOnly ? 'cellsManagement.readOnly' : 'cellsManagement.readWrite');}
 function code(error: unknown) {
     const message = error instanceof Error ? error.message : '';
     return /^[A-Z_]{3,80}$/.test(message) ? message : 'CELLS_MANAGEMENT_FAILED';
@@ -332,6 +309,8 @@ function confirmChange(row: Target, change: Change) {
     if (change.action === 'stop') return t('cellsManagement.confirmStop', {id});
     if (change.action === 'layout' && 'layouts' in row)
         return t('cellsManagement.confirmLayout', {id, layout:directoryChanges(row, change.layout)});
+    if (change.action === 'directory')
+        return t('cellsManagement.confirmDirectory', {id, summary:describeDirectoryCommand(change)});
     if (change.action === 'upgrade') return t('cellsManagement.confirmUpgrade', {id, version:change.upgrade});
     if (change.action === 'resources') return t('cellsManagement.confirmResources', {id, cpu:change.vcpus, memory:change.memoryMiB});
     return undefined;

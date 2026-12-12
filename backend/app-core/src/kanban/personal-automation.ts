@@ -50,7 +50,7 @@ export interface PersonalKanbanAutomationOptions extends TaskControlPorts {
     registerInstructionGate?(gate:(sessionId:string,input:import('@nestos/llm-session/contracts').SessionInstruction)=>Promise<boolean>):()=>void;
     executionResource?(sessionId:string,branch:string,board?:import('@nestos/kanban/contracts').KanbanBoard):Promise<string|undefined>;
     requiresItemResource?(board:KanbanBoard):boolean;
-    readAnalysisOutput?(id:string):Promise<import('@nestos/kanban/integration').KanbanAnalysisObservation|undefined>;
+    readAnalysisOutput?(id:string):Promise<import('../run/planning-channel').PlanningObservation|undefined>;
     onAnalysis?(input: {boardId: string; id: string; item: KanbanItem; target: import('@nestos/llm-flow/contracts').TargetRef; outcome: 'succeeded' | 'failed' | 'cancelled'; code?: string}): Promise<void>;
     prepareAnalysis?(input: {context?:unknown;reportActivity?(fact: WorkLogFact): Promise<void>; id: string; board: KanbanBoard; item: KanbanItem; target: import('@nestos/llm-flow/contracts').TargetRef}): Promise<{target: import('@nestos/llm-flow/contracts').TargetRef; instruction: string; contextRef?: unknown}>;
     validatePreparation?(reference: import('@nestos/kanban/contracts').KanbanExternalReference, options: Record<string, string>|undefined, board:KanbanBoard): void;
@@ -83,12 +83,12 @@ export function createPersonalKanbanAutomation(options:Options) {
         coordinate:taskCoordinator(options),
         controls:(board,service)=>scanTaskControls(kanbanControlOptions(options,options.journal),options.journal,board,service),
         drain:(board,service)=>drainBoardAnalyses(kanbanControlOptions(options,options.journal),options.journal,board,service),
-        analyze:async(board,item,service,active)=>{
+        analyze:async(board,item,service,active,commit)=>{
             await recoverAnalysis(options,board,item,service,active,async()=>{
-            const target=board.automation!.enabled?automationTarget(board.automation!.planner,await options.catalog()):undefined;
-            await analyzeItem({...options,decisionSource:options.service,prepareSession,active,readPlanningPrompt:board=>readGlobalPlanningPrompt(options.fs,board.automation?.preparationOptions?.profile??'development'),prepareAnalysis:options.prepareAnalysis?async input=>options.prepareAnalysis!({...input,
+            const resolveTarget=async()=>board.automation!.enabled?automationTarget(board.automation!.planner,await options.catalog()):undefined;
+            await analyzeItem({...options,commit,resolveTarget,decisionSource:options.service,prepareSession,active,readPlanningPrompt:board=>readGlobalPlanningPrompt(options.fs,board.automation?.preparationOptions?.profile??'development'),prepareAnalysis:options.prepareAnalysis?async input=>options.prepareAnalysis!({...input,
                 context:await workContext(options.journal,board,item,options.service),
-                reportActivity:fact=>options.workLog?.append(options.service,board.id,item.id,{...fact,actor:fact.actor??board.automation?.coordinator,dispatchId:input.id})??Promise.resolve()}) : undefined},board,item,target,service);
+                reportActivity:fact=>options.workLog?.append(options.service,board.id,item.id,{...fact,actor:fact.actor??board.automation?.coordinator,dispatchId:input.id})??Promise.resolve()}) : undefined},board,item,undefined,service);
             });
         },executor:context=>createExecutor(options,context,prepareSession)});
 }

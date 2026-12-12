@@ -52,3 +52,50 @@ it.each(['node'] as const)('bounds SQLite page payloads and retains totals and t
         expect(await db.getRecordField('/__vfs_namespace_journal__', 'intent')).toBeDefined();
     }
 });
+
+async function nodeSidecar() {
+    const root = await mkdtemp(join(tmpdir(), 'node-sqlite-sidecar-'));
+    cleanup.push(() => rm(root, { recursive: true, force: true }));
+    const file = join(root, 'index.db');
+    const db = await NodeSqliteSidecarDb.open(file);
+    cleanup.push(() => db.close());
+    const native = db as unknown as { db: import('@nestos/vfsdriver-local').RowDatabase; statements: Map<string, unknown> };
+    return { db, file, native };
+}
+
+it('uses WAL/FULL on node:sqlite and waits for a writer without blocking its commit', async () => {
+    const { db, native, file } = await nodeSidecar();
+    expect(db.durability).toBe('full');
+    expect(native.db.prepare('PRAGMA synchronous').get()).toMatchObject({ synchronous: 2 });
+    expect(native.db.prepare('PRAGMA journal_mode').get()).toMatchObject({ journal_mode: 'wal' });
+    expect(native.db.prepare('PRAGMA busy_timeout').get()).toMatchObject({ timeout: 0 });
+    await db.begin();
+    await db.setRecordField('/r', 'key', 'new');
+    const other = await NodeSqliteSidecarDb.open(file);
+    cleanup.push(() => other.close());
+    expect(await other.readTransaction(tx => tx.getRecordField('/r', 'key'))).toBeUndefined();
+    const pending = other.begin();
+    await db.commit();
+    await pending;
+    expect(await other.getRecordField('/r', 'key')).toBe('new');
+    await other.rollback();
+});
+
+it('bounds node:sqlite bindings and statement retention for large heterogeneous requests', async () => {
+    const { db, native } = await nodeSidecar();
+    const names = Array.from({ length: 33_000 }, (_, index) => 'k' + index);
+    await db.setRecordField('/r', 'k32999', 1);
+    expect(await db.getRecordFields('/r', names)).toEqual({ k32999: 1 });
+    for (let size = 1; size <= 130; size++) await db.getRecordFields('/r', names.slice(0, size));
+    expect(native.statements.size).toBe(128);
+});
+
+it('preserves the host startup diagnostic when an incompatible schema is detected', async () => {
+    const { native, file } = await nodeSidecar();
+    native.db.exec('UPDATE _schema_version SET version = 9999');
+    await expect(NodeSqliteSidecarDb.open(file)).rejects.toMatchObject({
+        code: 'DATABASE_SCHEMA_INCOMPATIBLE',
+        startupDiagnostic: { stage: 'storage.sidecar.initialize', database: file, code: 'DATABASE_SCHEMA_INCOMPATIBLE' },
+    });
+    expect(native.db.prepare('SELECT version FROM _schema_version').get()).toMatchObject({ version: 9999 });
+});

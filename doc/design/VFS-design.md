@@ -96,10 +96,14 @@ await source.dispose();
 3. 内容、metadata、assets、records、refs、搜索和事件共用路径/权限检查。返回节点及事件转换为当前虚拟路径，过滤来源外及被遮蔽的对象。
 4. `readablePaths` 可进一步限制可读子树，祖先仅作为导航目录可见。它由宿主设置，不是调用方可扩权的参数。
 5. 当前组合视图禁用 symlink/hardlink/device/watch，并拒绝 IO 路径中的链接。底层来源支持链接不等于 Session 可以使用链接。
-6. `capabilities` 是保守汇总；异构挂载需查询 `capabilitiesAt(path)`。seq/refs facade 在组合视图中存在，具体操作仍可能因来源不支持而失败，不能只检查属性存在。
+6. `capabilities` 汇总来源能力。所有来源都缺少某个记录端口时，组合视图省略对应的 `meta.seq` 或 `meta.refs`。混合挂载仍需按路径查询 `capabilitiesAt(path)`，单凭入口存在无法判断目标是否支持。
 7. `dispose()` 立即关闭新入口、取消订阅并等待在途操作完成。旧 IFile 和派生视图继续调用会失败；dispose 不删除数据或销毁共享来源。
 
-`createFileSystemSource()` 创建私有内存根，再将外部 backend 挂到 `/source`；bootstrap 的 `/etc`、`/dev` 不写入用户项目目录。返回的 owner 最终关闭来源 backend。应用关闭须先释放消费者，再释放来源。
+`createFileSystemSource()` 直接接收已授权的 `IStorageBackend` 或只提供文件能力的 `FileStorageBackend`。只提供文件的来源由内部适配，保留分页、范围读取、校验器与条件写入。函数创建私有内存根，将来源挂到 `/source`，初始化的 `/etc`、`/dev` 留在内存中。应用关闭时先释放消费者，再调用返回对象的 `dispose()` 关闭来源。
+
+只需当前目录的名称和类型时使用 `getChildren(path, {fields: 'entry'})`。遍历目录树可为 `walkTree` 设置 `limit`，回调返回 `false` 可停止后续分页。组合视图按路径段定位挂载和可见祖先，每次实际访问仍检查动态授权。搜索需要精确 `total` 时会遍历匹配范围，分页只限制保留的候选数量和返回节点的补充读取。需要所有子项的 `getChildren` 仍返回数组。大目录读取成本与限制见[读取性能记录](vfs-read-performance-review.md)。
+
+`discoverFiles` 对支持分页的来源逐页调用 `source.list`，保留宿主列表过滤。目录内的忽略文件并行读取，按 .gitignore、.mindosignore、.nestosignore 的顺序应用。默认最多遍历 10,000 项，包含子目录和被过滤的候选，按需用 `maxEntries` 调整。预算耗尽后继续遍历返回 `EFBIG`。
 
 内部 `DirectoryFS` 是可信目录适配器，`ScopedView` 只进行目录坐标转换；它不是独立授权服务。宿主不得将原始系统目录适配器交给受限 Session 来替代组合视图。
 
@@ -122,7 +126,7 @@ Session 默认只暴露 `/attachments`，显式授权后增加 `/workspace` 等�
 | 结构 | stat、list、mkdir、delete、rename |
 | 内容 | read → Uint8Array；write → FSNode |
 | 元数据 | updateMetadata、setTags、getAllTags |
-| 可选能力 | records、search、symlink/readlink、transaction |
+| 可选能力 | statType、listEntries、assertMutableSubtree、writeAtomic、replace、records、search、symlink/readlink、transaction |
 | 生命周期 | init、close |
 
 MemoryBackend 使用内存记录；IndexedDBBackend 使用 nodes/tags/records stores；LocalFSBackend 使用真实文件和 SQLite sidecar 元数据/records。LocalFS 的 `__tests__` 等目录保持原位置，不因名称前缀重定向到侧车。当前 IndexedDB schema 5 支持完整 v3/v4 数据库升级，补齐目录父路径和类型查询索引；更旧或缺失必需 store 的结构报错。SQLite schema 4 仍拒绝旧结构。
@@ -130,6 +134,16 @@ MemoryBackend 使用内存记录；IndexedDBBackend 使用 nodes/tags/records st
 宿主 backend 挂载和用户视图挂载是两层路由。引擎将系统路径转换成 backend-local path；DirectoryContext/SeqFileOps 对 records 同样使用该 backend 的本地坐标。跨后端操作不能因为虚拟路径相邻而获得原子性。
 
 没有 records 的目录来源不构造原生 seq/refs；ConfigService 可使用 JSON 文件。Kernel 必须要求真实的 transactionalSeqFiles，禁止用 JSON 整体覆盖降级成持久事务。
+
+同一后端的同路径追加、偏移写、创建及标签更新按顺序执行。可选的 `writeAtomic` 把单文件条件检查和发布交给后端。IndexedDB 在同一读写事务中完成更新。Node LocalFS 分块生成暂存文件，在 SQLite 写事务中复核来源版本后发布，遇到竞争返回 `ECONFLICT`。只有修订号条件写入的来源仍走 `replace`，继续执行原有创建和修订号条件。没有原生原子操作或修订号的旧驱动只能协调共享同一 backend 实例的调用，无法保证跨实例互斥。
+
+结构变更前，引擎检查祖先和子挂载。LocalFS 在 SQLite 快照内按路径范围分页检查固定布局元数据，IndexedDB 用只读事务分批检查选中子树。两者都在写事务内再次检查相关固定标记，遇到保护项返回 `EBUSY`。LocalFS 一旦持久化改名意图，就依照原有恢复流程读取该操作的回执。缺少布局端口的普通后端保留引擎逐项检查。
+
+删除非空目录须显式传入 `{recursive: true}`。默认非递归，内存、本地、IndexedDB 后端都会拒绝删除含有子项的目录，避免留下不可达的子项。
+
+`transferFileSystemEntry` 通过轻量目录项收集树，按文件复制原始字节和记录，再写入映射后的出站引用。强校验器与预读回执一致时只保留修订号，发布时带条件重读。跨来源移动删除前逐项复核目标的文件身份、强修订号或字节，以及已转移的记录和出站引用，随后复核源树。冲突保留源，已写入的目标项可能保留。多来源没有共同的原子提交，最后一次检查与删除之间仍存在竞争窗口。
+
+Node 本地普通文件的 `version` 是用于乐观锁相等比较的数字指纹，包含设备、文件标识、大小、修改时间和状态变更时间。旧的毫秒版本应在升级后重新读取。排序使用 `modifiedAt`，条件替换优先使用实际读取返回的 `revision`。其他宿主若未提供数字版本，LocalFS 仍以修改时间回退。
 
 ## 6. 文件事务与记录事务
 
@@ -139,11 +153,16 @@ MemoryBackend 使用内存记录；IndexedDBBackend 使用 nodes/tags/records st
 | --- | --- |
 | `driver.transaction(fn)` | 事件按提交重放/回滚丢弃；文件数据原子性取决于 backend，不凭函数名称保证回滚 |
 | `FileSystemView.transaction(scopePath, fn)` | 宿主显式限定挂载；要求来源声明 atomicFileTransactions；跨挂载拒绝 |
-| `meta.seq.transaction(fn)` | 同一受支持 records backend 内跨 SeqFile 的读写、CAS、increment、append 原子提交 |
+| `meta.seq.readTransaction(fn, scopePath?)` | 在同一后端的只读事务内组合多项读取 |
+| `meta.seq.transaction(fn, scopePath?)` | 同一受支持 records backend 内跨 SeqFile 的读写、CAS、increment、append 原子提交 |
 
 当前 Memory/IndexedDB/LocalFS 的普通文件 transaction 包装不提供跨操作文件 ACID；组合视图会拒绝不具备 atomicFileTransactions 的来源。底层单次 IndexedDB 操作的事务不等于多次文件操作的共同事务。
 
-SeqFile 事务只操作记录，不能混入普通文件写入并声称一起回滚。组合视图首次记录访问绑定事务来源，后续路径必须在同一挂载，并验证权限与生命周期。为避免 IndexedDB 在无关异步 IO 期间自动提交，事务内不做链接解析，支持链接的来源会被拒绝。
+SeqFile 事务只操作记录。单挂载组合视图可以省略第二个参数，多挂载组合视图须提供一个目标路径选择来源。嵌套视图逐层转换路径，访问其他挂载返回 `EXMOUNT`。事务回调结束后句柄失效。需要读后修改时在回调内使用 `tx.increment`、`tx.append` 或 `tx.compareAndSet`。事务内只等待相关存储操作，避免 IndexedDB 在外部异步工作期间自动提交。支持链接的来源会被拒绝。
+
+一次读取多文件的已知键可调用 `getEntriesMany`。引擎按路径及键去重，返回顺序和重复位置与请求一致，缺失项返回 `null`。同一后端复用一次读快照，驱动按存储上限拆成多批。键名遍历可使用 `@nestos/vfs-core/seq` 的 `seqKeys` 或 `seq.keys.page.v1`，需要值时用 `walkEntries` 的 `order: 'key'` 和排他游标 `after`。
+
+写入单文件的多项变更用 `seq.setEntries`。支持 `setRecordFields` 的驱动在一个事务内分批合并字段，其他驱动在事务内按序逐项写入。`setAllRecordFields` 仍表示整行替换。IndexedDB 的 `hasRecordNode` 在同一原生事务中查询节点主键，避免复制文件正文和改名竞争。LocalFS 沿用已有命名空间快照。显式记录事务可操作稀疏记录，调用方需要在同一挂载内维护记录所属路径。
 
 ```ts
 const seq = fs.meta.seq;

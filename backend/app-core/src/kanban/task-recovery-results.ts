@@ -1,3 +1,4 @@
+import {permitsRecovery} from './automatic-source';
 import {resumeTaskResultRecovery} from '@nestos/kanban/integration';
 import {workContext} from './work-context';
 import type {TaskRecoveryOptions} from './task-recovery-ports';
@@ -8,7 +9,6 @@ export async function resumeCompletedResults(options:TaskRecoveryOptions,ports:P
     await resumeTaskResultRecovery({journal:options.journal,service:options.service,active:ports.active,log:options.log,recover:ports.recoverTask,
         inspect:(board,item)=>ports.inspect(options,board,item),authorized:async(board,item)=>{
             const context=await workContext(options.journal,board,item,options.service);
-            return (context.decision?.snapshot as {completion?:string})?.completion==='automatic'&&!!context.decision
-                &&(await options.service.record(context.decision.sourceBoardId,context.decision.recordId)).status==='confirmed';
+            return permitsRecovery(options.service,context.decision);
         }});
 }

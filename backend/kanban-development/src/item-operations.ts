@@ -6,7 +6,7 @@ import {developmentDeliveryPolicy,releasableDevelopmentTarget} from './developme
 import {requireOperationAuthority,type OperationOrigin} from '@nestos/kanban/integration';
 import {operation,latestReviewJob as latest,projectAutomaticOperation} from './item-operation-projection';
 import type {ReviewContext as Context} from './item-operation-types';
-import {discoverOperationScopes} from './item-operation-discovery';
+import {discoverOperationScopes,operationGroups} from './item-operation-discovery';
 import {scanRetiredScope} from './item-operation-retirement';
 import {invalidateReviewAnalysis,prepareAutomaticReanalysis,reviewSnapshotChange} from '@nestos/kanban/integration';
 import {readOperationScopes,operationRequestOptions,scopedOperationOptions,scopedFinalizationStatus} from './item-operation-scopes';
@@ -14,7 +14,7 @@ import {finishReviewCleanup,registerReviewCleanup,requestReviewCleanupRetry,revi
 import {cancellationKey,pendingCancellation,cancellationSupported,requestCancellation,scanCancellations,type ReviewCancellation} from '@nestos/kanban/integration';
 import {operationDependencies,operationGroup,affectedOperations,effectiveOperationWaivers,projectOperationSkips,skipItemOperations,applySkipIntent} from './item-operation-skips';
 import {automaticDelivery,automaticDeliveryStatus} from '@nestos/kanban/integration';
-import {safeCode,journalCommand} from '@nestos/kanban/integration';
+import {safeCode,journalCommand,scanIndependentScopes} from '@nestos/kanban/integration';
 import {sha256HexSync, t} from '@nestos/common';
 import type {KanbanItemOperations, KanbanItemOperation, KanbanItemOperationRequest, KanbanItemOperationBinding, KanbanItem, KanbanSessionAssociation} from '@nestos/kanban/contracts';
 import {automationTarget, automationCatalog} from './automation-targets';
@@ -38,6 +38,7 @@ export function createItemOperations(input: ReviewOperationsOptions) {
         scoped=>load(scoped,board,item,false,snapshot).then(context=>view(scoped,context)).then(projectAutomaticOperation),snapshot);
     const write=async(board:string,request:KanbanItemOperationRequest|KanbanItemOperationBinding,work:(scoped:ReviewOperationsOptions)=>Promise<KanbanItemOperations>)=>{
         const result=await work(await operationRequestOptions(options,board,request));
+        options.wake?.();
         return request.scopeId?read(board,request.itemId):projectAutomaticOperation(result);
     };
     const createAutomatic=(scoped:ReviewOperationsOptions)=>automaticDelivery({...scoped,policy:developmentDeliveryPolicy,releasableTarget:(scope,state)=>releasableDevelopmentTarget(options,scope,state),handoff:scoped.scopes?.handoff,
@@ -70,15 +71,17 @@ export function createItemOperations(input: ReviewOperationsOptions) {
             await scanCancellations(options,()=>!stopped);
             for(const intent of await options.journal.get<Array<{key:string;board:string}>>('review-skip-intents')??[]){if(stopped)return;try{await applySkipIntent(options,intent.key,intent.board);}catch{/* The frozen intent retains its failure; other scopes must continue. */}}
             const registered=await options.journal.get<Array<{board:string;item:string;scopeId?:string}>>('review-operation-scopes')??[];
-            for (const scope of registered) {
+            await scanIndependentScopes(operationGroups(registered),async group=>{
+              for(const scope of group){
                 if (stopped) return;
                 const started=Date.now();let archived=false;try{
                 await queue(scope.board, scope.item, async () => {if(await scanRetiredScope(options,scope,advanceReviewJob)){archived=true;return;}const scoped=await scopedOperationOptions(options,scope.board,scope.item,scope.scopeId);const context = await load(scoped, scope.board, scope.item, false);
                     await recoverScopeJobs(scoped,context,()=>!stopped);
                 });
                 if(!stopped&&!archived&&scope.scopeId){const scoped=await scopedOperationOptions(options,scope.board,scope.item,scope.scopeId);await createAutomatic(scoped).scanScope(scope.board,scope.item);}
-                }catch(error){options.log({operationId:scope.scopeId??scope.item,stage:'operation.scope.scan',result:'failure',code:safeCode(error,'OPERATION_OBSERVATION_FAILED'),durationMs:Date.now()-started});}
-            }
+                }catch(error){options.log({operationId:scope.scopeId??scope.item,boardId:scope.board,itemId:scope.item,stage:'operation.scope.scan',result:'failure',code:safeCode(error,'OPERATION_OBSERVATION_FAILED'),durationMs:Date.now()-started});}
+              }
+            },4);
             await discoverOperationScopes(options,registered,()=>!stopped,(scoped,board,item)=>createAutomatic(scoped).scanScope(board,item));
             if(!stopped)await automatic.scan();
         },
@@ -264,7 +267,7 @@ async function run(options: ReviewOperationsOptions, board: string, request: Kan
     requireValue(entry.enabled, 'OPERATION_PREREQUISITE_REQUIRED');
     requireValue(request.comment===undefined,'OPERATION_REQUEST_INVALID');
     await requireOperationAuthority({...options,...developmentAuthority},context,request,origin);
-    requireValue(request.followUp===undefined||request.action==='build'&&request.followUp==='deploy'&&(!context.deliveryPlan||!context.deliveryPlan.manualAfter&&context.deliveryPlan.steps.includes('deploy')),'OPERATION_REQUEST_INVALID');
+    requireValue(request.followUp===undefined||request.action==='build'&&request.followUp==='deploy'&&(!context.deliveryPlan||!context.deliveryPlan.manualAfter&&!context.deliveryPlan.manualActions?.includes('deploy')&&context.deliveryPlan.steps.includes('deploy')),'OPERATION_REQUEST_INVALID');
     const input = await operationInput(options, context, request, origin), job = prior ?? (request.action === 'accept' ? await acceptanceJob(options, context, request)
         : await prepareReviewJob(options, context.board, context.item, context.settings, request, input,request.action==='analyze'?latest(context,'accept')?.snapshot.sourceVersion:undefined,latest(context,request.action as ReviewAction)));
     await options.journal.update<Array<{board: string; item: string;scopeId?:string}>>('review-operation-scopes', old => old?.some(row => row.board === board && row.item === request.itemId&&row.scopeId===options.scopeId) ? old : [...old ?? [], {board, item: request.itemId,...(options.scopeId?{scopeId:options.scopeId}:{})}]);

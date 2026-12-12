@@ -14,7 +14,8 @@ import { RECORD_PAGE_SQL, recordPageValues, decodeRecordPage, recordKeysQuery, R
  */
 
 import { invoke } from '@tauri-apps/api/core';
-import { PATH_DATA_EXISTS, movePathStatements, SCHEMA_VERSION } from '@nestos/vfsdriver-local';
+import { assertMutableMetadata, DELETE_SUBTREE, mergeRecordFields, PATH_DATA_EXISTS, movePathStatements, SCHEMA_VERSION } from '@nestos/vfsdriver-local';
+import type { OperationOptions } from '@nestos/vfs-core';
 import type { ISidecarDb, MetaExtRow } from '@nestos/vfsdriver-local';
 
 interface SidecarConnection {
@@ -167,6 +168,10 @@ export class TauriSqlSidecarDb implements ISidecarDb {
         );
     }
 
+    assertMutableSubtree(path: string, options?: OperationOptions) {
+        return assertMutableMetadata(path, (sql, values) => this.db.select(sql, values), options);
+    }
+
     async upsertMetaExt(row: MetaExtRow): Promise<void> {
         await this.db.execute(
             `INSERT INTO meta_ext (path, icon, device_handler, is_asset_dir, tags, metadata, extra)
@@ -183,7 +188,7 @@ export class TauriSqlSidecarDb implements ISidecarDb {
     }
 
     async deleteMetaExt(path: string): Promise<void> {
-        await this.db.execute("DELETE FROM meta_ext WHERE path = ? OR substr(path, 1, length(?) + 1) = ? || '/'", [path, path, path]);
+        await this.db.execute(DELETE_SUBTREE.metadata, [path, path, path]);
     }
 
     // ── tags ───────────────────────────────────────────────────────────────────
@@ -272,6 +277,10 @@ export class TauriSqlSidecarDb implements ISidecarDb {
         );
     }
 
+    setRecordFields(path: string, fields: Readonly<Record<string, unknown>>) {
+        return mergeRecordFields(path, fields, (sql, values) => this.db.execute(sql, values));
+    }
+
     async deleteRecordField(path: string, field: string): Promise<void> {
         await this.db.execute('DELETE FROM records WHERE path = ? AND field = ?', [path, field]);
     }
@@ -292,6 +301,10 @@ export class TauriSqlSidecarDb implements ISidecarDb {
 
     async clearRecordFields(path: string): Promise<void> {
         await this.db.execute('DELETE FROM records WHERE path = ?', [path]);
+    }
+
+    async clearRecordSubtree(path: string): Promise<void> {
+        await this.db.execute(DELETE_SUBTREE.records, [path, path, path]);
     }
 
     // ── health ─────────────────────────────────────────────────────────────────

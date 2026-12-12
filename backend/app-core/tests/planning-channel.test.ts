@@ -157,3 +157,25 @@ it('treats completed progress-only and resolved-only turns as missing results wi
   expect(await g.read()).toMatchObject({state:'succeeded'});
  } finally {warn.mockRestore();}
 });
+
+it('identifies only a completed native turn with exclusively self-handled errors for recovery',async()=>{
+    const f=fixture();f.report('issue','error','q',{payload:{handler:'self'}});
+    f.envelope.execution.status='running';expect((await f.read())?.recoveryOrigin).toBeUndefined();
+    f.envelope.execution.status='completed';
+    expect((await f.read())?.recoveryOrigin).toEqual({sessionId:'s',turnId:'q',operationId:'op-q'});
+    f.envelope.execution.sessionId='other';expect((await f.read())?.recoveryOrigin).toBeUndefined();
+    f.envelope.execution.sessionId='s';f.report('question','clarification','q',{payload:{handler:'self'}});
+    const pending=await f.read();expect(pending).toMatchObject({handler:'parent'});expect(pending?.recoveryOrigin).toBeUndefined();
+    const empty=fixture();expect((await empty.read())?.recoveryOrigin).toEqual({sessionId:'s',turnId:'q',operationId:'op-q'});
+});
+
+it('never accepts another operation in the same turn and checkpoints the verified acknowledgement once',async()=>{
+    const f=fixture();f.report('done','result','q',{payload:{ready:true}});
+    f.envelope.execution.operationId='other-operation';
+    expect(await f.read()).toMatchObject({state:'unknown',code:'PLANNING_RESULT_UNVERIFIED'});
+    expect(f.acks.size).toBe(0);
+    f.envelope.execution.operationId='op-q';
+    expect(await f.read()).toMatchObject({state:'succeeded'});
+    expect(await f.read()).toMatchObject({state:'succeeded'});
+    expect(f.remote.sessionChannel.mock.calls.filter(row=>row[1]==='acknowledge')).toHaveLength(1);
+});

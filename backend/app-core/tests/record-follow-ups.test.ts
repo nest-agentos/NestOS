@@ -77,3 +77,19 @@ it('keeps a closed group out of the conflict queue when a newer verified scope d
  saved['review-operation:old-merge']={phase:'submitting',state:'unknown'};
  expect((await projectClosedDevelopmentGroups(journal as never,'b',items)).get('group')).toMatchObject({phase:'error',reason:'OPERATION_SELECTION_REQUIRED'});
 });
+
+it('keeps the other approval actionable on a partial read failure and deduplicates shared targets',async()=>{
+ const pending={...page.items[0].progress,state:'waiting',reason:'GROUP_SETTLEMENT_PENDING'};
+ const records=['offline','merge','merge','deploy'].map((itemId,i)=>({...page.items[0],id:'d'+i,progress:{...pending,groupIds:[itemId]}}));
+ const journal={diagnostic:vi.fn()},read=vi.fn(async(_board:string,itemId:string)=>{
+    if(itemId==='offline')throw Object.assign(new Error('PRIVATE'),{code:'EIO'});
+    if(itemId==='deploy')return {state:'running' as const,stage:'deploy'};
+    return {state:'waiting-confirmation' as const,stage:'merge',confirmationId:'approval'};
+ });
+ const result=await recordFollowUps(journal as never,'source',{...page,items:records},read);
+ expect(read).toHaveBeenCalledTimes(3);
+ expect(result.items.map(record=>record.progress?.state)).toEqual(['checking','needs-action','needs-action','running']);
+ expect(result.items[1].progress?.followUps?.[0]).toMatchObject({requiresConfirmation:true,confirmationId:'approval'});
+ expect(result.items[3].progress?.followUps?.[0]).toMatchObject({phase:'deploy',state:'pending'});
+ expect(JSON.stringify(journal.diagnostic.mock.calls)).not.toContain('PRIVATE');
+});

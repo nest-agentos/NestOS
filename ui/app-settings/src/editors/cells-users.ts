@@ -1,4 +1,5 @@
 import {createModuleLogger, escapeHTML, randomUUID, t} from '@nestos/common';
+import {projectIdBase} from '@nestos/app-contracts';
 import type {RemoteFileSystemConfig} from '@nestos/app-contracts/services';
 import type {
     CellsIdentityManagement,
@@ -10,7 +11,7 @@ import type {
 
 const log = createModuleLogger('toolbox-cells-users');
 
-export type CellsUsersPort = Pick<CellsIdentityManagement, 'overview' | 'managedProjects' | 'listAssignments' | 'changeProject'>;
+export type CellsUsersPort = Pick<CellsIdentityManagement, 'overview' | 'managedProjects' | 'listAssignments' | 'changeProject' | 'listProjects'>;
 
 interface ResolvedNodeUsers {
     mode?: CellsIdentityNode['mode'];
@@ -23,7 +24,9 @@ export class CellsNodeUsersPanel {
     private readonly section = document.createElement('section');
     private readonly summaryEl = document.createElement('div');
     private readonly assignBox = document.createElement('div');
-    private readonly userSelect = document.createElement('select');
+    private readonly userTabs = document.createElement('div');
+    private readonly addForm = document.createElement('form');
+    private selectedUser = '';
     private readonly statusEl = document.createElement('p');
     private readonly resultEl = document.createElement('p');
     private readonly listEl = document.createElement('ul');
@@ -33,11 +36,11 @@ export class CellsNodeUsersPanel {
     private busy = false;
     private closed = false;
 
-    constructor(container: HTMLElement, private readonly port?: CellsUsersPort) {
+    constructor(container: HTMLElement, private readonly port?: CellsUsersPort, title = t('cells.users')) {
         this.section.className = 'cells-node__section cells-node__users';
         this.section.dataset.cellsUsers = '';
         const heading = document.createElement('h3');
-        heading.textContent = t('cells.users');
+        heading.textContent = title;
         this.statusEl.className = 'cells-node__hint';
         this.statusEl.setAttribute('role', 'status');
         this.resultEl.className = 'cells-node__feedback';
@@ -79,16 +82,28 @@ export class CellsNodeUsersPanel {
         this.assignBox.hidden = true;
         const toolbar = document.createElement('div');
         toolbar.className = 'cells-node__assignments-bar';
-        this.userSelect.setAttribute('aria-label', t('userPermissions.user'));
-        this.userSelect.dataset.cellsUserSelect = '';
-        this.userSelect.onchange = () => {
-            this.resultEl.textContent = '';
-            this.readAbort?.abort();
-            const controller = this.readAbort = new AbortController();
-            void this.loadSelectedUserProjects(controller.signal);
-        };
-        toolbar.append(this.userSelect);
-        this.assignBox.append(toolbar, this.resultEl, this.statusEl, this.listEl);
+        this.userTabs.className = 'cells-node__user-tabs';
+        this.userTabs.setAttribute('role', 'group');
+        this.userTabs.setAttribute('aria-label', t('userPermissions.user'));
+        this.userTabs.dataset.cellsUserSelect = '';
+        this.addForm.className = 'cells-node__add-project';
+        toolbar.append(this.userTabs);
+        this.assignBox.append(toolbar, this.resultEl, this.statusEl, this.listEl, this.addForm);
+    }
+
+    private selectUser(userId: string): void {
+        this.selectedUser = userId;
+        this.resultEl.textContent = '';
+        this.markSelectedUser();
+        this.readAbort?.abort();
+        const controller = this.readAbort = new AbortController();
+        void this.loadSelectedUserProjects(controller.signal);
+    }
+
+    private markSelectedUser(): void {
+        for (const tab of this.userTabs.querySelectorAll<HTMLButtonElement>('button')) {
+            tab.setAttribute('aria-pressed', String(tab.dataset.userId === this.selectedUser));
+        }
     }
 
     private renderStandalone(node: RemoteFileSystemConfig): void {
@@ -119,15 +134,21 @@ export class CellsNodeUsersPanel {
         const users = this.resolved.users;
         this.assignBox.hidden = !canManage || !users.length;
         if (this.assignBox.hidden) return;
-        const previous = this.userSelect.value;
-        this.userSelect.replaceChildren(...users.map(u => new Option(u.userId, u.userId)));
-        this.userSelect.value = users.some(u => u.userId === previous) ? previous : users[0]!.userId;
-        this.userSelect.hidden = users.length <= 1;
+        if (!users.some(u => u.userId === this.selectedUser)) this.selectedUser = users[0]!.userId;
+        this.userTabs.replaceChildren(...users.map(u => {
+            const tab = document.createElement('button');
+            tab.type = 'button'; tab.className = 'cells-node__user-tab'; tab.dataset.userId = u.userId;
+            tab.textContent = u.userId;
+            tab.onclick = () => this.selectUser(u.userId);
+            return tab;
+        }));
+        this.markSelectedUser();
     }
 
     private async loadSelectedUserProjects(signal: AbortSignal): Promise<void> {
-        const serverId = this.resolved.serverId, userId = this.userSelect.value;
+        const serverId = this.resolved.serverId, userId = this.selectedUser;
         this.listEl.replaceChildren();
+        this.addForm.replaceChildren();
         if (this.assignBox.hidden || !serverId || !userId) { this.statusEl.textContent = ''; return; }
         this.statusEl.textContent = t('userPermissions.loadingProjects');
         try {
@@ -135,6 +156,7 @@ export class CellsNodeUsersPanel {
             if (signal.aborted || this.closed) return;
             this.statusEl.textContent = projects.length ? '' : t('cells.userProjectsEmpty');
             this.listEl.replaceChildren(...projects.map(project => this.createProjectRow(userId, serverId, project)));
+            await this.renderAddProject(userId, serverId, projects, signal);
         } catch (error) {
             if (!signal.aborted && !this.closed) this.statusEl.textContent = failureMessage(error);
         }
@@ -180,9 +202,36 @@ export class CellsNodeUsersPanel {
         return row;
     }
 
+    private async renderAddProject(userId: string, serverId: string, assigned: CellsProjectAssignment[], signal: AbortSignal): Promise<void> {
+        if (!this.port?.listProjects) return;
+        const choices = await traced('projects', () => this.port!.listProjects!(userId, serverId, signal));
+        if (signal.aborted || this.closed) return;
+        const taken = new Set(assigned.map(project => project.serverProjectId));
+        const free = choices.filter(choice => !taken.has(choice.id));
+        if (!free.length) { this.addForm.replaceChildren(); return; }
+        const project = document.createElement('select'), access = document.createElement('select');
+        project.setAttribute('aria-label', t('cellsManagement.chooseProject'));
+        project.append(...free.map(choice => new Option(choice.name, choice.id)));
+        access.setAttribute('aria-label', t('userPermissions.access'));
+        const sync = () => {
+            const max = free.find(choice => choice.id === project.value)?.access ?? 'ro';
+            access.replaceChildren(new Option(t('userPermissions.readOnly'), 'ro'), ...(max === 'rw' ? [new Option(t('userPermissions.readWrite'), 'rw')] : []));
+        };
+        project.onchange = sync; sync();
+        const submit = document.createElement('button');
+        submit.type = 'submit'; submit.className = 'settings-btn'; submit.textContent = t('cellsManagement.addProject');
+        this.addForm.onsubmit = event => {
+            event.preventDefault();
+            const choice = free.find(item => item.id === project.value);
+            if (choice) void this.applyChange({userId, projectId: projectIdBase(choice.name, serverId), serverId,
+                serverProjectId: choice.id, access: access.value === 'rw' ? 'rw' : 'ro'});
+        };
+        this.addForm.replaceChildren(project, access, submit);
+    }
+
     private async applyChange(command: CellsProjectChange): Promise<void> {
         if (this.busy || this.closed) return;
-        this.busy = this.userSelect.disabled = this.listEl.inert = true;
+        this.busy = this.userTabs.inert = this.listEl.inert = this.addForm.inert = true;
         this.resultEl.textContent = t('userPermissions.savingProject');
         this.resultEl.dataset.error = 'false';
         try {
@@ -193,7 +242,7 @@ export class CellsNodeUsersPanel {
             this.resultEl.dataset.error = 'true';
             this.resultEl.textContent = failureMessage(error);
         } finally {
-            this.busy = this.userSelect.disabled = this.listEl.inert = false;
+            this.busy = this.userTabs.inert = this.listEl.inert = this.addForm.inert = false;
             if (!this.closed) {
                 const controller = this.readAbort = new AbortController();
                 await this.loadSelectedUserProjects(controller.signal);

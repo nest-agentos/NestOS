@@ -1,6 +1,6 @@
 import {currentDeliveryRecord} from './kanban-delivery-options';
 import {t} from '@nestos/common';
-import {decisionDeliveryPolicy,selectedDeliveryProfile,deliveryProfile,type DeliveryProfile as Profile} from '@nestos/git-delivery/policy';
+import {gatedDeliveryPlan,decisionDeliveryPolicy,selectedDeliveryProfile,deliveryProfile,type DeliveryProfile as Profile} from '@nestos/git-delivery/policy';
 import {savedManagementScopes} from './kanban-management-scope-catalog';
 import type {KanbanBoard,KanbanItem} from '@nestos/kanban/contracts';
 import type {KanbanAutomationJournal} from '@nestos/kanban/integration';
@@ -14,8 +14,12 @@ export function developmentDeliveryPlan(journal:KanbanAutomationJournal,service:
         const saved=dispatch?await journal.get<DevelopmentWorkspaceRecord>('development-workspace:'+dispatch.id):undefined;
         const record=saved?await currentDeliveryRecord(service,saved):undefined;
         const frozen=(record?.context as {delivery?:Profile}|undefined)?.delivery;
-        const updated=(record?.context as {decision?:{snapshot?:{deliveryOptions?:unknown}}})?.decision?.snapshot?.deliveryOptions;
-        if(updated&&record){const selected=selectedDeliveryProfile(record.policy,item,record.context);if(selected)return selected;}
+        const snapshot=(record?.context as {decision?:{snapshot?:import('@nestos/kanban/contracts').KanbanProjectRecord}})?.decision?.snapshot;
+        if(record&&(snapshot?.deliveryOptions??snapshot)?.deliveryMode==='gated-release'){
+            const plan=selectedDeliveryProfile(record.policy,item,record.context);
+            return plan??gatedDeliveryPlan(frozen??{ordering:'configured',steps:['analyze','merge','build','deploy','accept','cleanup'],acceptance:'runtime'});
+        }
+        if(snapshot?.deliveryOptions&&record){const selected=selectedDeliveryProfile(record.policy,item,record.context);if(selected)return selected;}
         if(frozen)return {...frozen,...(frozen.id==='source'?{acceptanceLabel:t('kanban.operationAcceptSource'),acceptanceConfirmation:t('kanban.operationConfirmSource')}:{})};
         return (record && recoverDeliveryPlan(record,item)) ?? {steps:['build','deploy','accept','analyze','merge','cleanup'],acceptance:'runtime'};
     };

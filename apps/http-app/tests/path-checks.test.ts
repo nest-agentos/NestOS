@@ -1,5 +1,5 @@
 import {afterEach, expect, it, vi} from 'vitest';
-import {mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, rename, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {PathChecks} from '../../node-host/src/storage/path-checks';
@@ -48,4 +48,42 @@ it('reports a non-empty directory deletion failure and preserves its contents', 
     await files.unlink(logical);
     await files.rmdir(directory);
     expect(await files.exists(directory)).toBe(false);
+});
+
+it('preserves private modes and authorized paths on whole-file replacement', async () => {
+    const {home, state, logical} = await fixture();
+    const files = new UserFiles(state, home, true), stagingDir = path.join(home, '.nestos/meta');
+    await mkdir(stagingDir, {recursive: true});
+    const name = 'z'.repeat(240), file = path.join(path.dirname(logical), 'nested', name);
+    await files.writeFile(file, Uint8Array.of(65).buffer, {stagingDir});
+    const parent = path.join(home, 'docs/nested');
+    expect(await readFile(path.join(parent, name), 'utf8')).toBe('A');
+    if (process.platform !== 'win32') {
+        expect((await stat(parent)).mode & 0o077).toBe(0);
+        expect((await stat(path.join(parent, name))).mode & 0o077).toBe(0);
+    }
+    await expect(files.writeFile(file, new ArrayBuffer(0), {stagingDir: tmpdir()})).rejects.toMatchObject({code: 'EACCES'});
+    expect(await readFile(path.join(parent, name), 'utf8')).toBe('A');
+});
+
+it('uses the authorized document mapping for staged patches, versions and range reads', async () => {
+    const {home, state, logical} = await fixture();
+    const files = new UserFiles(state, home, true);
+    const before = await files.statWithRevision(logical);
+    expect((await files.statMany([logical]))[0]?.version).toBe(before?.version);
+    const meta = path.join(home, '.nestos/meta');
+    await mkdir(meta, {recursive: true});
+    const patch = await files.stageFilePatch(logical, Uint8Array.of(33), {position: 'append', stagingDir: meta});
+    expect(patch.version).toBe(before?.version);
+    expect(patch.revision).toBe(before?.revision);
+    expect((await files.readDir(path.dirname(logical))).map(item => item.name)).toEqual(['a.txt']);
+    expect(await readFile(path.join(home, 'docs/a.txt'), 'utf8')).toBe('safe');
+    try { await patch.publish(); } finally { await patch.discard(); }
+    expect((await files.stat(logical))?.version).not.toBe(before?.version);
+    const range = await files.readFileRange(logical, 3, Number.MAX_SAFE_INTEGER);
+    expect(new TextDecoder().decode(range!)).toBe('e!');
+    if (process.platform !== 'win32') expect((await stat(path.join(home, 'docs/a.txt'))).mode & 0o077).toBe(0);
+    const privatePath = path.join(state, 'home/admin/.nestos/private');
+    await expect(files.stageFilePatch(privatePath, new Uint8Array(), {position: 'append'})).rejects.toMatchObject({code: 'EACCES'});
+    await expect(files.stageFilePatch(logical, new Uint8Array(), {position: 'append', stagingDir: tmpdir()})).rejects.toMatchObject({code: 'EACCES'});
 });

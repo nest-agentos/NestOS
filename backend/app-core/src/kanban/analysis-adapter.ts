@@ -1,3 +1,5 @@
+import {planningItems} from '../presets/kanban-planning-candidates';
+import {continuePlanning} from './planning-continuation';
 import {contextReferenceInstruction} from '../run/context-reference-instruction';
 import {workContext} from './work-context';
 import {transientOperationFailure} from '../run/operation-recovery';
@@ -12,10 +14,11 @@ import type {IndependentCallInput} from '@nestos/llm-session/contracts';
 import type {TargetRef} from '@nestos/llm-flow/contracts';
 import {requireValue} from './validation';
 import {developmentPrompts as defaults} from '../resources/catalog';
-export interface AnalysisOptions {
+export interface AnalysisOptions extends Partial<Pick<import('./personal-automation').PersonalKanbanAutomationOptions,'originalSession'|'collaboration'|'sessionChannel'|'readAnalysisOutput'>> {
+    commit?:<T>(write:()=>Promise<T>)=>Promise<T>;
+    resolveTarget?():Promise<TargetRef|undefined>;
     decisionSource?:Pick<KanbanService,'record'>;
     readPlanningPrompt?(board:KanbanBoard):Promise<string>;
-    readAnalysisOutput?(id:string):Promise<KanbanAnalysisObservation|undefined>;
     onAnalysis?: import('./personal-automation').PersonalKanbanAutomationOptions['onAnalysis'];
     prepareAnalysis?: import('./personal-automation').PersonalKanbanAutomationOptions['prepareAnalysis'];
     journal: KanbanAutomationJournal; calls: IndependentCallService; execution:Pick<IndependentCallExecutionReader,'inspect'>;
@@ -24,7 +27,7 @@ export interface AnalysisOptions {
 }
 /** Only NestOS request construction and execution observation live in this adapter. */
 export function analyzeItem(options:AnalysisOptions,board:KanbanBoard,item:KanbanItem,target:TargetRef|undefined,service:KanbanService):Promise<void> {
-    return coordinateAnalysis<TargetRef,IndependentCallInput>({journal:options.journal,active:options.active,log:options.log,retryable:transientOperationFailure,
+    return coordinateAnalysis<TargetRef,IndependentCallInput>({commit:options.commit,resolveTarget:options.resolveTarget,selectContext:planningItems,journal:options.journal,active:options.active,log:options.log,retryable:transientOperationFailure,
         inheritReferences:refs=>inheritWorkReferences(refs).filter(ref=>ref.system!=='nestos-work-delivery'),
         onSettled:options.onAnalysis?async input=>options.onAnalysis!({...input,target:input.request.request.expectedTarget!}):undefined,
         port:{
@@ -39,7 +42,7 @@ export function analyzeItem(options:AnalysisOptions,board:KanbanBoard,item:Kanba
     },board,item,target,service);
 }
 function analysisInput(board:KanbanBoard,item:KanbanItem,target:TargetRef,id:string,instruction=defaults['planning.md'],contextRef?:unknown):IndependentCallInput {
-    const items=board.items.map(({id,title,responsibility,acceptance,planning,status})=>({id,title,responsibility,acceptance,planning,status}));
+    const items=contextRef===undefined?board.items.map(({id,title,responsibility,acceptance,planning,status})=>({id,title,responsibility,acceptance,planning,status})):undefined;
     return {title:`${t('kanban.automationAnalysis')} · ${kanbanReference(board,item)} · ${item.title}`,
         request:{expectedSessionId:id,expectedBranch:'main',expectedTarget:target,target:{kind:target.kind,id:target.id,version:target.version},
             source:{kind:'composer',text:contextRef!==undefined?contextReferenceInstruction(contextRef,instruction):formatPromptSections([{title:'Instructions',content:instruction},{title:'Snapshot',content:{item,items,workTypes:board.workTypes??DEFAULT_KANBAN_WORK_TYPES,defaultWorkType:board.defaultWorkType??'task'}}]),attachments:[],values:{}},
@@ -47,8 +50,12 @@ function analysisInput(board:KanbanBoard,item:KanbanItem,target:TargetRef,id:str
 }
 async function inspectAnalysis(options:AnalysisOptions,id:string,input:IndependentCallInput,board:KanbanBoard,item:KanbanItem,service:KanbanService):Promise<KanbanAnalysisObservation> {
     const observed=await options.readAnalysisOutput?.(id);
+    if(observed?.recoveryOrigin)return continuePlanning({options,service,board,item,id,input},observed);
     if(observed&&observed.state!=='running'&&observed.state!=='succeeded')return observed;
     if(observed?.state==='succeeded')await validateDecisionSource(options.decisionSource??service,(await workContext(options.journal,board,item)).decision);
+    return inspectSubmission(options,input,observed);
+}
+async function inspectSubmission(options:AnalysisOptions,input:IndependentCallInput,observed?:KanbanAnalysisObservation):Promise<KanbanAnalysisObservation> {
     const pending={state:'running' as const};if(!options.active())return pending;
     const result=await options.execution.inspect(input);
     if(!options.active()||result.outcome==='running')return pending;

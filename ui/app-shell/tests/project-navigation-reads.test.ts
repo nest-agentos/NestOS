@@ -9,7 +9,7 @@ import { ProjectNavigation } from '../src/projects/ProjectNavigation';
 import { projectDreamResource, projectItems } from '../src/projects/navigation-policy';
 import { refreshDirectoryList } from '../src/workbench/directory-list';
 import { conversationResourcePath } from '@nestos/app-contracts';
-import type { DreamService } from '@nestos/app-contracts/services';
+import type { DreamService, SessionBrowserPort } from '@nestos/app-contracts/services';
 import { t } from '@nestos/common';
 import type { EditorOptions } from '@nestos/ui-common-adapter';
 
@@ -35,6 +35,48 @@ function holdProjectNavigation(projects: ProjectService, path: string) {
     });
     return {navigation, isReady: () => ready, release};
 }
+
+function observeSidebarReads(workbench: unknown, state: string, project: NonNullable<ReturnType<ProjectNavigation['currentProject']>>) {
+    const {browser, directorySeeds, projectNavigation} = workbench as {
+        browser: Required<Pick<SessionBrowserPort, 'fs' | 'readDirectory'>>;
+        directorySeeds: {readonly generation: number};
+        projectNavigation: ProjectNavigation;
+    };
+    const read = browser.readDirectory.bind(browser);
+    const directory = vi.spyOn(browser, 'readDirectory').mockImplementation(async (...args) => {
+        const snapshot = await read(...args);
+        if (state === 'event') vi.spyOn(directorySeeds, 'generation', 'get').mockReturnValue(directorySeeds.generation + 1);
+        if (state === 'project') vi.spyOn(projectNavigation, 'currentProject').mockReturnValueOnce(project);
+        return {...snapshot, directories: snapshot.directories.map(item => ({...item, stale: state === 'stale'}))};
+    });
+    return {directory, list: vi.spyOn(browser.fs.driver, 'getChildren')};
+}
+
+it.each(['fresh', 'stale', 'event', 'project'])('prepares the visible Session sidebar once and rejects stale directories (%s)', async state => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()}), root = await manager.openFileSystem('/');
+    const repository = new SessionRepository(root); await repository.init();
+    const {projects, files, mounts} = await projectServices(root, repository);
+    const project = await projects.create('Session sidebar'), folder = await projects.sessionFolder(project);
+    const id = await repository.createSession('Visible session', folder);
+    const sidebar = document.createElement('aside'), main = document.createElement('main'); document.body.append(sidebar, main);
+    const factory = async () => ({destroy() {}}) as never;
+    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory, fileFactory: factory,
+        hostContext: undefined, onSelect() {}, deferNavigation: true});
+    try {
+        await workbench.start();
+        const {directory, list} = observeSidebarReads(workbench, state, project);
+        await workbench.openResource(id);
+        expect(directory).not.toHaveBeenCalled();
+        await workbench.setNavigationVisible(true);
+        expect(directory).toHaveBeenCalledExactlyOnceWith(folderBrowserPath(folder), {projectId: null, includeAncestors: true});
+        expect(list.mock.calls.some(([path]) => path === '/' || path === folderBrowserPath(project.path))).toBe(state !== 'fresh');
+        expect(sidebar.textContent).toContain('Visible session');
+    } finally {
+        await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose();
+        sidebar.remove(); main.remove();
+    }
+});
 
 it('keeps all-project sidebar sessions after refresh and shares project rows with the directory', async () => {
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() }), root = await manager.openFileSystem('/');

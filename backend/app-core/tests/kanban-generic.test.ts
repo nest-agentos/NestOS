@@ -46,7 +46,7 @@ it('transfers work to a service and fences the previous human owner', async () =
     expect((await f.run({type: 'submit', itemId: 'request', token: moved.items.find(item=>item.id==='request')!.owner!.token, resultRef: 'record://result'}, robot)).items.find(item=>item.id==='request')!.status).toBe('completed');
 });
 it('counts assignee WIP by principal rather than missing agentId fields', async () => {
-    const f = await fixture(); await f.create('one'); await f.create('two'); await f.create('three');
+    const f = await fixture({policy:{requireEstimate:false,maxInProgressPerAssignee:1}}); await f.create('one'); await f.create('two'); await f.create('three');
     await f.run({type: 'claim', itemId: 'one'});
     await expect(f.run({type: 'claim', itemId: 'two'})).rejects.toThrow('ASSIGNEE_WIP_LIMIT');
     expect((await f.run({type: 'claim', itemId: 'two'}, robot)).items.find(i => i.id === 'two')?.owner?.id).toBe('robot');

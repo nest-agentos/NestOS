@@ -1,3 +1,4 @@
+import {automaticDecision} from './automatic-source';
 import {authorizeHarnessRecovery} from './task-harness-recovery';
 import {recurringAutomation} from './recurring-automation';
 import {cleanupExecutionSessions} from './cleanup-execution-sessions';
@@ -64,7 +65,7 @@ function personalExtensions(context:KanbanRuntimeContext,options:PersonalKanbanA
     const operations=options?.itemOperations?.({service,journal,workLog,log,automaticTarget:(_board,item)=>workProjectId(item),automatic:async(board,item)=>{
         const context=await workContext(journal,board,item);if(!context.decision)return false;
         const record=await service.record(context.decision.sourceBoardId,context.decision.recordId);
-        return record.status==='confirmed'&&(record.completion??'automatic')==='automatic';
+        return automaticDecision(record);
     },cleanup:async(board,item,id)=>{
         if(!await cleanupExecutionSessions(service,journal,options,board,item,id))return false;
         const rows=await resources.workResources?.(board,item,{inspect:true})??[];
@@ -77,8 +78,8 @@ function personalExtensions(context:KanbanRuntimeContext,options:PersonalKanbanA
         }
         return true;
     },reportAutomatic:async state=>{
-        await workLog.append(service,state.boardId,state.itemId,{stage:state.handoff?'automatic.handoff':state.done?'automatic.completed':state.waitingForUser?'automatic.waiting-review':'automatic.blocked',result:state.code&&state.code!=='OPERATION_CANCELLED'?'failure':'success',dispatchId:state.id,code:state.code});
-        if(state.waitingForUser)await events.journal.append('automatic-review:'+state.id,{type:'kanban.automatic.waiting-review',operationId:state.id,resourceId:'kanban:'+JSON.stringify(['personal:user-store',state.boardId,state.itemId]),notification:'info'});
+        await workLog.append(service,state.boardId,state.itemId,{stage:state.handoff?'automatic.handoff':state.done?'automatic.completed':state.waitingForUser?'automatic.waiting-review':state.code?'automatic.blocked':'automatic.progress',result:state.code&&state.code!=='OPERATION_CANCELLED'?'failure':'success',dispatchId:state.id,code:state.code});
+        if(state.waitingForUser)await events.journal.append('automatic-review:'+state.id+':'+state.step+':'+(state.revisionEpoch??'initial'),{type:'kanban.automatic.waiting-review',operationId:state.id,resourceId:'kanban:'+JSON.stringify(['personal:user-store',state.boardId,state.itemId]),notification:'info'});
         if(state.code&&state.code!=='OPERATION_CANCELLED')await events.journal.append('automatic:'+state.id+':'+state.code,{type:'kanban.automatic.blocked',operationId:state.id,resourceId:'kanban:'+JSON.stringify(['personal:user-store',state.boardId,state.itemId]),notification:'error'});
     }});setOperations(operations);
     const operationPlugins=[...operations?[createSoftwareDevelopmentPlugin(()=>operations)]:[],...options?.operationPlugins??[]];

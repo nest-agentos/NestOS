@@ -1,3 +1,4 @@
+import {replyDigest} from '../src/kanban/automatic-source';
 import {originalSession} from '../src/projects/original-execution-session';
 import {promptData} from './helpers/prompt-data';
 import {kanbanControlOptions} from '../src/kanban/control-adapter';
@@ -157,4 +158,27 @@ it('keeps host journal identities while Session rejects reuse of a control reque
     const reopened=new KanbanAutomationJournal(f.fs,kanbanJournalOptions);await reopened.open();
     await expect(controlCall(ports,reopened,'original','same-control','resume')).rejects.toMatchObject({code:'TASK_CONTROL_IDEMPOTENCY_CONFLICT'});
     expect(f.control).toHaveBeenCalledOnce();expect(await reopened.get('call-lifecycle:'+JSON.stringify(['original','same-control']))).toMatchObject({action:'pause',phase:'submitting'});
+});
+
+it('revalidates a pending automatic reply on recovery and never labels it as user authority',async()=>{
+    const f=await fixture(),dispatch=(await f.service.workflow('b')).dispatches.original;
+    await f.run({type:'observe-execution',dispatchId:'original',fence:dispatch.fence,outcome:'running',executionSessionId:'original-session'});
+    await f.run({type:'report-issue',itemId:'t',issue:{id:'problem',attemptId:'original',type:'error',handler:'self'}});
+    const request={itemId:'t',attemptId:'original',replyTo:'problem',operationId:'repair',content:'Fix the existing problem'};
+    const snapshot={title:'Confirmed',completion:'automatic'};
+    let manual=true,turnId='other';
+    vi.spyOn(f.service,'record').mockImplementation(async()=>({...snapshot,status:'confirmed',completion:manual?'manual':'automatic'}) as never);
+    await f.journal.update('development-workspace:original',()=>({projectId:'x1',channelId:'original',directory:'/work',
+        context:{decision:{sourceBoardId:'b',recordId:'decision',snapshot}}}));
+    await f.journal.update('task-auto-reply:repair',()=>({digest:replyDigest('b',request),turnId:'turn',sessionId:'native'}));
+    const enqueue=vi.fn(async()=>{}),options={calls:{list:async()=>[{receipt:{executionSessionId:'original-session'},input:{}}]},
+        sessionChannel:async()=>({scopeId:'original',execution:{status:'completed',sessionId:'native',turnId}}),enqueueTaskReply:enqueue,
+        originalSession:async()=>({sessionId:'original-session',nativeSessionId:'native',request:(id:string,text:string)=>({submission:{id},source:{text}})})};
+    const replies=taskReplies(f.service,f.journal,options as never);
+    await replies('b',request);expect(enqueue).not.toHaveBeenCalled();
+    manual=false;await replies.scan();expect(enqueue).not.toHaveBeenCalled();
+    turnId='turn';await Promise.all([replies.scan(),replies('b',request)]);
+    expect(enqueue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({source:{text:expect.stringContaining('## Automatic recovery instruction')}}));
+    expect(await f.journal.get('task-reply-index')).toEqual([]);
+    expect(await f.journal.get('task-reply-delivered:repair')).toBe(true);
 });

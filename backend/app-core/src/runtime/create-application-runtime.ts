@@ -1012,7 +1012,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                     prepareSession:async id=>{await initializeProjects();await prepareChildExecution(id);return recovery.acquireLater(id);}});
                 const archiveTemporary=archiveKanbanSession&&archiveTemporaryReviewSession({journal:context.journal,inspect:published.inspect,
                     archive:(sessionId,operationId)=>archiveKanbanSession(sessionId,operationId,true),log:context.log});
-                return createItemOperations({...context,scopes,supportsScopedRead:true,cleanupReview:input=>requestManagementCleanup({...developmentBindings,...context,client:()=>kanban,executionResource},input).then(()=>{}),cancelOperation:async(job,id)=>{const request=job.input!.request;const result=await controlCall({calls:independentCalls,callControl:(command,input)=>commandBus.execute(command,input),callCancel:(command,input)=>commandBus.execute(command,input)},context.journal,request.expectedSessionId!,id,'cancel',request.submission!.id);return result==='cancelled'?'cancelled':result==='unknown'?'unknown':'accepted';},deliveryPlan:scopes.deliveryPlan,
+                return createItemOperations({...context,scopes,wake:review.wake,supportsScopedRead:true,cleanupReview:input=>requestManagementCleanup({...developmentBindings,...context,client:()=>kanban,executionResource},input).then(()=>{}),cancelOperation:async(job,id)=>{const request=job.input!.request;const result=await controlCall({calls:independentCalls,callControl:(command,input)=>commandBus.execute(command,input),callCancel:(command,input)=>commandBus.execute(command,input)},context.journal,request.expectedSessionId!,id,'cancel',request.submission!.id);return result==='cancelled'?'cancelled':result==='unknown'?'unknown':'accepted';},deliveryPlan:scopes.deliveryPlan,
                 adapter:developmentReviewAdapter(review),
                 published,
                 submission: fileSubmission,
@@ -1163,16 +1163,16 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 const failures = results.filter(result => result.status === 'rejected');
                 if (failures.length) throw new AggregateError(failures.map(result => result.reason), 'KANBAN_SCAN_FAILED');
             }}, initialScan: deferKanbanInitialScan || kanbanIntegrations.length > 0 || !!developmentBindings || hasDreamSchedules || hasDreamOutbox || !!dreamRecompute, subscribeTick: tick => {
-                wakeKanban = tick;
-                const timer = setInterval(tick, 30_000); return () => {wakeKanban = () => {}; clearInterval(timer);};
+                const timer = setInterval(tick, 30_000); return () => clearInterval(timer);
             }, subscribeChanges: tick => {
+                wakeKanban = tick;
                 const stopSeq = systemFS.on('seq:committed', event => {if(event.payload.paths.some(path => path === '/var/lib/kanban/boards.seq' || path === DREAM_SCHEDULE_INDEX || path === DREAM_OUTBOX_INDEX)) tick();});
                 const stopRemote = remoteConnections?.onChange(change => {
                     if (change?.kind === 'status' || !dreamRecompute) return;
                     void dreamRecompute.noteChange().then(tick).catch(() => diagnostics.record({module: 'application', operation: 'dream.recompute.trigger', stage: 'persist',
                         result: 'failure', level: 'warn', code: 'DREAM_RECOMPUTE_TRIGGER_FAILED'}));
                 });
-                return () => {stopSeq(); stopRemote?.();};
+                return () => {wakeKanban = () => {}; stopSeq(); stopRemote?.();};
             },
             onSuccess: () => reportKanbanHealth(events), onError: async error => {diagnostics.record({module: 'application', operation: 'kanban.monitor', stage: 'scan', result: 'failure', level: 'warn', code: kanbanFailureCode(error)}); await reportKanbanHealth(events,error);}});
             roomArchives?.start();

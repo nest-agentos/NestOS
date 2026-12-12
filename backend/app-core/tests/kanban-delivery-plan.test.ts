@@ -87,3 +87,26 @@ it('keeps a repair dispatch with a frozen build-cleanup decision from falling ba
    ordering:'configured',steps:['analyze','merge','build','accept','cleanup'],acceptance:'source',
  });
 });
+
+it('preserves approval steps across contributor aggregation and decision amendments',()=>{
+ const context={decision:{snapshot:{deliveryOptions:{verificationLevel:'none',deliveryMode:'gated-release'}}}};
+ const plan=(id:string)=>selectedDeliveryProfile(policy,{externalRefs:[task('work',id).executionProfile]},context)!;
+ expect(kanbanVerificationMode({deliveryMode:'gated-release',verificationLevel:'none'})).toBe('gated-release');
+ expect(plan('source').manualActions).toEqual(['merge']);
+ expect(plan('release').manualActions).toEqual(['deploy','merge']);
+ const release=selectedDeliveryProfile(policy,{externalRefs:[task('work','release').executionProfile]},full)!;
+ expect(repositoryDeliveryPlan([release]).manualActions).toBeUndefined();
+ expect(repositoryDeliveryPlan([release,plan('source')]).manualActions).toEqual(['merge']);
+ expect(repositoryDeliveryPlan([plan('source'),plan('release')])).toMatchObject({
+  manualActions:['merge','deploy'],steps:['analyze','merge','build','deploy','accept','cleanup'],acceptance:'runtime'
+ });
+});
+
+it('retains both approval steps for repairs without a profile',async()=>{
+ const saved={policy,context:{decision:{sourceBoardId:'board',recordId:'decision',snapshot:{verificationLevel:'none',deliveryMode:'gated-release'}}}};
+ const plan=developmentDeliveryPlan({get:async()=>saved} as never,{
+   workflow:async()=>({dispatches:{repair:{id:'repair',itemId:'task',attempt:1}}}) as never,
+   record:async()=>({}) as never,
+ });
+ expect(await plan({id:'board'} as never,{id:'task'} as never)).toMatchObject({manualActions:['merge','deploy'],acceptance:'runtime'});
+});

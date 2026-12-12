@@ -1,9 +1,12 @@
 import { type IStorageBackend } from '@nestos/vfs-core';
 import { PathGuard } from './path-guard';
 
+const singlePath = new Set(['stat', 'statType', 'read', 'write', 'writeAtomic', 'replace', 'mkdir',
+    'delete', 'assertMutableSubtree', 'list', 'listEntries', 'chmod', 'readlink', 'updateMetadata', 'setTags']);
+
 /** Keep filesystem checks inside the daemon, beneath every domain service. */
 export function guardHostStorage(backend: IStorageBackend, root: string, strictPathChecks = true): IStorageBackend {
-    const guard = new PathGuard(root, strictPathChecks), singlePath = new Set(['stat', 'statType', 'read', 'write', 'mkdir', 'delete', 'list', 'listEntries', 'chmod', 'readlink', 'updateMetadata', 'setTags', 'replace']);
+    const guard = new PathGuard(root, strictPathChecks);
     return new Proxy(backend, { get(target, key) {
         const value = Reflect.get(target, key, target);
         if (key === 'close') return async () => {};

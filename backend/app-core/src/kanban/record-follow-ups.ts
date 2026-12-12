@@ -2,37 +2,62 @@ import {developmentDeliveryPolicy} from '@nestos/kanban-development';
 import type {KanbanItemSummary,KanbanRecordPage,KanbanTaskProjection} from '@nestos/kanban/contracts';
 import {deliveryStatus,recordFinalization,safeCode,type AutomaticDeliveryState,type KanbanAutomationJournal} from '@nestos/kanban/integration';
 import {randomUUID} from '@nestos/common';
-import {automaticDeliveryStatuses} from '@nestos/kanban/integration';
+import {automaticDeliveryStatuses,scanIndependentScopes} from '@nestos/kanban/integration';
 import {managementScopeKey,managementScopesKey,supersededManagementScopes,type ManagementScope} from '../presets/kanban-management-scope-catalog';
 
 /** Finalization facts supplement completion; they never reopen a settled task group. */
 const awaitingFinalization=(progress:import('@nestos/kanban/contracts').KanbanRecordProgress|undefined)=>
     progress?.state==='completed'||progress?.reason==='GROUP_SETTLEMENT_PENDING';
 
-export async function recordFollowUps(journal:KanbanAutomationJournal,board:string,page:KanbanRecordPage,status?:(board:string,item:string)=>Promise<import('@nestos/kanban/contracts').KanbanItemOperations['automatic']>):Promise<KanbanRecordPage> {
-    const targets=page.items.flatMap(record=>awaitingFinalization(record.progress)?(record.progress!.groupIds??[]).map(itemId=>({boardId:record.progress!.boardId??board,itemId})):[]);
-    if(!targets.length)return page;
-    const started=Date.now(),operationId=randomUUID();
-    let statuses:Awaited<ReturnType<typeof automaticDeliveryStatuses>>,readFailed=false;
-    try {
-        statuses=status?await Promise.all(targets.map(target=>status(target.boardId,target.itemId))):await automaticDeliveryStatuses(journal,targets,developmentDeliveryPolicy.steps);
-        journal.diagnostic({operationId,boardId:board,stage:'record.follow-ups.read',result:'success',count:targets.length,durationMs:Date.now()-started});
-    }catch(error){readFailed=true;const code=safeCode(error,'RECORD_FOLLOW_UPS_FAILED');journal.diagnostic({operationId,boardId:board,stage:'record.follow-ups.read',result:'failure',code,durationMs:Date.now()-started});statuses=targets.map(()=>({state:'blocked',stage:'unknown',code}));}
-    return {...page,items:page.items.map(record=>{
-            const progress=record.progress;
-            if(!progress||!awaitingFinalization(progress))return record;
-            const groups=new Set(progress.groupIds??[]);
-            const followUps=targets.flatMap((target,index)=>{
-                const status=statuses[index];
-                if(target.boardId!==(record.progress!.boardId??board)||!groups.has(target.itemId)||!status||status.state==='completed')return [];
-                return [{...target,state:readFailed?'unknown' as const:status.state==='blocked'?'blocked' as const:'pending' as const,phase:status.stage,
-                    ...(status.state==='waiting-confirmation'?{requiresConfirmation:true}:{}),...(status.code?{code:status.code}:{})}];
-            });
-            if(progress.reason==='GROUP_SETTLEMENT_PENDING'&&!followUps.some(row=>row.phase!=='cleanup'&&(row.state!=='pending'||row.requiresConfirmation)))return record;
-            return {...record,progress:recordFinalization(progress,followUps)};
-        })};
+type Target={boardId:string;itemId:string};
+type Status=import('@nestos/kanban/contracts').KanbanItemOperations['automatic'];
+type ReadStatus=(board:string,item:string)=>Promise<Status>;
+const targetKey=(target:Target)=>JSON.stringify([target.boardId,target.itemId]);
+async function readStatuses(journal:KanbanAutomationJournal,board:string,targets:Target[],read?:ReadStatus) {
+    const started=Date.now(),operationId=randomUUID(),failures=new Map<string,string>();
+    const statuses=new Map<string,Status>();
+    try{
+        if(read)await scanIndependentScopes(targets,async target=>{
+            try{statuses.set(targetKey(target),await read(target.boardId,target.itemId));}
+            catch(error){failures.set(targetKey(target),safeCode(error,'RECORD_FOLLOW_UPS_FAILED'));}
+        });
+        else{
+            const batch=await automaticDeliveryStatuses(journal,targets,developmentDeliveryPolicy.steps);
+            targets.forEach((target,index)=>statuses.set(targetKey(target),batch[index]));
+        }
+    }catch(error){
+        for(const target of targets)failures.set(targetKey(target),safeCode(error,'RECORD_FOLLOW_UPS_FAILED'));
+    }
+    const metrics={operationId,boardId:board,stage:'record.follow-ups.read',durationMs:Date.now()-started};
+    if(!failures.size)journal.diagnostic({...metrics,result:'success',count:targets.length});
+    for(const target of targets){
+        const code=failures.get(targetKey(target));
+        if(code)journal.diagnostic({...metrics,...target,result:'failure',code});
+    }
+    return {statuses,failures};
 }
-
+function followUp(target:Target,status:Status,error?:string):NonNullable<import('@nestos/kanban/contracts').KanbanRecordProgress['followUps']> {
+    if(error)return [{...target,state:'unknown',phase:'unknown',code:error}];
+    if(!status||status.state==='completed')return [];
+    const approval=status.state==='waiting-confirmation';
+    return [{...target,state:status.state==='blocked'?'blocked':'pending',phase:status.stage,
+        ...(approval?{requiresConfirmation:true,...(status.confirmationId?{confirmationId:status.confirmationId}:{})}:{}),
+        ...(status.waitingForTarget?{waitingForTarget:true}:{}),...(status.code?{code:status.code}:{})}];
+}
+export async function recordFollowUps(journal:KanbanAutomationJournal,board:string,page:KanbanRecordPage,status?:ReadStatus):Promise<KanbanRecordPage> {
+    const targets=page.items.map(record=>awaitingFinalization(record.progress)?
+        [...new Set(record.progress!.groupIds??[])].map(itemId=>({boardId:record.progress!.boardId??board,itemId})):[]);
+    const unique=new Map(targets.flat().map(target=>[targetKey(target),target]));
+    if(!unique.size)return page;
+    const {statuses,failures}=await readStatuses(journal,board,[...unique.values()],status);
+    return {...page,items:page.items.map((record,index)=>{
+        const progress=record.progress;
+        if(!progress||!awaitingFinalization(progress))return record;
+        const followUps=targets[index].flatMap(target=>followUp(target,statuses.get(targetKey(target)),failures.get(targetKey(target))));
+        if(progress.reason==='GROUP_SETTLEMENT_PENDING'&&!followUps.some(row=>row.phase!=='cleanup'&&row.phase!=='waiting-dependency'))return record;
+        return {...record,progress:recordFinalization(progress,followUps)};
+    })};
+}
 export async function projectManagementFinalization(
     boardId:string,itemId:string,task:import('@nestos/kanban/contracts').KanbanTaskProjection,
     read?: (board:string,item:string)=>Promise<import('@nestos/kanban/contracts').KanbanItemOperations['automatic']>,
@@ -50,8 +75,7 @@ export async function projectClosedDevelopmentGroups(journal:KanbanAutomationJou
     const ids=new Set(items.filter(item=>item.externalRefs?.some(ref=>ref.system==='nestos-software-reports')).map(item=>item.id));
     const result=new Map<string,Pick<KanbanTaskProjection,'phase'|'reason'>>();
     if(!ids.size)return result;
-    const keys=ids.size===1?[boardId,[...ids][0]]:[boardId];
-    const prefix='automatic-delivery:'+JSON.stringify(keys).slice(0,-1)+(ids.size===1?'':',');
+    const prefix=deliveryPrefix(boardId,ids);
     const saved=await readDevelopmentDelivery(journal,boardId,prefix,ids);
     if(!saved)return new Map([...ids].map(id=>[id,{phase:'unknown' as const,reason:'DELIVERY_STATUS_UNCONFIRMED'}]));
     const states=new Map<string,AutomaticDeliveryState[]>();
@@ -67,6 +91,10 @@ export async function projectClosedDevelopmentGroups(journal:KanbanAutomationJou
     return result;
 }
 
+function deliveryPrefix(boardId:string,ids:Set<string>) {
+    const keys=ids.size===1?[boardId,[...ids][0]]:[boardId];
+    return 'automatic-delivery:'+JSON.stringify(keys).slice(0,-1)+(ids.size===1?'':',');
+}
 async function readDevelopmentDelivery(journal:KanbanAutomationJournal,boardId:string,prefix:string,ids:Set<string>) {
     const started=Date.now(),operationId=randomUUID(),stage='closed-groups.delivery.read';
     try {

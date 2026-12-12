@@ -27,6 +27,9 @@ it('blocks symlink escapes, private metadata and traversal beneath the applicati
     await expect(storage.read('/escape/secret')).rejects.toMatchObject({ code: 'EACCES' });
     await expect(storage.read('/../secret')).rejects.toMatchObject({ code: 'EINVAL' });
     await expect(storage.read('/_meta/private')).rejects.toMatchObject({ code: 'EINVAL' });
+    await expect(storage.writeAtomic!('/_meta/private', new Uint8Array(), {createOnly: true})).rejects.toMatchObject({code: 'EINVAL'});
+    await expect(storage.assertMutableSubtree!('/__vfs_namespace_journal__')).rejects.toMatchObject({code: 'EINVAL'});
+    await expect(storage.writeAtomic!('/escape/secret', new Uint8Array(), {offset: 0})).rejects.toMatchObject({code: 'EACCES'});
 });
 
 it('serves a read snapshot while another Node connection has an uncommitted write', async () => {

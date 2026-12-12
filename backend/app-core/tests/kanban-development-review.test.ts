@@ -60,7 +60,7 @@ it('prepares merge analysis in the original logical Session and exact native con
     expect(request).toMatchObject({expectedSessionId: 'original-session', expectedTarget: f.target, overrides: {branchMode: 'continue', harnessConversation: {mode: 'resume', bindingId: 'binding', expectedBindingRevision: 7, expectedGeneration: 2}}});
     expect(request.source).toMatchObject({kind: 'composer', text: expect.stringContaining('`integration-analysis`')});
     expect(f.channels.channel).toHaveBeenCalledWith('project','open',expect.objectContaining({scopeId:'analysis',snapshot:expect.objectContaining({
-        'integration-analysis':expect.objectContaining({guidance:expect.objectContaining({'session-protocol.md':expect.any(String)}),
+        'integration-analysis':expect.objectContaining({analysisRules:expect.stringContaining('Conflict IDs'),guidance:expect.objectContaining({'session-protocol.md':expect.any(String)}),
             operation:expect.objectContaining({sourceVersion:snapshot.sourceVersion,targetVersion:snapshot.targetVersion}),
             gitPreview:{state:'unavailable',code:'INTEGRATION_PREVIEW_SOURCE_UNSUPPORTED'}}),
         'commit-contexts':expect.any(Object),

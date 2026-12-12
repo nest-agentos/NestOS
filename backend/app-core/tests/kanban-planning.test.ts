@@ -59,7 +59,7 @@ it('gates ready admission on dependencies and rejects dependency cycles', async 
     await f.run({type: 'set-stage', itemId: 'b', stage: 'open'});
     expect((await f.run({type: 'claim', itemId: 'b', estimate})).items.find(i => i.id === 'b')?.status).toBe('claimed');
 });
-it('enforces board and per-agent WIP and counts pending review as unfinished work', async () => {
+it('enforces board and per-agent WIP and releases capacity for pending review', async () => {
     const f = await fixture({maxInProgress: 2, maxInProgressPerAgent: 1});
     for (const id of ['one', 'two', 'three']) await f.create(id, {}, 'open');
     const first = await f.run({type: 'claim', itemId: 'one', estimate});
@@ -67,7 +67,9 @@ it('enforces board and per-agent WIP and counts pending review as unfinished wor
     await f.run({type: 'claim', itemId: 'two', estimate}, 'b');
     await expect(f.run({type: 'claim', itemId: 'three', estimate}, 'c')).rejects.toThrow('WIP_LIMIT');
     await f.run({type: 'submit', itemId: 'one', token: first.items.find(item=>item.id==='one')!.owner!.token, resultRef: 'evidence://result'});
-    await expect(f.run({type: 'claim', itemId: 'three', estimate}, 'c')).rejects.toThrow('WIP_LIMIT');
+    const next=await f.run({type: 'claim', itemId: 'three', estimate}, 'a');
+    expect(next.items.find(item=>item.id==='one')?.status).toBe('review');
+    expect(next.items.find(item=>item.id==='three')?.status).toBe('claimed');
 });
 it('bounds the ready queue without limiting the long-term backlog', async () => {
     const f = await fixture({maxReady: 2}); await f.create('one', {}, 'open'); await f.create('two', {}, 'open');

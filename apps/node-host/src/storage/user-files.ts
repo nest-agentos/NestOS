@@ -1,9 +1,8 @@
 import {PathChecks, type PathProbes} from './path-checks';
 import path from 'node:path';
 import {promises as fs} from 'node:fs';
-import {randomUUID} from 'node:crypto';
 import {FSError} from '@nestos/vfs-core';
-import type {IFsOps, StatResult} from '@nestos/vfsdriver-local';
+import type {FilePatchOptions, FileWriteOptions, IFsOps, StatResult} from '@nestos/vfsdriver-local';
 import {NodeFsOps} from '@nestos/vfsdriver-local/node';
 import {within} from '../runtime/paths';
 
@@ -35,21 +34,21 @@ export class UserFiles implements IFsOps {
         return this.nodeFiles.readFileVersion(await this.resolve(value), offset, length);
     }
     async readFile(value: string): Promise<ArrayBuffer | null> {
-        try {const data = await fs.readFile(await this.resolve(value)); return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;}
-        catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error;}
+        return this.nodeFiles.readFile(await this.resolve(value));
     }
     async readFileRange(value: string, offset: number, length: number): Promise<ArrayBuffer | null> {
-        let handle;
-        try {handle = await fs.open(await this.resolve(value), 'r');}
-        catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error;}
-        try {const data = Buffer.alloc(length), read = await handle.read(data, 0, length, offset); return data.buffer.slice(data.byteOffset, data.byteOffset + read.bytesRead) as ArrayBuffer;}
-        finally {await handle.close();}
+        return this.nodeFiles.readFileRange(await this.resolve(value), offset, length);
     }
-    async writeFile(value: string, data: ArrayBuffer): Promise<void> {
-        const target = await this.resolve(value); await fs.mkdir(path.dirname(target), {recursive: true, mode: 0o700});
-        const temporary = target + '.' + randomUUID() + '.tmp', handle = await fs.open(temporary, 'wx', 0o600);
-        try {try {await handle.writeFile(Buffer.from(data));} finally {await handle.close();} await fs.rename(temporary, target);}
-        finally {await fs.unlink(temporary).catch(error => {if (error.code !== 'ENOENT') throw error;});}
+    private async writePaths(value: string, {stagingDir}: FileWriteOptions) {
+        return Promise.all([this.resolve(value), stagingDir ? this.resolve(stagingDir) : undefined]);
+    }
+    async stageFilePatch(value: string, content: Uint8Array, options: FilePatchOptions) {
+        const [target, stagingDir] = await this.writePaths(value, options);
+        return this.nodeFiles.stageFilePatch(target, content, {...options, stagingDir, fileMode: 0o600});
+    }
+    async writeFile(value: string, data: ArrayBuffer, options: FileWriteOptions = {}): Promise<void> {
+        const [target, stagingDir] = await this.writePaths(value, options);
+        await this.nodeFiles.writeFile(target, data, {stagingDir, fileMode: 0o600, directoryMode: 0o700});
     }
     async appendFile(value: string, data: ArrayBuffer): Promise<void> {await fs.appendFile(await this.resolve(value), Buffer.from(data), {mode: 0o600});}
     stat(value: string): Promise<StatResult | null> {return this.statChecked(value);}
@@ -57,14 +56,20 @@ export class UserFiles implements IFsOps {
         try {
             const target = this.target(value);
             const info = await (this.strictPathChecks ? this.checks.check(this.home, target, probes) : this.checks.probe(target, probes));
-            return info ? {size: info.size, mtimeMs: info.mtimeMs, birthtimeMs: info.birthtimeMs,
-                isDirectory: info.isDirectory(), isFile: info.isFile(), isSymbolicLink: info.isSymbolicLink()} : null;
+            return info ? NodeFsOps.statResult(info) : null;
         } catch (error) {if (['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) return null; throw error;}
     }
     async statMany(values: string[]): Promise<Array<StatResult | null>> {
-        const probes: PathProbes = new Map();
-        try {return await Promise.all(values.map(value => this.statChecked(value, probes)));}
-        finally {probes.clear();}
+        const result: Array<StatResult | null> = [];
+        for (let start = 0; start < values.length; start += 64) {
+            const probes: PathProbes = new Map();
+            const page = values.slice(start, start + 64).map(value => this.statChecked(value, probes));
+            for (const row of await Promise.allSettled(page)) {
+                if (row.status === 'rejected') throw row.reason;
+                result.push(row.value);
+            }
+        }
+        return result;
     }
     async readDir(value: string) {
         const target = await this.resolve(value);

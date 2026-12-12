@@ -320,3 +320,21 @@ it('rechecks a proven completed result after report packaging failed and the cha
     await expect(f.observe('succeeded')).resolves.toMatchObject({outcome:'succeeded'});
     expect((await f.service.item('board','item')).item.issues?.[0].resolvedBy).toBe('verified-delivery-SOFTWARE_REPORT_BUDGET_EXCEEDED');
 });
+
+it.each(['paused','disabled','revoked','manual','archived','changed','directory'] as const)('revalidates self recovery for %s workspaces',async mode=>{
+    const reply=vi.fn<NonNullable<Parameters<typeof developmentObserver>[0]['replyTask']>>();
+    const f=await fixture(undefined,undefined,undefined,false,reply);
+    vi.spyOn(f.coordinator,'record').mockResolvedValue({status:mode==='revoked'?'proposed':'confirmed',
+        title:mode==='changed'?'Changed':'Original',completion:mode==='manual'?'manual':'automatic',archivedAt:mode==='archived'?10:undefined} as never);
+    vi.spyOn(f.coordinator,'read').mockImplementation(async()=>({...await f.service.read('board'),
+        automation:{enabled:mode!=='disabled'},executionControl:{paused:mode==='paused'}}));
+    if(mode==='directory')await f.journal.update('worktree:attempt',()=>null);
+    await f.journal.update<Record<string,unknown>>('development-workspace:attempt',old=>({...old,directoryOnly:mode==='directory',context:{
+        decision:{sourceBoardId:'board',recordId:'decision',snapshot:{title:'Original',completion:'automatic'}},
+    }}));
+    f.channels.ensure('attempt').execution={sessionId:'native',turnId:'turn',operationId:'operation',status:'completed'};
+    f.channels.report('attempt','repair',{type:'error',content:'Incomplete',payload:{handler:'self'}});
+    await f.observe('succeeded');
+    expect(reply).toHaveBeenCalledTimes(mode==='directory'?1:0);
+    expect((await f.service.item('board','item')).item.issues?.[0].resolvedBy).toBeUndefined();
+});
