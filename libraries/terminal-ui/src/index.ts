@@ -44,12 +44,13 @@ export type {CommandStore, SavedCommand} from './commands';
 export type {TerminalDictationFactory} from './input';
 const arrows: Record<string, string> = {up: 'A', down: 'B', right: 'C', left: 'D'};
 const keyboardKey = ['keyboard', ''] as const;
-const keyPages = [
-    [['escape', 'Esc'], ['tab', 'Tab'], ['ctrl', 'Ctrl'], ['left', '←'], ['up', '↑'], ['down', '↓'], ['right', '→']],
-    [['jump-bottom', '⤓'], ['interrupt', '^C'], ['alt', 'Alt'], ['backspace', '⌫'], ['enter', '↵'], ['copy', ''], ['paste', '']],
-    [['slash', '/'], ['dash', '-'], ['pipe', '|'], ['tilde', '~'], ['underscore', '_'], ['colon', ':'], ['equals', '=']],
+const shortcutKeys = [
+    ['escape', 'Esc'], ['left', '←'], ['up', '↑'], ['down', '↓'], ['right', '→'], ['enter', '↵'],
+    ['copy', ''], ['paste', ''], ['tab', 'Tab'], ['ctrl', 'Ctrl'], ['alt', 'Alt'], ['backspace', '⌫'],
+    ['jump-bottom', '⤓'], ['interrupt', '^C'],
+    ['slash', '/'], ['dash', '-'], ['pipe', '|'], ['tilde', '~'], ['underscore', '_'], ['colon', ':'], ['equals', '='],
 ] as const;
-type KeyButton = typeof keyboardKey | typeof keyPages[number][number];
+type KeyButton = typeof keyboardKey | typeof shortcutKeys[number];
 const keyCodes: Record<string, string> = {backspace: '\x7f', enter: '\r', escape: '\x1b', tab: '\t',
     slash: '/', dash: '-', pipe: '|', tilde: '~', underscore: '_', colon: ':', equals: '='};
 const FONT_SIZE_KEY = 'nestos.terminal.fontSize';
@@ -215,10 +216,6 @@ export class TerminalWidget {
         };
         keys.onpointerdown = preserveFocus;
         this.actionsEl!.onpointerdown = preserveFocus;
-        const track = keys.querySelector<HTMLElement>('.terminal-widget__key-track')!;
-        track.onscroll = () => {
-            if (track.clientWidth) track.dataset.page = String(Math.round(track.scrollLeft / track.clientWidth));
-        };
         this.container.addEventListener('focusin', this.updateKeyboardButton);
         this.container.addEventListener('focusout', this.handleInputBlur);
     }
@@ -533,8 +530,8 @@ export class TerminalWidget {
             return `<button class="terminal-widget__button" type="button" data-terminal="${key}" disabled aria-label="${label}" title="${label}" ${pressed}>${icon || glyph || label}</button>`;
         };
         return `<div class="terminal-widget__keys" role="group" aria-label="${escapeHTML(this.translate('terminal.keys'))}" data-collapsed="${!this.keysOpen}">
-            ${button(keyboardKey)}<div class="terminal-widget__key-track" data-page="0">
-                ${keyPages.map(page => `<div class="terminal-widget__key-page">${page.map(button).join('')}</div>`).join('')}
+            ${button(keyboardKey)}<div class="terminal-widget__key-track">
+                ${shortcutKeys.map(button).join('')}
             </div></div>`;
     }
     private updateModifiers(): void {

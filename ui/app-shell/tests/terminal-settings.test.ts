@@ -806,10 +806,11 @@ it('collapses secondary keys and composer drawers by default and toggles them on
     expect(keys.dataset.collapsed).toBe('true');
     expect(composer.dataset.collapsed).toBe('true');
     expect([...keys.querySelectorAll<HTMLButtonElement>('button')].map(button => button.dataset.terminal)).toEqual([
-        'keyboard', 'escape', 'tab', 'ctrl', 'left', 'up', 'down', 'right',
-        'jump-bottom', 'interrupt', 'alt', 'backspace', 'enter', 'copy', 'paste',
+        'keyboard', 'escape', 'left', 'up', 'down', 'right', 'enter', 'copy', 'paste',
+        'tab', 'ctrl', 'alt', 'backspace', 'jump-bottom', 'interrupt',
         'slash', 'dash', 'pipe', 'tilde', 'underscore', 'colon', 'equals',
     ]);
+    expect(keys.querySelectorAll('.terminal-widget__key-track > button')).toHaveLength(21);
     expect(keys.querySelector('[data-terminal=keyboard] svg')).not.toBeNull();
     expect(keys.querySelector('[data-terminal=copy] svg')).not.toBeNull();
     expect(keys.querySelector('[data-terminal=interrupt]')?.textContent).toBe('^C');
