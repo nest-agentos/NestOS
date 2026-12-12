@@ -99,7 +99,7 @@ function protectFiles(fs: IFileSystem, root: string): IFileSystem {
     guardedFiles.set(fs, view); return view;
 }
 function protectOperations<T extends object>(operations: T, root: string): T {
-    const reads = new Set(['getNode', 'getNodes', 'getNodeType', 'getChildren', 'getChildrenPage', 'readContent',
+    const reads = new Set(['getNode', 'getNodes', 'getNodeType', 'getChildren', 'getChildrenPage', 'readDirectoryWindow', 'readContent',
         'exists', 'walkTree', 'search', 'getStats', 'readlink', 'on', 'onAny',
         'getAsset', 'getAssetDirPath', 'listAssets', 'hasAssetDir', 'getAllTags', 'listTagEntries', 'walkByTag',
         'getEntry', 'getEntries', 'getEntriesMany', 'hasEntry', 'walkEntries', 'queryEntries', 'walkIncoming', 'walkOutgoing', 'hasRef', 'watch']);

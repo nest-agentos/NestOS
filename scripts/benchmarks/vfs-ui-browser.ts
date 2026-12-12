@@ -1,4 +1,4 @@
-import {createFileSystemSource, MemoryBackend, type DirectoryPageResult, type IFileSystem} from '@nestos/vfs-core';
+import {createFileSystemSource, MemoryBackend, type DirectoryPageResult, type IFileSystem, type StoragePageResult} from '@nestos/vfs-core';
 import {createDirectoryView, prepareFileDirectory, createVFSBrowser, createVFSUI, type BrowserNode, type BrowserSource} from '@nestos/vfs-ui';
 
 type Metric = {operation: string; ms: number; elements: number; calls: number; producerWrites?: number; reads?: Record<string, number>};
@@ -167,11 +167,11 @@ function instrument(fs: IFileSystem): IFileSystem {
             return (...args: unknown[]) => {
                 calls++;
                 const result = Reflect.apply(value, target, args);
-                if (!['getChildren', 'getChildrenPage', 'getNodes', 'getNode', 'getNodeType', 'readContent'].includes(String(property))) return result;
+                if (!['getChildren', 'getChildrenPage', 'readDirectoryWindow', 'getNodes', 'getNode', 'getNodeType', 'readContent'].includes(String(property))) return result;
                 record(String(property));
                 return Promise.resolve(result).then(data => {
                     if (Array.isArray(data)) record('uiNodes', data.length);
-                    if (property === 'getChildrenPage') record('uiNodes', (data as DirectoryPageResult).nodes.length);
+                    if (property === 'getChildrenPage' || property === 'readDirectoryWindow') record('uiNodes', (data as DirectoryPageResult).nodes.length);
                     return data;
                 });
             };
@@ -184,11 +184,12 @@ function trackStorage(backend: MemoryBackend) {
     return new Proxy(backend, {get(target, property) {
         const value = Reflect.get(target, property);
         if (typeof value !== 'function') return value;
-        if (!['list', 'listEntries', 'statMany', 'read'].includes(String(property))) return value.bind(target);
+        if (!['list', 'listEntries', 'statMany', 'read', 'listPage'].includes(String(property))) return value.bind(target);
         return async (...args: unknown[]) => {
             const result = await Reflect.apply(value, target, args);
             record(String(property));
             if (Array.isArray(result)) record(String(property) + 'Rows', result.length);
+            if (property === 'listPage') record('pageRows', (result as StoragePageResult).nodes.length);
             return result;
         };
     }});
@@ -230,24 +231,30 @@ async function writeBatch(ui: ReturnType<typeof createVFSUI>, fs: IFileSystem, p
     });
     metrics.at(-1)!.producerWrites = 500;
     check(reads.getNodes === 1 && reads.uiNodes === 500 && reads.statManyRows === 500, 'BATCH_READ_AMPLIFICATION');
-    check(!reads.list && !reads.listEntries && !reads.read, 'UNEXPECTED_DIRECTORY_OR_CONTENT_READ');
+    check(!reads.list && !reads.listEntries && !reads.read && !reads.listPage, 'UNEXPECTED_DIRECTORY_OR_CONTENT_READ');
     for (let i = 0; i < 500; i++) check(ui.getNode(path(i))?.metadata.title === label(i), 'ENGINE_STALE_NODE');
     if (prefix === 'Changed') check(mounted(path(0))?.textContent?.includes(label(0)), 'ENGINE_STALE_ROW');
 }
 
-async function pageAction(operation: string, action: () => unknown, expected: string) {
+async function pageAction(operation: string, action: () => unknown, expected: string, ordered = false) {
     const first = () => host.querySelector('tbody tr')?.getAttribute('data-resource-id');
     await measure('pages.' + operation, async () => {
         await action();
         const deadline = performance.now() + 10000;
-        while (first() !== '/' + expected) {
+        while (first() !== '/' + expected || !reads.uiNodes || (ordered && !host.querySelector('.vfs-pagination select'))) {
             check(performance.now() < deadline, 'PAGE_TIMEOUT_' + operation);
             await frame();
         }
     });
     const rows = host.querySelectorAll('tbody tr').length;
-    check(rows <= 100 && reads.uiNodes === rows && reads.statManyRows === rows, 'PAGE_READ_AMPLIFICATION');
-    check(reads.getChildrenPage === 1 && reads.listEntries === 1 && !reads.list && !reads.read, 'UNEXPECTED_PAGE_IO');
+    check(rows <= 100 && reads.uiNodes === rows && !reads.list && !reads.read, 'PAGE_READ_AMPLIFICATION');
+    if (ordered) {
+        check(reads.getChildrenPage === 1 && reads.listEntries === 1 && reads.statManyRows === rows, 'SORTED_PAGE_IO');
+    } else {
+        check(reads.readDirectoryWindow === 1 && !reads.listEntries && !reads.statMany, 'UNEXPECTED_WINDOW_IO');
+        check(reads.listPage === 1 && reads.pageRows <= rows + 1, 'WINDOW_OVERREAD');
+        check(!host.querySelector('.vfs-pagination select'), 'UNEXPECTED_TOTAL');
+    }
 }
 
 async function pages(size: number) {
@@ -260,12 +267,18 @@ async function pages(size: number) {
             view = createDirectoryView({title: 'Files', path: '/', ...data, open() {}});
             host.append(view.element);
         }, id(0));
-        await pageAction('last', () => turn(true), id(Math.floor((size - 1) / 100) * 100));
-        await pageAction('descending', () => host.querySelector<HTMLButtonElement>('th[data-column=name] button')!.click(), id(size - 1));
+        const step = (direction: 'first' | 'last') =>
+            host.querySelector<HTMLButtonElement>('.vfs-pagination > button:' + direction + '-child')!.click();
+        await pageAction('next', () => step('last'), id(100));
+        await pageAction('back', () => step('first'), id(0));
         const search = host.querySelector<HTMLInputElement>('input[type=search]')!;
         const filter = (value: string) => {search.value = value; search.dispatchEvent(new Event('input'));};
-        await pageAction('search', () => filter(id(17)), id(17));
-        await pageAction('clear', () => filter(''), id(size - 1));
+        await pageAction('search', () => filter(id(size - 1)), id(size - 1));
+        await pageAction('clear', () => filter(''), id(0));
+        const sort = () => host.querySelector<HTMLButtonElement>('th[data-column=name] button')!.click();
+        await pageAction('ascending', sort, id(0), true);
+        await pageAction('descending', sort, id(size - 1), true);
+        await pageAction('last', () => turn(true), id((size - 1) % 100), true);
     } finally {
         lifetime.abort(); view?.destroy(); await owner.dispose();
     }

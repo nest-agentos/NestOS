@@ -64,6 +64,7 @@ it('checks permitted roots before cached navigation reads and prewarming', async
     const etc = await allowed.backend.navigationView({ root: '/etc', scope: 'settings' });
     await expect(etc.files.fs.driver.getNodes!(['/', '/absent'])).resolves.toMatchObject([{node: {path: '/'}}, {node: null}]);
     await expect(etc.files.fs.driver.getChildrenPage!('/', {limit: 1})).resolves.toMatchObject({offset: 0});
+    await expect(etc.files.fs.driver.readDirectoryWindow!('/', {limit: 1})).resolves.toMatchObject({hasMore: expect.any(Boolean)});
     await expect(Promise.resolve().then(() => etc.files.fs.driver.createFile({ parentPath: '/', name: 'secret' }))).rejects.toMatchObject({ code: 'EACCES' });
 });
 
@@ -82,6 +83,7 @@ it('keeps restricted configuration clients on filtered reads without private bat
     const {driver} = await restricted.services.vfs.openFileSystem('/etc');
     expect(driver.getNodes).toBeUndefined();
     expect(driver.getChildrenPage).toBeUndefined();
+    expect(driver.readDirectoryWindow).toBeUndefined();
     expect(await driver.getNode('/ui')).toMatchObject({path: '/ui'});
     const paths = (await driver.getChildren('/')).map(node => node.path);
     expect(paths).toContain('/ui');

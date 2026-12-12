@@ -23,7 +23,7 @@ const bundle = await build({
 const source = bundle.outputFiles[0].text;
 
 // Each workload uses a fresh browser context. Only this synthetic origin is served.
-async function seed({count, bytes, limit, inlineLimit}) {
+async function seed({count, bytes, limit}) {
     const db = new window.benchmark.IndexedDBBackend({dbName: 'vfs-read-benchmark'});
     const {manager} = await window.benchmark.createVFS({rootBackend: db});
     const {driver} = await manager.openFileSystem('/scope');
@@ -35,41 +35,60 @@ async function seed({count, bytes, limit, inlineLimit}) {
     }
     await db.write('/scope/unrelated', content);
     const paths = Array.from({length: limit}, (_, i) => file(i));
-    window.fixture = {manager, db, dir, paths: new Set(paths), runs: {
+    window.fixture = {manager, db, dir, paths: new Set(paths), driver};
+}
+
+function defineRuns({count, limit, inlineLimit}) {
+    const {db, driver, dir} = window.fixture, paths = [...window.fixture.paths];
+    let nextCursor;
+    window.fixture.runs = {
+        window: {length: limit, start: 0, run: async () => {
+            const result = await driver.readDirectoryWindow('/files', {limit});
+            nextCursor = result.nextCursor;
+            return result;
+        }},
+        nextWindow: {length: limit, start: limit, run: () => driver.readDirectoryWindow('/files', {limit, cursor: nextCursor})},
+        search: {length: 1, start: count - 1, run: () => driver.readDirectoryWindow('/files', {
+            limit, query: String(count - 1).padStart(5, '0'),
+        })},
         full: {length: count, run: () => driver.getChildren('/files', {fields: 'full'})},
         page: {length: limit, run: () => driver.getChildrenPage('/files', {limit, inlineLimit})},
         entries: {length: count, run: () => db.listEntries(dir)},
         statMany: {length: limit * 2, points: true, run: () => db.statMany([...paths, ...paths])},
         individual: {length: limit, points: true, calls: limit, run: () => Promise.all(paths.map(path => db.stat(path)))},
-    }};
+    };
 }
 
-// Count values actually returned to JS, excluding type probes and other key-only requests.
+// Measure keys and cloned inline records separately. Type-only probes never return a body.
 function meter() {
+    function count(stats, source, method, result) {
+        if (method === 'getAllKeys' || method === 'openKeyCursor') {
+            const keys = method === 'getAllKeys' ? result.length : Number(!!result);
+            if (source.name === 'parentPath') stats.childKeys += keys;
+            if (source.name === 'nodes') stats.primaryKeys += keys;
+            return;
+        }
+        const rows = method === 'getAll' ? result : [method === 'openCursor' ? result?.value : result];
+        for (const row of rows) {
+            if (!(row?.content instanceof ArrayBuffer)) continue;
+            stats.rows++;
+            stats.bytes += row.content.byteLength;
+            if (stats.points ? !window.fixture.paths.has(row.path) : row.parentPath !== window.fixture.dir) stats.unrelated++;
+        }
+    }
     function track(proto, method) {
         const original = proto[method];
         proto[method] = function (...args) {
-            const request = original.apply(this, args);
-            const {stats, dir, paths} = window.fixture;
+            const request = original.apply(this, args), stats = window.fixture.stats;
             if (!stats) return request;
             if (method === 'transaction') stats.transactions++;
-            else request.addEventListener('success', () => {
-                const result = request.result;
-                const rows = method === 'getAll' ? result : [method === 'openCursor' ? result?.value : result];
-                for (const row of rows) {
-                    if (!(row?.content instanceof ArrayBuffer)) continue;
-                    stats.rows++;
-                    stats.bytes += row.content.byteLength;
-                    if (stats.points ? !paths.has(row.path) : row.parentPath !== dir) stats.unrelated++;
-                }
-            });
+            else request.addEventListener('success', () => count(stats, this, method, request.result));
             return request;
         };
     }
     track(IDBDatabase.prototype, 'transaction');
-    for (const proto of [IDBObjectStore.prototype, IDBIndex.prototype]) {
-        for (const method of ['get', 'getAll', 'openCursor']) track(proto, method);
-    }
+    for (const proto of [IDBObjectStore.prototype, IDBIndex.prototype])
+        for (const method of ['get', 'getAll', 'openCursor', 'getAllKeys', 'openKeyCursor']) track(proto, method);
 }
 
 function checks({count, bytes, limit}) {
@@ -77,13 +96,22 @@ function checks({count, bytes, limit}) {
     function checkValues(name, rows, maxRows) {
         if (rows.length !== runs[name].length) throw Error('INVALID_LENGTH_' + name);
         for (const [i, row] of rows.entries()) {
-            const expected = String(i % maxRows).padStart(5, '0');
+            const expected = String((runs[name].start ?? 0) + i % maxRows).padStart(5, '0');
             const node = row.node ?? row;
             if (node.name !== expected || node.size !== bytes) throw Error('INVALID_NODE_' + name);
         }
     }
+    function checkWindow(name, result, stats, maxRows) {
+        const {start, length} = runs[name], more = start + length < count;
+        if (result.hasMore !== more || !!result.nextCursor !== more || 'total' in result) throw Error('INVALID_WINDOW_' + name);
+        const bound = name === 'search' ? count : maxRows + 1;
+        if (stats.childKeys + stats.primaryKeys > bound) throw Error('EXCESS_KEY_READS_' + name);
+        if (stats.rows < length) throw Error('MISSING_READS_' + name);
+    }
     window.fixture.verify = (name, result, stats) => {
-        const maxRows = stats.points ? limit : count;
+        const {start, length} = runs[name];
+        const maxRows = start === undefined ? (stats.points ? limit : count) : Math.min(length + 1, count - start);
+        if (start !== undefined) checkWindow(name, result, stats, maxRows);
         checkValues(name, result.nodes ?? result, maxRows);
         if (name === 'page' && result.total !== count) throw Error('INVALID_TOTAL');
         if (stats.unrelated || stats.rows > maxRows || stats.bytes > maxRows * bytes) throw Error('EXCESS_READS_' + name);
@@ -98,7 +126,7 @@ async function measure() {
         await db.close();
         await db.init();
         for (let i = 0; i < 4; i++) {
-            const stats = {points, transactions: 0, rows: 0, bytes: 0, unrelated: 0};
+            const stats = {points, transactions: 0, childKeys: 0, primaryKeys: 0, rows: 0, bytes: 0, unrelated: 0};
             window.fixture.stats = stats;
             const start = performance.now();
             const result = await run();
@@ -121,13 +149,15 @@ async function trial(browser, workload) {
         await page.goto('https://vfs-indexeddb.test/');
         await page.addScriptTag({content: source});
         await page.evaluate(seed, workload);
+        await page.evaluate(defineRuns, workload);
         await page.evaluate(meter);
         await page.evaluate(checks, workload);
         page.on('request', request => { if (/^https?:/.test(request.url())) http++; });
         const metrics = await page.evaluate(measure);
         await page.evaluate(() => window.fixture.manager.dispose());
         console.log(JSON.stringify({...workload, http, metrics}));
-        if (http || [metrics.page.firstMs, ...metrics.page.warmMs].some(ms => ms >= 5000)) process.exitCode = 1;
+        const timed = ['page', 'window', 'nextWindow', 'search'].flatMap(name => [metrics[name].firstMs, ...metrics[name].warmMs]);
+        if (http || timed.some(ms => ms >= 5000)) process.exitCode = 1;
     } finally { await page.close(); }
 }
 

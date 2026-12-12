@@ -31,7 +31,7 @@ export function filterConfigurationEntries<T extends {path: string}>(entries: re
 export function privateConfigurationFiles(fs: IFileSystem): IFileSystem {
     const protect = <T extends object>(api: T): T => new Proxy(api, {get(target, key) {
         // Keep restricted reads on filtered paths and avoid exposing totals for private entries.
-        if (key === 'getChildrenPage' || key === 'getNodes') return undefined;
+        if (key === 'getChildrenPage' || key === 'getNodes' || key === 'readDirectoryWindow') return undefined;
         const value = Reflect.get(target, key, target);
         if (typeof value !== 'function') return value;
         return (...args: unknown[]) => {

@@ -1053,5 +1053,11 @@ it('sends one query for a node batch or a sorted authorized directory page', asy
     expect(batch[2]).toEqual({error: {code: 'EINVAL'}});
     const page = await driver.getChildrenPage!('/', {limit: 1, query: 'page-', hideGitignored: true});
     expect(page).toMatchObject({total: 500, offset: 0, nextCursor: '1', nodes: [{name: 'page-2'}]});
-    expect(queries).toEqual([['getNodes'], ['getChildrenPage']]);
+    const first = await driver.readDirectoryWindow!('/', {limit: 100, query: 'page-', hideGitignored: true});
+    expect(first.hasMore).toBe(true);
+    expect(first.nodes).toHaveLength(100);
+    expect(first).not.toHaveProperty('total');
+    const next = await driver.readDirectoryWindow!('/', {limit: 100, query: 'page-', hideGitignored: true, cursor: first.nextCursor});
+    expect(new Set([...first.nodes, ...next.nodes].map(node => node.path)).size).toBe(200);
+    expect(queries).toEqual([['getNodes'], ['getChildrenPage'], ['readDirectoryWindow'], ['readDirectoryWindow']]);
 });

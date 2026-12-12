@@ -1,8 +1,8 @@
 import {PathChecks, type PathProbes} from './path-checks';
 import path from 'node:path';
 import {promises as fs} from 'node:fs';
-import {FSError} from '@nestos/vfs-core';
-import type {FilePatchOptions, FileWriteOptions, IFsOps, StatResult} from '@nestos/vfsdriver-local';
+import {FSError, type StoragePageQuery} from '@nestos/vfs-core';
+import type {DirectoryNamePage, FilePatchOptions, FileWriteOptions, IFsOps, StatResult} from '@nestos/vfsdriver-local';
 import {NodeFsOps} from '@nestos/vfsdriver-local/node';
 import {within} from '../runtime/paths';
 
@@ -70,6 +70,10 @@ export class UserFiles implements IFsOps {
             }
         }
         return result;
+    }
+    async readDirPage(value: string, options: StoragePageQuery): Promise<DirectoryNamePage> {
+        const target = await this.resolve(value);
+        return this.nodeFiles.readDirPage(target, options, name => target !== this.home || name !== '.nestos');
     }
     async readDir(value: string) {
         const target = await this.resolve(value);

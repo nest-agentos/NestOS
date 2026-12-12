@@ -87,3 +87,18 @@ it('uses the authorized document mapping for staged patches, versions and range 
     await expect(files.stageFilePatch(privatePath, new Uint8Array(), {position: 'append'})).rejects.toMatchObject({code: 'EACCES'});
     await expect(files.stageFilePatch(logical, new Uint8Array(), {position: 'append', stagingDir: tmpdir()})).rejects.toMatchObject({code: 'EACCES'});
 });
+
+it.each([true, false])('applies private home filtering before the directory page limit in strict mode %s', async strict => {
+    const {home, state} = await fixture(), files = new UserFiles(state, home, strict);
+    const logicalHome = path.join(state, 'home/admin');
+    await mkdir(state, {recursive: true});
+    await mkdir(path.join(home, 'more'));
+    const first = await files.readDirPage(logicalHome, {limit: 1});
+    const rest = await files.readDirPage(logicalHome, {limit: 3, after: first.next});
+    expect([...first.names, ...rest.names].sort()).toEqual(['docs', 'more']);
+    expect(first.next).toBe(first.names[0]);
+    expect(rest.next).toBeUndefined();
+    await expect(files.readDirPage(logicalHome, {limit: 1, after: '.nestos'})).rejects.toMatchObject({code: 'ECONFLICT'});
+    await expect(files.readDirPage(path.join(logicalHome, '.nestos'), {limit: 1})).rejects.toMatchObject({code: 'EACCES'});
+    await expect(files.readDirPage(path.join(home, '..'), {limit: 1})).rejects.toMatchObject({code: 'EACCES'});
+});
