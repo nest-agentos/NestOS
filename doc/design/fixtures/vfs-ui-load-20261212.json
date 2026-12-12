@@ -1,0 +1,114 @@
+{
+  "date": "2026-12-12",
+  "viewport": [1280, 900],
+  "units": "ms",
+  "source": "scripts/benchmarks/vfs-ui-browser.ts",
+  "method": "Fresh page per scenario. Cold view creation excludes fixture seeding and bundle loading. Warm actions include forced layout and two animation frames. Calls count UI source/driver operations. Producer writes are separate. Stress values are per round. Arrays follow sample order.",
+  "beforeLocal": {
+    "samples": [
+      {"id": "be16a58c-a7e6-4bf6-9fe1-95b47779761a", "outcome": "failed", "operation": "vfs-ui.benchmark", "version": "7d32a327", "browser": "156.0.8078.47", "load": [3.21, 4.28, 7.37], "size": 10000, "burst": 500}
+    ],
+    "columns": ["scenario", "operation", "ms", "calls", "http", "elements", "extra"],
+    "rows": [
+      ["navigation", "navigation.cold", [4120.6], [2], [0], [240017], {}],
+      ["navigation", "navigation.reveal", [2183.9], [1], [0], [240017], {}],
+      ["navigation", "navigation.search", [208], [0], [0], [42], {}],
+      ["navigation", "navigation.clear", [4052.3], [0], [0], [240017], {}],
+      ["navigation", "navigation.bulk", [4685], [0], [0], [240023], {}],
+      ["navigation", "navigation.burst", [2291.7], [1], [0], [240023], {}],
+      ["directory", "directory.cold", [5854.2], [0], [0], [130041], {}],
+      ["directory", "directory.check", [5972], [0], [0], [130041], {}],
+      ["directory", "directory.all", [5676.4], [0], [0], [130041], {}],
+      ["directory", "directory.sort", [6581.8], [0], [0], [130041], {}],
+      ["directory", "directory.search", [392], [0], [0], [52], {}],
+      ["directory", "directory.clear", [10621.3], [0], [0], [130041], {}],
+      ["deep", "navigation.cold", [18.1], [2], [0], [32], {}],
+      ["deep", "navigation.reveal", [6711.9], [25], [0], [240197], {}],
+      ["deep", "navigation.search", [1303], [0], [0], [222], {}],
+      ["deep", "navigation.clear", [4257.4], [0], [0], [240197], {}],
+      ["deep", "navigation.bulk", [4950.6], [0], [0], [240227], {}],
+      ["deep", "navigation.burst", [2892.8], [1], [0], [240227], {}]
+    ]
+  },
+  "beforeEngine": {
+    "samples": [
+      {"id": "52f15eb7-3731-4d50-b0db-c00db969757b", "outcome": "failed", "operation": "vfs-ui.benchmark", "version": "7ab5db69", "library": "external", "browser": "156.0.8078.47", "bundleHash": "4a47b8443c514fae", "load": [6.62, 6.92, 7.55], "size": 100000, "burst": 500}
+    ],
+    "columns": ["scenario", "operation", "ms", "calls", "http", "elements", "extra"],
+    "rows": [
+      ["engine", "engine.cold", [1279.9], [3], [0], [4044], {}],
+      ["engine", "engine.changed", [283.2], [501], [0], [4044], {"producerWrites": [500]}],
+      ["engine", "engine.distributed", [816], [501], [0], [4044], {"producerWrites": [500]}]
+    ]
+  },
+  "after10k": {
+    "samples": [
+      {"id": "d3d39532-141c-474e-b075-2b6ee8d0ee30", "outcome": "succeeded", "operation": "vfs-ui.benchmark", "version": "8a7663b3", "library": "62bf080", "browser": "156.0.8078.47", "bundleHash": "57663bcaf71ee53b", "load": [3.39, 5.49, 6.9], "size": 10000, "burst": 500},
+      {"id": "97ae253d-265a-49d4-902d-2aa459c9ba13", "outcome": "succeeded", "operation": "vfs-ui.benchmark", "version": "8a7663b3", "library": "62bf080", "browser": "156.0.8078.47", "bundleHash": "57663bcaf71ee53b", "load": [3.22, 5.26, 6.78], "size": 10000, "burst": 500},
+      {"id": "5c9cd258-38a8-4d3d-a87d-103e31d08691", "outcome": "succeeded", "operation": "vfs-ui.benchmark", "version": "8a7663b3", "library": "62bf080", "browser": "156.0.8078.47", "bundleHash": "57663bcaf71ee53b", "load": [3.41, 5.13, 6.7], "size": 10000, "burst": 500}
+    ],
+    "columns": ["scenario", "operation", "ms", "calls", "http", "elements", "extra"],
+    "rows": [
+      ["navigation", "navigation.cold", [108.9, 109.9, 112], [2, 2, 2], [0, 0, 0], [2523, 2523, 2523], {}],
+      ["navigation", "navigation.reveal", [67.6, 68.8, 72.4], [1, 1, 1], [0, 0, 0], [2523, 2523, 2523], {}],
+      ["navigation", "navigation.search", [33.3, 33.1, 33], [0, 0, 0], [0, 0, 0], [42, 42, 42], {}],
+      ["navigation", "navigation.clear", [66.5, 66.6, 50], [0, 0, 0], [0, 0, 0], [2523, 2523, 2523], {}],
+      ["navigation", "navigation.bulk", [66.3, 66.3, 66.3], [0, 0, 0], [0, 0, 0], [2529, 2529, 2529], {}],
+      ["navigation", "navigation.burst", [67.9, 66.5, 66.9], [1, 1, 1], [0, 0, 0], [2529, 2529, 2529], {}],
+      ["directory", "directory.cold", [77.1, 79.9, 78], [0, 0, 0], [0, 0, 0], [1447, 1447, 1447], {}],
+      ["directory", "directory.check", [21.6, 31.7, 30.3], [0, 0, 0], [0, 0, 0], [1447, 1447, 1447], {}],
+      ["directory", "directory.all", [33.4, 33.3, 33.3], [0, 0, 0], [0, 0, 0], [1447, 1447, 1447], {}],
+      ["directory", "directory.sort", [66.4, 66.5, 66.4], [0, 0, 0], [0, 0, 0], [1447, 1447, 1447], {}],
+      ["directory", "directory.search", [33.5, 33.5, 33.4], [0, 0, 0], [0, 0, 0], [52, 52, 52], {}],
+      ["directory", "directory.clear", [66.3, 66.4, 66.7], [0, 0, 0], [0, 0, 0], [1447, 1447, 1447], {}],
+      ["directory", "directory.lastPage", [50.2, 49.9, 49.9], [0, 0, 0], [0, 0, 0], [1447, 1447, 1447], {}],
+      ["deep", "navigation.cold", [16.2, 18.4, 15.6], [2, 2, 2], [0, 0, 0], [32, 32, 32], {}],
+      ["deep", "navigation.reveal", [176.1, 183.9, 179.2], [25, 25, 25], [0, 0, 0], [2703, 2703, 2703], {}],
+      ["deep", "navigation.search", [31.1, 32, 33], [0, 0, 0], [0, 0, 0], [222, 222, 222], {}],
+      ["deep", "navigation.clear", [66.6, 66.6, 66.4], [0, 0, 0], [0, 0, 0], [2703, 2703, 2703], {}],
+      ["deep", "navigation.bulk", [82.8, 83, 83.4], [0, 0, 0], [0, 0, 0], [2733, 2733, 2733], {}],
+      ["deep", "navigation.burst", [83.3, 66.9, 66.4], [1, 1, 1], [0, 0, 0], [2733, 2733, 2733], {}],
+      ["wide", "wide.cold", [73.2, 73.5, 71], [2, 2, 2], [0, 0, 0], [1822, 1822, 1822], {}],
+      ["wide", "wide.refresh", [45.4, 55.1, 53.8], [1, 1, 1], [0, 0, 0], [1822, 1822, 1822], {}],
+      ["stress", "stress.max", [208.9, 218, 206.9], [1, 1, 1], [0, 0, 0], [2541, 2541, 2541], {"p50": [148.9, 153.7, 148.8], "p95": [179.9, 182.4, 172.3], "rounds": [20, 20, 20]}],
+      ["engine", "engine.cold", [180.1, 185.2, 189.2], [3, 3, 3], [0, 0, 0], [3144, 3144, 3144], {}],
+      ["engine", "engine.changed", [171.3, 172, 166.7], [2, 2, 2], [0, 0, 0], [3144, 3144, 3144], {"producerWrites": [500, 500, 500]}],
+      ["engine", "engine.distributed", [149.5, 149.6, 147.4], [2, 2, 2], [0, 0, 0], [3144, 3144, 3144], {"producerWrites": [500, 500, 500]}]
+    ]
+  },
+  "after100k": {
+    "samples": [
+      {"id": "d15293d1-e8da-4381-b379-fd583dbebd18", "outcome": "succeeded", "operation": "vfs-ui.benchmark", "version": "8a7663b3", "library": "62bf080", "browser": "156.0.8078.47", "bundleHash": "57663bcaf71ee53b", "load": [3.62, 5.47, 6.88], "size": 100000, "burst": 500},
+      {"id": "96605aa8-9158-49e0-aa8b-5992c993606b", "outcome": "succeeded", "operation": "vfs-ui.benchmark", "version": "8a7663b3", "library": "62bf080", "browser": "156.0.8078.47", "bundleHash": "57663bcaf71ee53b", "load": [3.2, 5.19, 6.74], "size": 100000, "burst": 500},
+      {"id": "d233aacc-64d8-4076-a890-ce09e70d7cdd", "outcome": "succeeded", "operation": "vfs-ui.benchmark", "version": "8a7663b3", "library": "62bf080", "browser": "156.0.8078.47", "bundleHash": "57663bcaf71ee53b", "load": [3.11, 5.01, 6.64], "size": 100000, "burst": 500}
+    ],
+    "columns": ["scenario", "operation", "ms", "calls", "http", "elements", "extra"],
+    "rows": [
+      ["navigation", "navigation.cold", [397.8, 413.7, 386.4], [2, 2, 2], [0, 0, 0], [3423, 3423, 3423], {}],
+      ["navigation", "navigation.reveal", [130.9, 136.3, 120.7], [1, 1, 1], [0, 0, 0], [3423, 3423, 3423], {}],
+      ["navigation", "navigation.search", [33, 33, 31.9], [0, 0, 0], [0, 0, 0], [42, 42, 42], {}],
+      ["navigation", "navigation.clear", [116.6, 116.7, 116.7], [0, 0, 0], [0, 0, 0], [3423, 3423, 3423], {}],
+      ["navigation", "navigation.bulk", [117.2, 132.8, 116.8], [0, 0, 0], [0, 0, 0], [3429, 3429, 3429], {}],
+      ["navigation", "navigation.burst", [332.5, 351, 315.7], [1, 1, 1], [0, 0, 0], [3429, 3429, 3429], {}],
+      ["directory", "directory.cold", [161.3, 173.4, 162.5], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}],
+      ["directory", "directory.check", [33.7, 33.9, 20.8], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}],
+      ["directory", "directory.all", [33.2, 33.3, 33.5], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}],
+      ["directory", "directory.sort", [116.5, 133.2, 133], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}],
+      ["directory", "directory.search", [50.1, 49.8, 49.8], [0, 0, 0], [0, 0, 0], [52, 52, 52], {}],
+      ["directory", "directory.clear", [116.9, 133.3, 116.7], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}],
+      ["directory", "directory.lastPage", [49.6, 66.6, 49.9], [0, 0, 0], [0, 0, 0], [2347, 2347, 2347], {}],
+      ["deep", "navigation.cold", [16.7, 18.2, 16.9], [2, 2, 2], [0, 0, 0], [32, 32, 32], {}],
+      ["deep", "navigation.reveal", [578.9, 597.7, 597.9], [25, 25, 25], [0, 0, 0], [3603, 3603, 3603], {}],
+      ["deep", "navigation.search", [49, 83.8, 65.6], [0, 0, 0], [0, 0, 0], [222, 222, 222], {}],
+      ["deep", "navigation.clear", [166.6, 133.3, 133.9], [0, 0, 0], [0, 0, 0], [3603, 3603, 3603], {}],
+      ["deep", "navigation.bulk", [132.8, 132.2, 133], [0, 0, 0], [0, 0, 0], [3633, 3633, 3633], {}],
+      ["deep", "navigation.burst", [366.4, 367, 366.4], [1, 1, 1], [0, 0, 0], [3633, 3633, 3633], {}],
+      ["wide", "wide.cold", [285.7, 285.3, 291.2], [2, 2, 2], [0, 0, 0], [2722, 2722, 2722], {}],
+      ["wide", "wide.refresh", [288.5, 286.3, 305.5], [1, 1, 1], [0, 0, 0], [2722, 2722, 2722], {}],
+      ["stress", "stress.max", [553.7, 560.2, 571.2], [1, 1, 1], [0, 0, 0], [3441, 3441, 3441], {"p50": [464.1, 463.1, 465.8], "p95": [505.1, 502, 504], "rounds": [20, 20, 20]}],
+      ["engine", "engine.cold", [963.5, 974.5, 947.4], [3, 3, 3], [0, 0, 0], [4044, 4044, 4044], {}],
+      ["engine", "engine.changed", [717.3, 653.1, 662.2], [2, 2, 2], [0, 0, 0], [4044, 4044, 4044], {"producerWrites": [500, 500, 500]}],
+      ["engine", "engine.distributed", [616.8, 614.3, 598.8], [2, 2, 2], [0, 0, 0], [4044, 4044, 4044], {"producerWrites": [500, 500, 500]}]
+    ]
+  }
+}
