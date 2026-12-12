@@ -82,6 +82,8 @@ CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精
 
 在扩展私有 `host.json` 声明 `vmmLayouts`，例如 `{"view-x1":["x1"],"view-pair":["x1","nkvm"]}`。各成员引用 `sources` 和 `sourceLayouts` 中已登记的相应来源。guest 启动器只注册实际挂载的来源。网页勾选直通路径并确认，服务端核对批准的布局。收到切换回执后，可对已挂载的子目录分别开放或停用 MCP。运行时布局变更只重启 `cell-cmcp`。生产原地替换 Firecracker 二进制时，旧守护进程如仍按原路径启动 VirtioFS，需要先安排更新守护进程。
 
+0.5.0 的[仓库与目录](../../mcp/codemcp/nestos/README.md#仓库与目录)支持配置 repositoryRoots 和 managed_templates。Firecracker 在持久根盘清单中保留静态授权布局和已选的动态目录，登记候选子集不会改变原根盘身份。
+
 从「设置 → 扩展 → CodeMCP → 审计」查看按 IP 分组的近期操作，支持按项目、结果和时间过滤。SeqFile 审计查询覆盖最多 4,000 条最近事件中的 14 天，一次操作可能出现准入和执行两条记录，VMM 操作使用同一操作 ID 关联。
 
 从旧版迁移时，暂停旧入口写入后使用 SQLite 一致性备份，将 `codemcp.sqlite` 与新配置一并放入暂存目录。扩展启用时把最近的旧审计迁入 SeqFile。验证新配置和数据后可删除已废弃的 `http.codeMcpConfig`。将保留的 CodeMCP 专属迁移备份纳入扩展私有目录。

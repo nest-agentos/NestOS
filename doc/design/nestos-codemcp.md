@@ -56,7 +56,7 @@ CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session
 
 ## 客户端认证与项目配置
 
-客户端使用 NestOS 提供的 HTTPS 专用入口 `/mcp/codemcp/{projectId}`。首版面向已登记的 MCP 客户端，使用 NestOS 签发的项目级不透明 Bearer。现有 NestOS 页面照常使用证书或登录会话，管理 API 继续走现有认证和管理员校验。托管客户端若要求 OAuth 自动发现，应单独交付标准资源元数据、授权服务器与受众校验后再声明兼容。 [MCP HTTP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+客户端使用 NestOS 提供的 HTTPS 专用入口 `/mcp/codemcp/{projectId}`。首版面向已登记的 MCP 客户端，使用 NestOS 签发的项目级不透明 Bearer。现有 NestOS 页面照常使用证书或登录会话，管理 API 继续走现有认证和管理员校验。0.5.0 提供[预登记公共客户端的 OAuth 2.1 授权码流程](../../mcp/codemcp/nestos/README.md#oauth-21-授权码)。公开元数据指向同源授权服务器。S256 PKCE、精确回调地址、项目资源和管理员确认共同约束令牌签发。仅签发一小时只读令牌，不提供客户端动态注册或刷新令牌。 [MCP HTTP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
 
 - 网关在每次 `POST`、`GET`、`DELETE` 上验证凭据、账号启停与项目权限。每条凭据绑定一个账号和一个项目，客户端有多个项目时配置多个 URL。令牌至少 256 位随机熵，签发或轮换时只展示一次。宿主私有凭据存储保留校验摘要、凭据 ID、归属、有效期和撤销状态。令牌通过 Authorization 请求头提交。
 - 项目 URL 复用既有 [NestOS 项目 ID](../agent-workflows.md#项目身份约定)。从宿主声明的允许来源中选择项目快照或挂载，保存稳定的 `bindingId`、`projectId`、`sourceRef`、目录身份、`bindingRevision`、能力上限和启用状态。调用参数只接收项目内相对路径。设置页只选择可登记来源，配置和版本由 NestOS 发布给 Rust 服务。
