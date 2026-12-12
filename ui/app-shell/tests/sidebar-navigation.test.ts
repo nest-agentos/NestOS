@@ -15,7 +15,7 @@ import type {WorkbenchSnapshot} from '../src/workbench/state';
 const cleanup: Array<() => void | Promise<unknown>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.unstubAllGlobals(); vi.restoreAllMocks();});
 
-async function setup(sidebarView: string, initialResource?: string) {
+async function setup(sidebarView?: string, initialResource?: string) {
     vi.stubGlobal('matchMedia', () => ({matches: false, addEventListener() {}, removeEventListener() {}}));
     vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => setTimeout(fn, 0)); vi.stubGlobal('cancelAnimationFrame', clearTimeout);
     const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
@@ -38,6 +38,14 @@ async function setup(sidebarView: string, initialResource?: string) {
     };
     return {runtime, workbench, workbenchView, toolboxView, navigation, onSelect, sidebar, main, factory, select};
 }
+
+it('defaults to tags without a saved sidebar view and defers project navigation', async () => {
+    const f = await setup();
+    expect(f.sidebar.querySelector('[aria-selected="true"][data-sidebar-view="tags"]')).not.toBeNull();
+    expect(f.navigation).not.toHaveBeenCalled();
+    await f.select('navigation');
+    expect(f.navigation).toHaveBeenCalled();
+});
 
 it('defers resource navigation for a restored agent view and refreshes changes only when resources return', async () => {
     const f = await setup('agents');

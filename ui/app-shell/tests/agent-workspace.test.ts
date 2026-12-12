@@ -27,7 +27,8 @@ async function setup({realDraft = false, mobile = false} = {}) {
     });
     const agentFactory = createAgentEditorFactory(runtime.agentService);
     const navigate = vi.fn(async (request: {target: string; resourceId?: string}) => {if (request.target === 'chat') await workbench.openResource(request.resourceId!);});
-    const workbench = new SessionWorkbench({backend, sidebar, container: main, repository: runtime.sessionRepository,
+    const workbench = new SessionWorkbench({backend, sidebar,
+        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}}, container: main, repository: runtime.sessionRepository,
         files: runtime.sessionFiles, projects: runtime.projects, kernel: runtime.kernel.kernel, factory, fileFactory: factory, onSelect() {}, hostContext: {navigate},
         agents: {resourceId: id => runtime.agentService.getAgentResourceId(id), read: id => runtime.agentService.getAgentConfig(id), createEditor: agentFactory}});
     cleanup.push(() => workbench.destroy()); await workbench.start();

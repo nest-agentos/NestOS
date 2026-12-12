@@ -470,7 +470,7 @@ export class SessionWorkbench implements WorkspaceController {
             error: error => this.report(error), changed: () => this.sidebarLayout?.save(this.tabs.snapshot()),
         }, options.workbenchState?.load()?.tabs, options.windows);
         this.sidebarLayout = new WorkbenchSidebar(this.sidebar, this.tabs.opened, options.workbenchState, undefined,
-            this.tabs.windowManagement);
+            this.tabs.windowManagement, this.projects ? 'tags' : undefined);
         this.resourceTags = new ResourceTagStore(this.backend);
         if (this.projects) {
             this.tagDrawer = new TagDrawer({

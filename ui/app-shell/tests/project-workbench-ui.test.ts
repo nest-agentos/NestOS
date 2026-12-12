@@ -69,6 +69,7 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
         await vi.waitFor(() => expect(createManaged).toHaveBeenCalledTimes(2));
         expect((await createManaged.mock.results[1]!.value).sessionId).toBe(created.sessionId);
         sidebar.querySelector<HTMLButtonElement>('[data-sidebar-view="navigation"]')!.click();
+        await workbench.setNavigationVisible(true);
         await workbench.openResource(folderBrowserPath('/@superadmin'));
         const plus = sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
         await vi.waitFor(() => expect(plus.hidden || plus.disabled).toBe(false));
@@ -114,7 +115,7 @@ it('creates project Sessions from the selected project and edits its files in th
         destroy: vi.fn(), setTitle: vi.fn(), navigateTo: vi.fn(async () => {}), updateNodeId: (path: string) => { options.target.path = path; },
     }; });
     const chatFromFile = vi.fn(async () => {});
-    const workbench = createTestWorkbench({  sidebar: sidebar, container: main, repository: repository, files: files, factory: chat as any, onSelect: () => {}, hostContext: { chatFromFile, toggleSidebar() {}, navigate: async () => {} }, kernel: kernel as any, fileFactory: file as any, directoryMounts: mounts, sessionSkills: undefined, manageMemory: undefined, flows: undefined, projects: projects });
+    const workbench = createTestWorkbench({ workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}}, sidebar: sidebar, container: main, repository: repository, files: files, factory: chat as any, onSelect: () => {}, hostContext: { chatFromFile, toggleSidebar() {}, navigate: async () => {} }, kernel: kernel as any, fileFactory: file as any, directoryMounts: mounts, sessionSkills: undefined, manageMemory: undefined, flows: undefined, projects: projects });
     try {
         await workbench.start();
         await expect(workbench.createResource({ parentPath: '/' })).rejects.toThrow('请在项目内创建会话');
@@ -329,7 +330,7 @@ it('restores a bookmark inside an unreachable remote project without aborting bo
         connections: () => [], assertUnmountable: async () => {}, forgetProject: async () => {}, dispose: async () => {},
     } as never;
     const sidebar = document.createElement('div'), main = document.createElement('div'); document.body.append(sidebar, main);
-    const workbench = createTestWorkbench({  sidebar, container: main, repository, files, factory: (async () => ({ destroy: vi.fn() })) as never,
+    const workbench = createTestWorkbench({ workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}}, sidebar, container: main, repository, files, factory: (async () => ({ destroy: vi.fn() })) as never,
         onSelect: () => {}, hostContext: { chatFromFile: async () => {}, toggleSidebar() {}, navigate: async () => {} }, kernel: { onChanged: () => () => {}, async *listSessions() {} } as never,
         fileFactory: (async () => ({ destroy: vi.fn() })) as never, directoryMounts: mounts, sessionSkills: undefined, manageMemory: undefined, flows: undefined, projects });
     try {

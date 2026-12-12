@@ -111,7 +111,8 @@ it.each([
     const factory = vi.fn(createLLMFactory(runtime.agentService, {sessionRepository: runtime.sessionRepository,
         sessionManager: runtime.sessionManager, commandBus: runtime.commandBus}));
     const backend = bindApplicationBackend(runtime);
-    const workbench=new SessionWorkbench({ backend, sidebar,container:main,repository:runtime.sessionRepository,files:runtime.sessionFiles,projects:runtime.projects,kernel:runtime.kernel.kernel,factory,onSelect() {},hostContext:undefined,fileFactory:factory});
+    const workbench=new SessionWorkbench({ backend, sidebar,
+        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}},container:main,repository:runtime.sessionRepository,files:runtime.sessionFiles,projects:runtime.projects,kernel:runtime.kernel.kernel,factory,onSelect() {},hostContext:undefined,fileFactory:factory});
     try {
         const remote=runtime.projects.remoteMounts!,connection=await remote.saveConnection({name:'Server',endpoint:'https://files.test',username:'u'},'secret');
         const project=await runtime.projects.createRemote('Notes',null,connection,'/docs/project','rw');

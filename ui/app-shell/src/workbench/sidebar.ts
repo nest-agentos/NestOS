@@ -9,12 +9,12 @@ export class WorkbenchSidebar {
     private readonly view: Sidebar;
     private readonly snapshot: WorkbenchSnapshot;
     constructor(private readonly sidebar: HTMLElement, opened: HTMLElement, private readonly persistence?: WorkbenchStatePort,
-        navigationLabel?: string, windows?: WindowManagementOptions) {
+        navigationLabel?: string, windows?: WindowManagementOptions, defaultView?: string) {
         this.snapshot = persistence?.load() ?? {version: 1};
         sidebar.classList.add('workbench-sidebar');
         this.view = new Sidebar({container: sidebar, auxiliary: opened, title: navigationLabel ?? t('workbench.projects'),
             navigationLabel: t('workbench.projects'), presentation: nestOSVFSPresentation,
-            state: {width: this.snapshot.width, view: this.snapshot.sidebarView},
+            state: {width: this.snapshot.width, view: this.snapshot.sidebarView ?? defaultView},
             changed: state => {this.snapshot.width = state.width; this.snapshot.sidebarView = state.view; this.save();},
             windowManagement: windows});
         this.navigation = this.view.navigation;
