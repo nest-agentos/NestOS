@@ -1,3 +1,4 @@
+import {HTTP_REQUEST_TIMEOUT_MS} from './request-timeout';
 import {
   APPBUS_PROTOCOL_VERSION,
   createSchema,
@@ -77,6 +78,7 @@ export const NESTOS_APPBUS_CONTRACT = {
       safeToRetry: true,
     },
     'pages.open': {
+      deadlineMs: HTTP_REQUEST_TIMEOUT_MS,
       input: objectSchema<{page: string; read: StartupReadRequest}>('pages.open'),
       output: passThrough<StartupReadResult>(),
       safeToRetry: true,
@@ -102,6 +104,7 @@ export const NESTOS_APPBUS_CONTRACT = {
       safeToRetry: true,
     },
     'applicationEvents.read': {
+      deadlineMs: HTTP_REQUEST_TIMEOUT_MS,
       input: objectSchema<{after: Parameters<ApplicationEvents['readEvents']>[0]; limit?: number; includeNotifications?: true}>('applicationEvents.read'),
       output: passThrough<Awaited<ReturnType<ApplicationEvents['readEvents']>>>(),
       safeToRetry: true,
@@ -249,6 +252,7 @@ export const NESTOS_APPBUS_CONTRACT = {
       safeToRetry: true,
     },
     'diagnostics.report': {
+      deadlineMs: HTTP_REQUEST_TIMEOUT_MS,
       input: objectSchema<ClientDiagnostic & Record<string, unknown>>('diagnostics.report'),
       output: passThrough<{ ok: boolean }>(),
       safeToRetry: false,
@@ -387,6 +391,8 @@ export const NESTOS_APPBUS_CONTRACT = {
       idempotency: 'L2_RECORD' as const,
     },
     'uiDocuments.write': {
+      deadlineMs: HTTP_REQUEST_TIMEOUT_MS,
+      reconciliationTimeoutMs: HTTP_REQUEST_TIMEOUT_MS,
       input: objectSchema<{ documents: Record<string, unknown> }>('uiDocuments.write'),
       output: passThrough<{ ok: boolean }>(),
       idempotency: 'L1_CONFIG' as const,

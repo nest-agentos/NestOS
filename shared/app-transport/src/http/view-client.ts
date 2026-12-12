@@ -1,3 +1,4 @@
+import {HTTP_REQUEST_TIMEOUT_MS} from './request-timeout';
 import {SseParser, computeEqualJitterDelayMs, type SseFrame} from '@nestos/appbus/client';
 import {BusError} from '@nestos/appbus/core';
 import type {ApplicationViewEvent, OpenViewRequest} from '@nestos/app-contracts/services';
@@ -275,7 +276,7 @@ export class HttpViewClient {
     private async subscribe(resume: boolean): Promise<Response> {
         this.streamAbort = new AbortController();
         const after = this.appliedEventId;
-        const timer = setTimeout(() => this.streamAbort.abort(), 5000);
+        const timer = setTimeout(() => this.streamAbort.abort(), HTTP_REQUEST_TIMEOUT_MS);
         try {
             const response = await this.fetcher(`${this.url}/events?clientId=${encodeURIComponent(this.clientId)}&resume=1${resume ? `&after=${after}&version=${RPC_VERSION}` : ''}`, {
                 signal: AbortSignal.any([this.abort.signal, this.streamAbort.signal]), cache: 'no-store', redirect: 'error' });

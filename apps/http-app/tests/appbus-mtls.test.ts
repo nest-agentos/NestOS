@@ -584,3 +584,19 @@ async function seedProjectFiles(projectId = 'appbus-project') {
     return {root, route: root + '/note.md', projectId};
   } finally {await view.close();}
 }
+
+it('loads settings over mTLS after a slow first response without a second request', async () => {
+  const fetcher = vi.fn(async (input: Parameters<typeof fetch>[0], init?: RequestInit) => {
+    const response = await clientAuth.fetcher(input, init);
+    await new Promise(resolve => setTimeout(resolve, 3600));
+    init?.signal?.throwIfAborted();
+    return response;
+  });
+  const bus = createNestosAppBusClient({baseUrl: origin(), fetcher});
+  const read = {documents: ['theme', 'locale', 'nestos_assistant_menu_v1', 'reading-background', 'settings-workspace.ui'], eventBaseline: true};
+  try {
+    const result = await bus.request('pages.open', {page: 'settings', read});
+    expect(result.request).toEqual(read);
+    expect(fetcher).toHaveBeenCalledOnce();
+  } finally { await bus.close(); }
+}, 10000);
