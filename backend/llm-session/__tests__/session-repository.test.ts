@@ -467,3 +467,13 @@ it('publishes the latest completed assistant response in both navigation summari
     expect(await repository.listSummariesInFolder(null)).toEqual([expect.objectContaining(expected)]);
     expect((await repository.listSummaryPage(null, {limit: 1})).items).toEqual([expect.objectContaining(expected)]);
 });
+
+it('isolates failing observers from successful writes and later listeners', async () => {
+    const received = vi.fn();
+    repository.subscribe(() => {throw new Error('Observer failed');});
+    repository.subscribe(received);
+    const id = await repository.createSession('Committed');
+    await repository.updateManifest(id, {title: 'Renamed'});
+    expect((await repository.getManifest(id)).title).toBe('Renamed');
+    expect(received).toHaveBeenCalledTimes(2);
+});

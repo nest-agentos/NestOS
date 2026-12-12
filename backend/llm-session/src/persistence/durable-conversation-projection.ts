@@ -42,9 +42,10 @@ async function readShared(handle: SessionHandle, keys: string[]): Promise<Record
 
 async function syncValue(handle: SessionHandle, key: string, input: JsonValue,
     current?: SharedStateEntry): Promise<void> {
-        const value = JSON.parse(JSON.stringify(input)) as JsonValue;
-        if (JSON.stringify(current?.value) === JSON.stringify(value)) return;
-        await handle.setShared(key, value, { expectedVersion: current?.version ?? null });
+    const raw = JSON.stringify(input);
+    if (JSON.stringify(current?.value) === raw) return;
+    const value = JSON.parse(raw) as JsonValue;
+    await handle.setShared(key, value, { expectedVersion: current?.version ?? null });
 }
 
 function runtimeValue(runtime: SessionRuntime): JsonValue {

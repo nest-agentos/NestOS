@@ -13,7 +13,8 @@ import { flowInteractionNode } from '../persistence/projection';
 export class FlowHistory {
     readonly interactions: FlowInteraction[] = [];
     private attempts = new Map<string, { effectId: string; content: string; thinking: string }>();
-    private tools = new Map<string, FlowInteraction>();
+    private byId = new Map<string, FlowInteraction>();
+    private byTask = new Map<string, FlowInteraction[]>();
     constructor(private execution: ConversationExecution, private bus: SessionEventBus, private host: SessionHost = createSessionHost()) {}
 
     async consume(handle: TaskHandle): Promise<void> {
@@ -24,7 +25,7 @@ export class FlowHistory {
         for await (const envelope of handle.events()) {
             if (entry) this.event(entry, envelope);
             const logic = flowLogicInteraction(task, envelope, this.host.translate);
-            if (logic && !this.interactions.some(item => item.id === logic.id)) this.append(task, logic);
+            if (logic && !this.byId.has(logic.id)) this.append(task, logic);
             if (envelope.type === 'agent.event') {
                 const event = envelope.payload as AgentEvent;
                 if (isToolLifecycle(event)) await this.tool(handle, event);
@@ -37,13 +38,22 @@ export class FlowHistory {
             this.attempts.delete(entry.id);
             this.finish(entry, final);
         }
-        if (input && final.output !== undefined && !this.interactions.some(item => item.taskId === task.id && item.role === 'user')) {
-            this.finish(this.append(task), final);
+        this.settle(final, input);
+    }
+
+    private settle(task: TaskRecord, input: boolean) {
+        const entries = this.byTask.get(task.id) ?? [];
+        if (!entries.length) this.byTask.set(task.id, entries);
+        if (input && task.output !== undefined && !entries.some(item => item.role === 'user')) {
+            this.finish(this.append(task), task);
         }
-        for (const pending of this.interactions.filter(item => item.taskId === task.id && (item.status === 'waiting_input' || (item.actor?.kind === 'tool' && item.status === 'running')))) {
-            pending.status = final.status === 'cancelled' ? 'aborted' : final.status === 'succeeded' ? 'success' : 'failed';
-            this.status(pending);
+        for (const item of entries) {
+            if (item.status !== 'waiting_input' && !(item.actor?.kind === 'tool' && item.status === 'running')) continue;
+            item.status = task.status === 'cancelled' ? 'aborted' : task.status === 'succeeded' ? 'success' : 'failed';
+            this.status(item);
         }
+        for (const item of entries) this.byId.delete(item.id);
+        this.byTask.delete(task.id);
     }
 
     private append(task: TaskRecord, overrides: Partial<FlowInteraction> = {}): FlowInteraction {
@@ -53,6 +63,10 @@ export class FlowHistory {
             role: ['flow.input', 'flow.human'].includes(task.program.kind) ? 'user' : 'assistant',
             status: 'running', content: '', createdAt: task.createdAt, ...overrides };
         this.interactions.push(entry);
+        this.byId.set(entry.id, entry);
+        const group = this.byTask.get(task.id);
+        if (group) group.push(entry);
+        else this.byTask.set(task.id, [entry]);
         const node = flowInteractionNode(entry, this.execution.rootNodeId);
         this.execution.state.appendChildNode(this.execution.rootNodeId, node);
         this.bus.emitSession(this.execution.task.sessionId, { type: 'node:appended', payload: { parentId: this.execution.rootNodeId, node } });
@@ -104,11 +118,10 @@ export class FlowHistory {
     private async tool(handle: TaskHandle, event: ToolLifecycle): Promise<void> {
         const invocation = event.call.invocationId ?? event.call.toolId;
         const id = flowToolId(handle.id, invocation);
-        let entry = this.tools.get(id);
+        let entry = this.byId.get(id);
         if (!entry) {
             const task = (await handle.status()).task;
             entry = this.append(task, { ...flowToolInteraction(task, event.call.name, invocation), input: event.call.input });
-            this.tools.set(id, entry);
         }
         entry.input ??= event.call.input;
         if (event.type === 'tool:success') { entry.status = 'success'; this.replace(entry, event.call.result); }
@@ -122,7 +135,7 @@ export class FlowHistory {
         this.append(task, { id: flowRequestId(task.id, request.id), role: 'assistant',
             actor: { ...flowActor(task), kind: request.kind === 'approval' ? 'approval' : 'input' },
             status: 'waiting_input', content: request.prompt ?? '', name: request.kind === 'approval' ? 'Approval' : 'Input' });
-        const entry = this.interactions.find(item => item.id === `flow-${task.id}`);
+        const entry = this.byId.get(`flow-${task.id}`);
         if (entry) { entry.status = 'waiting_input'; this.status(entry); }
         if (task.interactions?.[request.id]?.status === 'pending') {
             this.bus.emitGlobal({ type: 'execution_task_projected', payload: {
@@ -134,12 +147,12 @@ export class FlowHistory {
     private async response(handle: TaskHandle, envelope: EventEnvelope): Promise<void> {
         const task = (await handle.status()).task;
         const { interactionId } = envelope.payload as { interactionId: string };
-        const request = this.interactions.find(item => item.id === flowRequestId(task.id, interactionId));
+        const request = this.byId.get(flowRequestId(task.id, interactionId));
         if (request) { request.status = 'success'; this.status(request); }
         const response = task.interactions[interactionId]?.response;
         if (response !== undefined) this.append(task, { id: `${flowRequestId(task.id, interactionId)}-response`,
             role: 'user', name: 'Input', actor: { ...flowActor(task), kind: task.interactions[interactionId]?.kind ?? 'input' }, status: 'success', content: typeof response === 'string' ? response : JSON.stringify(response, null, 2) });
-        const entry = this.interactions.find(item => item.id === `flow-${task.id}`);
+        const entry = this.byId.get(`flow-${task.id}`);
         if (entry) { entry.status = 'running'; this.status(entry); }
     }
 

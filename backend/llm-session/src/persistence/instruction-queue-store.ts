@@ -57,7 +57,7 @@ export class InstructionQueueStore {
         const handle = await this.kernel.openSession(queue.sessionId);
         const value = JSON.parse(JSON.stringify({ ...queue, schemaVersion: 1 })) as JsonValue;
         const entry = await handle.setShared(INSTRUCTION_QUEUE_KEY, value,
-            { expectedVersion: queue.revision || null });
+            { expectedVersion: queue.revision || null, history: 'latest' });
         return { ...queue, revision: entry.version };
     }
 }

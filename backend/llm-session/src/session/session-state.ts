@@ -26,6 +26,7 @@ export interface HistoryMessage {
 export class SessionState {
     private transientGroups: SessionGroup[] = [];
     private rounds: RoundProjection[] = [];
+    private readonly liveNodes = new Map<string, ExecutionNode>();
     private roundById = new Map<RoundId, RoundProjection>();
     /** Reverse index: parentRoundId → childRoundIds. Maintained incrementally. */
     private childrenByParent = new Map<RoundId, RoundId[]>();
@@ -55,7 +56,9 @@ export class SessionState {
     }
 
     findSessionById(id: string): SessionGroup | undefined {
-        return this.getSessions().find(s => s.id === id);
+        const round = this.roundById.get(extractRoundId(id));
+        const group = round && this.roundProjectionToSessionGroups(round).find(item => item.id === id);
+        return group ?? this.transientGroups.find(item => item.id === id);
     }
 
     // ================================================================
@@ -85,19 +88,8 @@ export class SessionState {
         // emitted again — the UI would render a duplicate node. Skip the re-emit
         // and only replace the state so future getSessions() reads the projection.
         const hadTransient = this.transientGroups.some(group => group.persistedNodeId === roundId);
-        this.transientGroups = this.transientGroups
-            .filter(group => group.persistedNodeId !== roundId);
-        this.rounds.push(projection);
-        this.roundById.set(roundId, projection);
-
-        // Maintain childrenByParent reverse index
-        for (const parentId of projection.historyParentIds) {
-            if (!this.childrenByParent.has(parentId)) {
-                this.childrenByParent.set(parentId, []);
-            }
-            const children = this.childrenByParent.get(parentId)!;
-            if (!children.includes(roundId)) children.push(roundId);
-        }
+        if (hadTransient) this.keepTransient(group => group.persistedNodeId !== roundId);
+        this.loadFromProjection(projection);
 
         if (hadTransient) return this.roundProjectionToSessionGroups(projection).map(group => ({type: 'message:updated',
             payload: {messageId: group.id, execution: group.execution, target: group.target, callInput: group.callInput}}));
@@ -276,12 +268,14 @@ export class SessionState {
 
     /** Collect all RoundIds that should be cascade-deleted when this round is removed. */
     private collectCascadeRoundIds(roundId: RoundId): RoundId[] {
-        const result = [roundId];
-        const childIds = this.childrenByParent.get(roundId);
-        if (childIds) {
-            for (const childId of childIds) {
-                result.push(...this.collectCascadeRoundIds(childId));
-            }
+        const result: RoundId[] = [], pending = [roundId], seen = new Set<RoundId>();
+        while (pending.length) {
+            const id = pending.pop()!;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            result.push(id);
+            const children = this.childrenByParent.get(id) ?? [];
+            for (let i = children.length - 1; i >= 0; i--) pending.push(children[i]);
         }
         return result;
     }
@@ -308,7 +302,9 @@ export class SessionState {
     findUserRoundForAssistant(assistantId: RoundId): RoundProjection | undefined {
         const roundId = extractRoundId(assistantId);
         let current = this.roundById.get(roundId);
-        while (current) {
+        const visited = new Set<string>();
+        while (current && !visited.has(current.roundId)) {
+            visited.add(current.roundId);
             // A round that carries a user message is a valid source even when its
             // structural kind is not 'chat' (input[0] may be a system message).
             if (current.userMessage) return current;
@@ -329,7 +325,9 @@ export class SessionState {
 
         const chain: string[] = [];
         let current: RoundProjection | undefined = round;
-        while (current) {
+        const visited = new Set<string>();
+        while (current && !visited.has(current.roundId)) {
+            visited.add(current.roundId);
             chain.push(`${current.roundId}[kind=${current.kind}${current.userMessage ? ',has-user' : ',no-user'}]`);
             if (current.historyParentIds.length === 0) break;
             const parentId = current.historyParentIds[0];
@@ -362,16 +360,26 @@ export class SessionState {
     // 从持久化加载
     // ================================================================
 
+    /** Swap a fully loaded branch while retaining in-flight execution nodes. */
+    replaceHistory(source: SessionState): void {
+        if (source.sessionId !== this.sessionId) throw new Error('Cannot replace history from a different Session');
+        this.rounds = source.rounds;
+        this.roundById = source.roundById;
+        this.childrenByParent = source.childrenByParent;
+        this.keepTransient(group => !group.persistedNodeId || !this.roundById.has(group.persistedNodeId));
+    }
+
     /** Load a RoundProjection into the round-format arrays. */
     loadFromProjection(projection: RoundProjection): void {
+        if (this.roundById.has(projection.roundId)) return;
         this.rounds.push(projection);
         this.roundById.set(projection.roundId, projection);
-        for (const parentId of projection.historyParentIds) {
+        for (const parentId of new Set(projection.historyParentIds)) {
             if (!this.childrenByParent.has(parentId)) {
                 this.childrenByParent.set(parentId, []);
             }
             const children = this.childrenByParent.get(parentId)!;
-            if (!children.includes(projection.roundId)) children.push(projection.roundId);
+            children.push(projection.roundId);
         }
     }
 
@@ -398,6 +406,7 @@ export class SessionState {
 
     addPendingAssistantMessage(group: SessionGroup): void {
         this.transientGroups.push(group);
+        if (group.executionRoot) this.indexTree(group.executionRoot);
     }
 
     updateMessageContent(messageId: string, newContent: string): void {
@@ -406,91 +415,67 @@ export class SessionState {
         if (session) session.content = newContent;
     }
 
-    appendToNode(nodeId: string, chunk: string, field: 'thought' | 'output'): void {
-        for (const session of this.getSessions()) {
-            if (session.executionRoot) {
-                const node = this.findNodeInTree(session.executionRoot, nodeId);
-                if (node) {
-                    if (field === 'thought') {
-                        node.data.thought = (node.data.thought || '') + chunk;
-                    } else {
-                        node.data.output = (node.data.output || '') + chunk;
-                    }
-                    return;
-                }
-            }
+    // Only live trees own mutable nodes. History groups are reconstructed snapshots.
+    private indexTree(root: ExecutionNode): void {
+        const pending = [root];
+        while (pending.length) {
+            const node = pending.pop()!;
+            if (this.liveNodes.has(node.id)) continue;
+            this.liveNodes.set(node.id, node);
+            for (const child of node.children ?? []) pending.push(child);
         }
+    }
+
+    private keepTransient(keep: (group: SessionGroup) => boolean): void {
+        const groups = this.transientGroups.filter(keep);
+        if (groups.length === this.transientGroups.length) return;
+        this.transientGroups = groups;
+        this.liveNodes.clear();
+        for (const group of groups) if (group.executionRoot) this.indexTree(group.executionRoot);
+    }
+
+    appendToNode(nodeId: string, chunk: string, field: 'thought' | 'output'): void {
+        const node = this.liveNodes.get(nodeId);
+        if (node) node.data[field] = (node.data[field] ?? '') + chunk;
     }
 
     updateNodeMeta(nodeId: string, metaInfo: Record<string, unknown>): void {
-        for (const session of this.getSessions()) {
-            if (!session.executionRoot) continue;
-            const node = this.findNodeInTree(session.executionRoot, nodeId);
-            if (node) { node.data.metaInfo = { ...node.data.metaInfo, ...metaInfo }; return; }
-        }
+        const node = this.liveNodes.get(nodeId);
+        if (node) node.data.metaInfo = { ...node.data.metaInfo, ...metaInfo };
     }
 
     updateNodeThought(nodeId: string, content: string): void {
-        for (const session of this.getSessions()) {
-            if (!session.executionRoot) continue;
-            const node = this.findNodeInTree(session.executionRoot, nodeId);
-            if (node) { node.data.thought = content; return; }
-        }
+        const node = this.liveNodes.get(nodeId);
+        if (node) node.data.thought = content;
     }
 
     updateNodeOutput(nodeId: string, content: string): void {
-        for (const session of this.getSessions()) {
-            if (session.executionRoot) {
-                const node = this.findNodeInTree(session.executionRoot, nodeId);
-                if (node) { node.data.output = content; return; }
-            }
-        }
+        const node = this.liveNodes.get(nodeId);
+        if (node) node.data.output = content;
     }
 
     updateNodeStatus(nodeId: string, status: NodeStatus): void {
-        for (const session of this.getSessions()) {
-            if (session.executionRoot) {
-                const node = this.findNodeInTree(session.executionRoot, nodeId);
-                if (node) { node.status = status; return; }
-            }
-        }
+        const node = this.liveNodes.get(nodeId);
+        if (node) node.status = status;
     }
 
     updateNodeError(nodeId: string, error: string): void {
-        for (const session of this.getSessions()) {
-            if (session.executionRoot) {
-                const node = this.findNodeInTree(session.executionRoot, nodeId);
-                if (node) { node.data.error = error; return; }
-            }
-        }
+        const node = this.liveNodes.get(nodeId);
+        if (node) node.data.error = error;
     }
 
-    /** True when a node with the given id exists in any execution tree. */
-    hasNode(nodeId: string): boolean {
-        for (const session of this.getSessions()) {
-            if (session.executionRoot && this.findNodeInTree(session.executionRoot, nodeId)) return true;
-        }
-        return false;
-    }
+    hasNode(nodeId: string): boolean { return this.liveNodes.has(nodeId); }
 
-    /**
-     * Append a child node (e.g. a tool invocation) to an existing execution-tree
-     * node. Idempotent: a node with the same id is never added twice.
-     */
     appendChildNode(parentId: string, node: ExecutionNode): void {
-        for (const session of this.getSessions()) {
-            if (!session.executionRoot) continue;
-            const parent = this.findNodeInTree(session.executionRoot, parentId);
-            if (!parent) continue;
-            if (!parent.children) parent.children = [];
-            if (!parent.children.some(child => child.id === node.id)) parent.children.push(node);
-            return;
-        }
+        const parent = this.liveNodes.get(parentId);
+        if (!parent || this.liveNodes.has(node.id)) return;
+        (parent.children ??= []).push(node);
+        this.indexTree(node);
     }
 
     removeTransientMessages(messageIds: string[]): void {
         const idSet = new Set(messageIds);
-        this.transientGroups = this.transientGroups.filter(s => !idSet.has(s.id));
+        this.keepTransient(s => !idSet.has(s.id));
     }
 
     /**
@@ -503,7 +488,7 @@ export class SessionState {
      */
     retainTransientForRounds(roundIds: Set<string>): string[] {
         const removed: string[] = [];
-        this.transientGroups = this.transientGroups.filter(group => {
+        this.keepTransient(group => {
             if (group.persistedNodeId && roundIds.has(group.persistedNodeId)) return true;
             removed.push(group.id);
             return false;
@@ -559,6 +544,7 @@ export class SessionState {
 
     clear(): void {
         this.transientGroups = [];
+        this.liveNodes.clear();
         this.rounds = [];
         this.roundById.clear();
         this.childrenByParent.clear();
@@ -640,15 +626,6 @@ export class SessionState {
     // ================================================================
     // 内部工具
     // ================================================================
-
-    private findNodeInTree(node: ExecutionNode, targetId: string): ExecutionNode | null {
-        if (node.id === targetId) return node;
-        for (const child of node.children || []) {
-            const found = this.findNodeInTree(child, targetId);
-            if (found) return found;
-        }
-        return null;
-    }
 
     private extractOutput(node: ExecutionNode): string {
         let output = node.data?.output || '';

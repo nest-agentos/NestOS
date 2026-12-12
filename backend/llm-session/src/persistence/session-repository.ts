@@ -9,7 +9,7 @@ import { resolveSessionStorageRoot, recoverSessionDataMoves, moveSessionDataDire
 import { reserveSessionStorage, assertSessionStorageLocation, validateProjectSessionStorage } from './session-storage-identity';
 import { SessionStorageTrace } from './session-storage-trace';
 import type { SessionLogger } from '../utils/host-ports';
-import { collectHistoryChain, readRoundDocument, type SessionHistoryChain } from './history-chain';
+import { collectHistoryChain, parseRoundDocument, readRoundDocument, type SessionHistoryChain } from './history-chain';
 import type { PersistedRound, RoundManifest } from './round-types';
 
 const FOLDERS_PATH = '/var/lib/sessions/folders.seq';
@@ -60,7 +60,20 @@ export class SessionRepository implements ISessionRepository {
         this.listeners.clear();
     }
     subscribe(listener: (change?: SessionRepositoryChange) => void): () => void { this.listeners.add(listener); return () => this.listeners.delete(listener); }
-    private notify(change: SessionRepositoryChange = { kind: 'session' }) { for (const listener of this.listeners) listener(change); }
+    private notify(change: SessionRepositoryChange = {kind: 'session'}): void {
+        const start = performance.now();
+        for (const listener of [...this.listeners]) {
+            if (!this.listeners.has(listener)) continue;
+            try { listener(change); }
+            catch {
+                try {
+                    this.logger?.warn('session.storage', {operation: 'session.notify', operationId: ulid(),
+                        stage: change.kind, outcome: 'failure', code: 'SESSION_OBSERVER_FAILED',
+                        sessionId: change.sessionId, durationMs: Math.round(performance.now() - start)});
+                } catch { /* A diagnostic cannot invalidate a committed write. */ }
+            }
+        }
+    }
     private root(id: string) { if (this.closed) throw new FSError('EACCES', 'Session repository is closed'); return resolveSessionStorageRoot(this.fs.meta.seq!, id); }
     private name(name: string): string {
         if (!name || name.includes('/') || name.includes('\\') || name.includes('\0') || name === '.' || name === '..') throw new FSError('EINVAL', 'Invalid Session data name');
@@ -271,15 +284,20 @@ export class SessionRepository implements ISessionRepository {
         const candidates = indexedHistoryCandidates(manifest);
         if (!candidates) return null;
         const overrides = manifest.branchMeta[manifest.currentBranch]?.roundOverrides;
-        const keys = candidates.map(id => `document/${this.name(`round-${overrides?.[id] ?? id}.json`)}`);
-        const rows = await tx.getEntries(p.history, keys);
-        const parsed = await Promise.all(keys.map(async (key, index) => {
-            const round = await readRoundDocument(async () => rows[key] ?? null);
-            return round && overrides?.[candidates[index]] ? {...round, id: candidates[index]} : round;
-        }));
-        if (!historyIndexMatches(candidates, parsed)) return null;
-        const byId = new Map(candidates.map((id, index) => [id, parsed[index]]));
-        return collectHistoryChain(manifest, async roundId => byId.get(roundId) ?? null);
+        const chain: string[] = [], rounds: PersistedRound[] = [];
+        for (let offset = 0; offset < candidates.length; offset += 256) {
+            const ids = candidates.slice(offset, offset + 256);
+            const keys = ids.map(id => `document/${this.name(`round-${overrides?.[id] ?? id}.json`)}`);
+            const rows = await tx.getEntries(p.history, keys);
+            for (const [i, id] of ids.entries()) {
+                const round = parseRoundDocument(rows[keys[i]]);
+                chain.push(id);
+                if (!round) return {chain: chain.reverse(), rounds: rounds.reverse(), branch: manifest.currentBranch};
+                if (round.historyParentIds[0] !== candidates[offset + i + 1]) return null;
+                rounds.push(overrides?.[id] ? {...round, id} : round);
+            }
+        }
+        return {chain: chain.reverse(), rounds: rounds.reverse(), branch: manifest.currentBranch};
     }
     private async readRound(tx: ISeqFileTransaction, p: SessionPaths, roundId: string, manifest: ConversationManifest) {
         const documentId = manifest.branchMeta[manifest.currentBranch]?.roundOverrides?.[roundId] ?? roundId;
@@ -921,11 +939,6 @@ function indexedHistoryCandidates(manifest: Pick<RoundManifest, 'currentHead' | 
         result.push(current); visited.add(current); current = parents.get(current);
     }
     return result;
-}
-
-function historyIndexMatches(candidates: string[], rounds: Array<PersistedRound | null>): boolean {
-    return rounds.every((round, index) => !round
-        || round.historyParentIds[0] === candidates[index + 1]);
 }
 
 function normalizeFolderPath(value: string | null | undefined): string | null {

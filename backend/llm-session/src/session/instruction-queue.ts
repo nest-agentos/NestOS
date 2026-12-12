@@ -1,3 +1,4 @@
+import { KernelError, KernelErrorCode } from '@nestos/durable-kernel';
 import {attachmentMetadata} from '../contracts/chat';
 import {identifyRuntimeAttachments} from './attachment-integrity';
 import type { InstructionQueueEdit, SessionInstruction, SessionInstructionInput, SessionInstructionQueue } from '../contracts/instruction-queue';
@@ -5,7 +6,7 @@ import type { SessionStatus } from '../core/types';
 import type { InstructionQueueStore, StoredInstructionQueue } from '../persistence/instruction-queue-store';
 import { instructionQueueProjection } from '../persistence/instruction-queue-store';
 import type { SessionHost } from '../utils/host-ports';
-import { assertInstructionSize, assertPreparedInstruction, editInstructionQueue, prepareInstruction, instructionDigest, queueError } from './instruction-queue-rules';
+import { acceptedInstruction, assertInstructionSize, assertPreparedInstruction, editInstructionQueue, prepareInstruction, instructionDigest, queueError } from './instruction-queue-rules';
 import { ulid } from '../persistence/ulid';
 
 export interface InstructionQueuePorts {
@@ -33,6 +34,7 @@ export class SessionInstructionQueues {
     private readonly tails = new Map<string, Promise<unknown>>();
     private readonly active = new Map<string, string>();
     private readonly observed = new Map<string, number>();
+    private readonly scheduled = new Set<string>();
     private readonly tracked = new Set<string>();
     private closed = false;
     private readonly inspections = new Map<string, Promise<void>>();
@@ -74,23 +76,30 @@ export class SessionInstructionQueues {
     private async accept(sessionId: string, snapshot: SessionInstructionInput): Promise<string> {
         if (this.closed) throw queueError('QUEUE_CLOSED', 'Session execution runtime is closed');
         await this.ports.assertWritable(sessionId);
-        let item = prepareInstruction(snapshot, sessionId, await this.ports.branch(sessionId));
+        const item = prepareInstruction(snapshot, sessionId, await this.ports.branch(sessionId));
         const queue = await this.get(sessionId);
-        if (queue.cancelledIds?.includes(item.id)) throw Object.assign(queueError('SUBMISSION_CANCELLED', 'Submission was cancelled before execution'), {executionOutcome: 'not-started'});
-        const digest = await instructionDigest(item), receipt = queue.accepted?.find(entry => entry.id === item.id);
-        if (receipt) {
-            if (receipt.digest !== digest) throw queueError('QUEUE_CONFLICT', 'Instruction identity already belongs to another request');
-            return item.id;
-        }
+        const digest = await instructionDigest(item);
+        if (this.alreadyAdmitted(queue, item.id, digest)) return item.id;
         if (await this.ports.previouslyAccepted?.(sessionId, item, digest)) return item.id;
         if (snapshot.expectedBranch !== undefined && snapshot.expectedBranch !== item.branch)
             throw queueError('QUEUE_BRANCH_CHANGED', 'Branch changed before instruction admission');
         if (await this.ports.intercept?.(sessionId, item)) {
-            queue.accepted=[...(queue.accepted??[]),{id:item.id,digest}].slice(-256);
-            await this.save(queue,'host-consumed',item.id);
+            await this.admit(queue, 'host-consumed', item.id, digest);
             return item.id;
         }
+        await this.enqueuePrepared(queue, item, snapshot, digest);
+        return item.id;
+    }
+
+    private alreadyAdmitted(queue: StoredInstructionQueue, id: string, digest: string): boolean {
+        if (queue.cancelledIds?.includes(id))
+            throw Object.assign(queueError('SUBMISSION_CANCELLED', 'Submission was cancelled before execution'), {executionOutcome: 'not-started'});
+        return acceptedInstruction(queue, id, digest);
+    }
+
+    private async enqueuePrepared(queue: StoredInstructionQueue, item: SessionInstruction, snapshot: SessionInstructionInput, digest: string): Promise<void> {
         if (queue.items.length >= 100) throw queueError('QUEUE_LIMIT', 'Instruction queue is full (100 instructions)');
+        const { sessionId } = queue;
         const immediate = !queue.paused && !queue.items.length && await this.ports.ready(sessionId);
         item = await this.ports.prepare?.(sessionId, item, immediate) ?? item;
         await this.ports.mark?.(sessionId);
@@ -98,13 +107,35 @@ export class SessionInstructionQueues {
         assertPreparedInstruction(item);
         item = { ...item, submissionDigest: digest }; assertInstructionSize(item);
         queue.items.push(item);
-        queue.accepted = [...(queue.accepted ?? []), { id: item.id, digest }].slice(-256);
+        const saved = await this.admit(queue, 'enqueue', item.id, digest);
+        if (saved) await this.dispatchAdmitted(saved, item.id);
+    }
+
+    private async dispatchAdmitted(queue: StoredInstructionQueue, id: string): Promise<void> {
+        const started = Date.now();
+        this.tracked.add(queue.sessionId);
+        try { await this.dispatch(queue.sessionId, queue); }
+        catch (error) {
+            if (!(error instanceof KernelError && error.code === KernelErrorCode.CONFLICT)) throw error;
+            // Another writer changed the queue after our successful admission. Never submit from the stale claim.
+            this.log('dispatch', queue.sessionId, id, error, Date.now() - started);
+            const current = await this.get(queue.sessionId);
+            this.report(current);
+            if (!current.items.length) this.tracked.delete(queue.sessionId);
+            if (!current.paused && current.items[0]?.state === 'pending') this.wake(queue.sessionId);
+        }
+    }
+
+    private async admit(queue: StoredInstructionQueue, stage: string, id: string, digest: string): Promise<StoredInstructionQueue | undefined> {
+        queue.accepted = [...(queue.accepted ?? []), { id, digest }].slice(-256);
         if (new TextEncoder().encode(JSON.stringify(queue)).byteLength > 4 * 1024 * 1024) throw queueError('QUEUE_LIMIT', 'Instruction queue exceeds 4 MiB');
-        await this.save(queue, 'enqueue', item.id);
-        this.tracked.add(sessionId);
-        // The same durable ingress serves idle and busy Sessions. Paid work starts only after the write.
-        await this.dispatch(sessionId);
-        return item.id;
+        try { return await this.save(queue, stage, id); }
+        catch (error) {
+            if (!(error instanceof KernelError && error.code === KernelErrorCode.CONFLICT)) throw error;
+            const current = await this.get(queue.sessionId);
+            if (!this.alreadyAdmitted(current, id, digest)) throw error;
+            return undefined;
+        }
     }
 
     edit(sessionId: string, edit: InstructionQueueEdit): Promise<SessionInstructionQueue> {
@@ -169,8 +200,13 @@ export class SessionInstructionQueues {
     }
 
     wake(sessionId: string): void {
-        if (this.closed || !this.tracked.has(sessionId) || this.active.has(sessionId)) return;
-        void this.serialize(sessionId, () => this.dispatch(sessionId), 'dispatch').catch(() => {});
+        if (this.closed || !this.tracked.has(sessionId) || this.active.has(sessionId) || this.scheduled.has(sessionId)) return;
+        this.scheduled.add(sessionId);
+        void this.serialize(sessionId, () => {
+            // A signal during the read schedules one trailing check.
+            this.scheduled.delete(sessionId);
+            return this.dispatch(sessionId);
+        }, 'dispatch').catch(() => {});
     }
 
     settled(sessionId: string, status: SessionStatus, instructionId?: string): void {
@@ -179,7 +215,7 @@ export class SessionInstructionQueues {
             await this.ports.assertWritable(sessionId);
             const queue = await this.get(sessionId), id = instructionId;
             if (id && this.active.get(sessionId) === id) this.active.delete(sessionId);
-            if (id) await this.completeInstruction(queue, id, status);
+            if (id && !await this.completeInstruction(queue, id, status)) return;
             if (status !== 'completed' && queue.items.length) { queue.paused = true; queue.reason = status === 'aborted' ? 'aborted' : 'failed'; }
             if (!queue.items.length) { queue.paused = false; queue.reason = undefined; }
             if (!id && status === 'completed') return;
@@ -192,18 +228,21 @@ export class SessionInstructionQueues {
         while (this.tails.size || this.inspections.size) await Promise.allSettled([...this.tails.values(), ...this.inspections.values()]);
     }
 
-    private async dispatch(sessionId: string): Promise<void> {
-        const started = Date.now();
+    private async dispatch(sessionId: string, admitted?: StoredInstructionQueue): Promise<void> {
         if (this.closed || this.active.has(sessionId)) return;
         await this.ports.assertWritable(sessionId);
-        let queue = await this.get(sessionId);
+        const queue = admitted ?? await this.get(sessionId);
         this.report(queue);
         if (!queue.items.length) { this.tracked.delete(sessionId); return; }
         const item = queue.items[0];
         if (item.state === 'uncertain' && queue.reason === 'recovery') return this.reconcile(queue,item);
         if (queue.paused) return;
         if (item.state === 'dispatching') return this.reconcile(queue, item);
-        if (item.state !== 'pending' || !await this.ports.ready(sessionId)) return;
+        if (item.state === 'pending' && await this.ports.ready(sessionId)) await this.claim(queue, item);
+    }
+
+    private async claim(queue: StoredInstructionQueue, item: SessionInstruction): Promise<void> {
+        const started = Date.now(), { sessionId } = queue;
         if (await this.ports.branch(sessionId) !== item.branch) {
             queue.paused = true; queue.reason = 'branch-changed';
             await this.save(queue, 'branch-check', item.id); return;
@@ -216,15 +255,16 @@ export class SessionInstructionQueues {
         catch (error) { await this.reject(queue, item, error, started); }
     }
 
-    private async completeInstruction(queue: SessionInstructionQueue, id: string, status: SessionStatus): Promise<void> {
-        const item = queue.items.find(entry => entry.id === id);
-        if (!item) return;
+    private async completeInstruction(queue: SessionInstructionQueue, id: string, status: SessionStatus): Promise<boolean> {
+        const item = queue.items[0];
+        if (item?.id !== id || !['dispatching', 'uncertain'].includes(item.state)) return false;
         const confirmed = status === 'completed' || ['completed', 'failed'].includes(await this.ports.recover(queue.sessionId, item));
-        if (confirmed) queue.items = queue.items.filter(entry => entry.id !== id);
+        if (confirmed) queue.items.shift();
         else {
             item.state = 'uncertain';
             item.error = 'Execution ended without a confirmed history record; inspect the previous request before removing this instruction';
         }
+        return true;
     }
 
     private async reconcile(queue: SessionInstructionQueue, item: SessionInstruction): Promise<void> {
@@ -261,21 +301,24 @@ export class SessionInstructionQueues {
             try { await this.ports.unmark?.(saved.sessionId); }
             catch (error) { this.log('recovery-index', saved.sessionId, operationId ?? ulid(), error, Date.now() - started); }
         }
-        this.ports.host.logger.info('Session instruction queue', { operation: 'session.instructions', stage,
+        try { this.ports.host.logger.info('Session instruction queue', { operation: 'session.instructions', stage,
             outcome: 'success', sessionId: queue.sessionId, operationId: operationId ?? ulid(), revision: saved.revision,
-            count: saved.items.length, durationMs: Date.now() - started });
+            count: saved.items.length, durationMs: Date.now() - started }); }
+        catch { /* Diagnostics cannot undo the durable write. */ }
         return saved;
     }
 
     private log(stage: string, sessionId: string, operationId: string, error: unknown, durationMs: number): void {
-        this.ports.host.logger.warn('Session instruction queue', { operation: 'session.instructions', stage, outcome: 'failure',
-            sessionId, operationId, code: (error as { code?: string })?.code ?? 'QUEUE_EXECUTION', durationMs });
+        try { this.ports.host.logger.warn('Session instruction queue', { operation: 'session.instructions', stage, outcome: 'failure',
+            sessionId, operationId, code: (error as { code?: string })?.code ?? 'QUEUE_EXECUTION', durationMs }); }
+        catch { /* Preserve the original failure. */ }
     }
 
     private report(queue: SessionInstructionQueue): void {
         if ((this.observed.get(queue.sessionId) ?? -1) >= queue.revision) return;
         this.observed.set(queue.sessionId, queue.revision);
-        this.ports.changed(instructionQueueProjection(queue));
+        try { this.ports.changed(instructionQueueProjection(queue)); }
+        catch (error) { this.log('notify', queue.sessionId, ulid(), error, 0); }
     }
 
     private serialize<T>(sessionId: string, work: () => Promise<T>, stage: string, operationId = ulid()): Promise<T> {

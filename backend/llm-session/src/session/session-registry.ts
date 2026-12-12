@@ -1,3 +1,4 @@
+import { AgentEventStream } from './agent-event-stream';
 import type { PersistedRound } from '../persistence/round-types';
 // @file: llm-conversation/session/session-registry.ts
 
@@ -42,9 +43,12 @@ export class SessionRegistry {
     // === 当前视图绑定 ===
     private _boundSessionId: string | null = null;
     private historyVersion = 0;
+    private readonly loadedBranches = new WeakMap<SessionState, string>();
     /** Projection loaded with the head chain, reused by the editor while the binding stands. */
     private readonly views = new Map<string, SessionLoadState>();
     private bindingVersion = 0;
+    private readonly streams = new Set<AgentEventStream>();
+    private readonly registrations = new Map<string, Promise<void>>();
     private eventUnsubscribe: (() => void) | null = null;
     private readonly eventListeners = new Set<(event: SessionEventEnvelope) => void>();
 
@@ -67,9 +71,14 @@ export class SessionRegistry {
     // ── 会话绑定 ───────────────────────────────────────────────────────
 
     async bindSession(sessionId: string): Promise<SessionSnapshot> {
-        const currentVersion = ++this.bindingVersion;
+        await this.attachSession(sessionId);
+        if (this.boundSessionId !== sessionId) throw new ConversationError(ConversationErrorCode.ABORTED, 'Bind cancelled');
+        return this.getSnapshot();
+    }
+
+    async attachSession(sessionId: string): Promise<void> {
         this.unbindSession();
-        this.bindingVersion = currentVersion;
+        const currentVersion = this.bindingVersion;
         try {
             await this.ensureRegistered(sessionId);
             if (this.bindingVersion !== currentVersion) {
@@ -89,15 +98,16 @@ export class SessionRegistry {
                     payload: { sessionId, count: 0 },
                 });
             }
-            return this.getSnapshot();
         } catch (e) {
-            this.host.logger.error('Failed to bind session', { sessionId, error: e });
-            throw ConversationError.from(e);
+            const error = ConversationError.from(e);
+            if (error.code !== ConversationErrorCode.ABORTED) this.host.logger.error('Failed to bind session', {sessionId, code: error.code});
+            throw error;
         }
     }
 
     unbindSession(): void {
         this.bindingVersion++;
+        for (const stream of this.streams) stream.close();
 
         if (this.eventUnsubscribe) {
             this.eventUnsubscribe();
@@ -252,7 +262,15 @@ export class SessionRegistry {
         return () => {this.eventListeners.delete(listener);};
     }
 
+    events(): AgentEventStream {
+        const stream = new AgentEventStream(() => this.streams.delete(stream));
+        if (this.boundSessionId) this.streams.add(stream);
+        else stream.close();
+        return stream;
+    }
+
     private publishBoundEvent(event: SessionEventEnvelope): void {
+        for (const stream of this.streams) stream.push(event);
         for (const listener of [...this.eventListeners]) {
             if (!this.eventListeners.has(listener)) continue;
             try {listener(event);}
@@ -313,6 +331,7 @@ export class SessionRegistry {
         await this.loadRounds(replacement, chain.rounds);
         assertBound();
         if (this.historyVersion !== history || !canApply()) return;
+        this.loadedBranches.set(replacement, branch);
         this.states.set(sessionId, replacement);
         this._eventBus.emitSession(sessionId, {type: 'history:refreshed', payload: {}});
     }
@@ -321,7 +340,17 @@ export class SessionRegistry {
     // 内部：会话注册
     // ================================================================
 
-    private async ensureRegistered(sessionId: string): Promise<void> {
+    private ensureRegistered(sessionId: string): Promise<void> {
+        const pending = this.registrations.get(sessionId);
+        if (pending) return pending;
+        const read: Promise<void> = this.register(sessionId, () => this.registrations.get(sessionId) === read).finally(() => {
+            if (this.registrations.get(sessionId) === read) this.registrations.delete(sessionId);
+        });
+        this.registrations.set(sessionId, read);
+        return read;
+    }
+
+    private async register(sessionId: string, active: () => boolean): Promise<void> {
         if (this.sessions.has(sessionId)) {
             const existing = this.sessions.get(sessionId)!;
             const state = this.states.get(sessionId);
@@ -339,6 +368,7 @@ export class SessionRegistry {
         const runtime: SessionRuntime = { sessionId, status: 'idle', lastActiveTime: Date.now(), unreadCount: 0 };
         const state = new SessionState(sessionId);
         await this.populateState(state, sessionId);
+        if (!active()) throw new ConversationError(ConversationErrorCode.ABORTED, 'Registration cancelled');
 
         this.sessions.set(sessionId, runtime);
         this.states.set(sessionId, state);
@@ -349,6 +379,8 @@ export class SessionRegistry {
     unregisterSession(sessionId: string, abortFn: (id: string) => void): void {
         const runtime = this.sessions.get(sessionId);
         if (runtime && (runtime.status === 'running' || runtime.status === 'queued')) abortFn(sessionId);
+        if (this._boundSessionId === sessionId) this.unbindSession();
+        this.registrations.delete(sessionId);
         this.sessions.delete(sessionId);
         this.states.delete(sessionId);
         this.views.delete(sessionId);
@@ -388,6 +420,8 @@ export class SessionRegistry {
         this.eventListeners.clear();
         this.sessions.clear();
         this.states.clear();
+        this.views.clear();
+        this.registrations.clear();
         this._eventBus.clear();
         this._activeSessionId = null;
     }
@@ -437,8 +471,9 @@ export class SessionRegistry {
         state: SessionState,
         sessionId: string,
     ): Promise<void> {
-        const { rounds } = await this.collectHeadChain(sessionId);
+        const { rounds, branch } = await this.collectHeadChain(sessionId);
         await this.loadRounds(state, rounds);
+        this.loadedBranches.set(state, branch);
     }
 
     private async loadRounds(state: SessionState, rounds: SessionHistoryChain['rounds']): Promise<void> {
@@ -448,57 +483,35 @@ export class SessionRegistry {
         }
     }
 
+    private detachRemoved(state: SessionState, sessionId: string, head: Set<string>) {
+        const removed = state.getRounds().filter(round => !head.has(round.roundId)).map(round => round.roundId);
+        if (removed.length) {
+            const events = state.apply({type: 'round:deleted', roundId: removed[0], cascadeIds: removed});
+            for (const event of events) this._eventBus.emitSession(sessionId, event);
+        }
+        const deletedIds = state.retainTransientForRounds(head);
+        if (deletedIds.length) this.eventBus.emitSession(sessionId, {type: 'messages:deleted', payload: {deletedIds}});
+    }
+
     private async diffAndApply(
         sessionId: string,
         state: SessionState,
     ): Promise<void> {
         const { chain, rounds, branch } = await this.collectHeadChain(sessionId);
-        if (chain.length === 0) {
-            // No head chain (e.g. after a regenerate whose new round is not yet
-            // persisted, so currentHead points at a not-yet-existing round).
-            // The previous branch's projection must not linger — clear it so the
-            // UI drops the stale nodes; the new round arrives via execution.
-            const stale = state.getRounds().map(t => t.roundId);
-            for (const roundId of stale) {
-                const events = state.apply({ type: 'round:deleted', roundId });
-                for (const e of events) {
-                    this._eventBus.emitSession(sessionId, e);
-                }
-            }
-            const removedTransient = state.retainTransientForRounds(new Set());
-            if (removedTransient.length > 0) {
-                this._eventBus.emitSession(sessionId, {
-                    type: 'messages:deleted',
-                    payload: { deletedIds: removedTransient },
-                });
-            }
+        const headSet = new Set(chain);
+        this.detachRemoved(state, sessionId, headSet);
+        const previous = this.loadedBranches.get(state);
+        this.loadedBranches.set(state, branch);
+        // Shared logical ids may resolve to distinct branch-owned documents.
+        if (previous !== undefined && previous !== branch && state.getRounds().length) {
+            const replacement = new SessionState(sessionId);
+            await this.loadRounds(replacement, rounds);
+            state.replaceHistory(replacement);
+            this._eventBus.emitSession(sessionId, {type: 'history:refreshed', payload: {}});
             return;
         }
-
-        const headSet = new Set(chain);
-
-        const toRemove = state.getRounds().filter(t => !headSet.has(t.roundId));
-        for (const t of toRemove) {
-            const events = state.apply({ type: 'round:deleted', roundId: t.roundId });
-            for (const e of events) {
-                this._eventBus.emitSession(sessionId, e);
-            }
-        }
-
-        // Transient groups (execution-time bubbles) not in the new head chain —
-        // e.g. an assistant created on the previous branch before a switch —
-        // must be dropped or the UI would show stale nodes from the old branch.
-        const removedTransient = state.retainTransientForRounds(headSet);
-        if (removedTransient.length > 0) {
-            this._eventBus.emitSession(sessionId, {
-                type: 'messages:deleted',
-                payload: { deletedIds: removedTransient },
-            });
-        }
-
         for (const t of rounds) {
-            if (!t || t._deleted) continue;
-            if (state.hasRound(t.id)) continue;
+            if (!t || t._deleted || state.hasRound(t.id)) continue;
 
             const projection = roundToProjection(await this.restoreRound(t), t.id);
             const events = state.apply({

@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import type { SessionSubmission } from '@nestos/llm-flow/contracts';
 import type { ConversationManifest } from '../src/contracts';
-import { hasCommittedSubmission } from '../src/persistence/submission-receipt';
+import { hasCommittedSubmission, hasMatchingCommittedSubmission } from '../src/persistence/submission-receipt';
 
 const submission: SessionSubmission = { id: 'op', source: { kind: 'conversation', ownerId: 'session', id: 'op' } };
 function fixture() {
@@ -27,4 +27,13 @@ it.each(['id', 'sessionId', 'execution', 'sourceKind', 'ownerId', 'sourceId'] as
     if (field === 'ownerId') host.round.submission.source.ownerId = 'other';
     if (field === 'sourceId') host.round.submission.source.id = 'other';
     expect(await hasCommittedSubmission(host.reader, 'session', submission)).toBe(false);
+});
+
+it('checks identity and digest from one committed round read', async () => {
+    const host = fixture(); host.manifest.rootRoundId = 'op';
+    Object.assign(host.round, {submissionDigest: 'a'.repeat(64)});
+    expect(await hasMatchingCommittedSubmission(host.reader, 'session', submission, 'a'.repeat(64))).toBe(true);
+    expect(host.reader.readDocument).toHaveBeenCalledOnce();
+    await expect(hasMatchingCommittedSubmission(host.reader, 'session', submission, 'b'.repeat(64)))
+        .rejects.toMatchObject({code: 'QUEUE_CONFLICT'});
 });

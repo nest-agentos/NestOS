@@ -121,6 +121,8 @@ class SessionManager implements ISession, SessionQuery {
 }
 ```
 
+并发绑定由最后一次调用生效。旧绑定中未完成的请求以 `ABORTED` 结束，原绑定的 `events()` 迭代器随解绑关闭。迭代器输出平铺的 Agent 事件，`onEvent` 保留含 payload 的会话事件。实时迭代器积压超过 1024 条时报 `EVENT_STREAM_OVERRUN`，消费者应重建订阅并补读快照。分支切换重新解析共享 Round 的分支内容。详见[并发与历史压力验证](design/llm-session-performance.md)。
+
 **装配**：使用 `initializeConversationSystem(options)` 返回的实例和异步 `dispose()`；低层使用 `new SessionManager(engine, agentService, options)`，由持有者调用 `destroy()`。单例工厂与 getter 已删除。
 
 **项目草稿来源**：首次提交可携带 `SendIntent.submission = { id, source: { kind: 'project-draft', ownerId: projectId, id: draftId } }`。Session 层将 `submissionId` 用作该 Round 的身份，并将来源保存到 `Round.submission`；历史提交完成后的 `execution_task_projected` 同时携带该来源。应用层验证持久 Round、执行引用和历史索引后，事务性地记录草稿转正并补建下一份草稿。普通 `createSession` 不触发此流程，内存队列返回成功也不作为转正依据。生命周期、恢复及通知详见 [项目内的新会话草稿](design/vfs-session-browser.md#项目内的新会话草稿)。

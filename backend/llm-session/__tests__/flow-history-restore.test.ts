@@ -61,3 +61,22 @@ it('pins the run member journal, discards stale fragments on retention gaps and 
     await pages.sync(kernel, 's', [{id: 'a', status: 'succeeded'} as never]);
     expect(taskEventPage).toHaveBeenCalledTimes(3);
 });
+
+it('serializes a terminal projection with active writes and releases the finished reader', async () => {
+    const {FlowRunProjection} = await import('../src/persistence/flow-run-projection');
+    const {round, kernel, taskEventPage} = fixture();
+    const [root, member] = await (await kernel.inspectSession('s')).listTasks();
+    const projection = new FlowRunProjection({} as never, kernel);
+    const options = {sessionId: 's', rootTaskId: root.id, input: 'input'};
+    const writes: string[] = [];
+    vi.spyOn(RoundLog.prototype, 'readRound').mockResolvedValue(round);
+    vi.spyOn(RoundLog.prototype, 'setConversationStatus').mockImplementation(async () => {
+        await Promise.resolve();
+        writes.push('running');
+    });
+    vi.spyOn(RoundLog.prototype, 'setAssistantInRound').mockImplementation(async () => {writes.push('final');});
+    const final = [{...root, status: 'succeeded' as const, output: 'ok', version: 2}, {...member, status: 'succeeded' as const, version: 2}];
+    await Promise.all([projection.sync(options, [root, member]), projection.sync(options, final), projection.sync(options, final)]);
+    expect(writes).toEqual(['running', 'final']);
+    expect(taskEventPage).toHaveBeenCalledTimes(3);
+});

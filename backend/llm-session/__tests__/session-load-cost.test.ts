@@ -49,3 +49,40 @@ it('bounds cycles and tolerates a missing ancestor without duplicating messages'
     expect((await missing.registry.bindSession('s')).sessions).toHaveLength(2);
     expect(missing.engine.readDocument).toHaveBeenCalledTimes(2);
 });
+
+it('coalesces a thousand overlapping registrations and commits only the most recent binding', async () => {
+    const f = fixture(10);
+    const bindings = await Promise.allSettled(Array.from({length: 1000}, () => f.registry.bindSession('same')));
+    expect(bindings.filter(item => item.status === 'fulfilled')).toHaveLength(1);
+    expect(bindings.at(-1)?.status).toBe('fulfilled');
+    expect(f.engine.getManifest).toHaveBeenCalledOnce();
+    expect(f.restore).toHaveBeenCalledTimes(10);
+});
+
+it('detaches a long branch in one notification without descending recursively', async () => {
+    const f = fixture(10000);
+    await f.registry.bindSession('s');
+    const deleted: string[][] = [];
+    f.registry.onEvent(event => { if (event.type === 'messages:deleted') deleted.push(event.payload.deletedIds); });
+    await f.branches.switchBranch('empty');
+    expect(deleted).toHaveLength(1);
+    expect(deleted[0]).toHaveLength(10000);
+    expect(f.registry.getSessions()).toEqual([]);
+});
+
+it('terminates cyclic cascades and drops every live index when its pending messages leave', async () => {
+    const f = fixture(3);
+    f.records.get('round-r0.json')!.historyParentIds = ['r2'];
+    await f.registry.bindSession('s');
+    const state = f.registry.ensureBound().state;
+    const events = state.apply({type: 'round:deleted', roundId: 'r0'});
+    expect(events).toEqual([{type: 'messages:deleted', payload: {deletedIds: ['r0', 'r1', 'r2']}}]);
+    const group = {id: 'g', role: 'assistant', timestamp: 1, executionRoot: {id: 'n', data: {}, children: []}} as const;
+    state.addPendingAssistantMessage(group as never);
+    const history = vi.spyOn(state, 'getSessions');
+    for (let i = 0; i < 10000; i++) state.appendToNode('n', 'x', 'output');
+    expect(history).not.toHaveBeenCalled();
+    expect(group.executionRoot.data).toEqual({output: 'x'.repeat(10000)});
+    state.removeTransientMessages(['g']);
+    expect(state.hasNode('n')).toBe(false);
+});

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Kernel } from '@nestos/durable-kernel';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { SessionDirectoryStorageResolver } from '../src/persistence/session-directory-storage';
@@ -30,7 +30,7 @@ async function fixture(canWriteSession: (sessionId: string) => Promise<boolean>)
     });
     cleanup.push(async () => managerInstance.destroy());
     await managerInstance.bindSession(sessionId);
-    return { engine, sessionId, sessionManager: managerInstance };
+    return { engine, sessionId, sessionManager: managerInstance, kernel };
 }
 
 describe('Session single-writer gate', () => {
@@ -90,4 +90,39 @@ describe('Session single-writer gate', () => {
         await f.sessionManager.sendMessage('hello', [], 'default').catch(() => undefined);
         expect(checked).toEqual([f.sessionId]);
     });
+});
+
+it('prevents a late Kernel open from changing the newer binding and closes outstanding reads', async () => {
+    const {kernel, engine, sessionManager, sessionId} = await fixture(async () => true);
+    const second = await engine.createSession('Second');
+    const handle = await kernel.openSession(sessionId);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    vi.spyOn(kernel, 'openSession').mockImplementationOnce(async () => { await gate; return handle; });
+    const pending = sessionManager.events().next();
+    const stale = sessionManager.bindSession(sessionId);
+    const next = await sessionManager.bindSession(second);
+    expect(next.sessionId).toBe(second);
+    release();
+    await expect(stale).rejects.toMatchObject({code: 'ABORTED'});
+    expect((await pending).done).toBe(true);
+    expect(sessionManager.id).toBe(second);
+});
+
+it('shares the Kernel open during simultaneous binds and never projects a delta as a manifest change', async () => {
+    const {kernel, sessionId, sessionManager, engine} = await fixture(async () => true);
+    const open = vi.spyOn(kernel, 'openSession');
+    const results = await Promise.allSettled(Array.from({length: 100}, () => sessionManager.bindSession(sessionId)));
+    expect(open).toHaveBeenCalledOnce();
+    expect(results.filter(item => item.status === 'fulfilled')).toHaveLength(1);
+    expect(results.at(-1)?.status).toBe('fulfilled');
+    const read = vi.spyOn(engine, 'getManifest');
+    const registry = sessionManager['registry'];
+    const events = sessionManager.events();
+    for (let i = 0; i < 100; i++) {
+        registry.eventBus.emitSession(sessionId, {type: 'stream:thinking', delta: 'a'});
+        expect((await events.next()).value).toMatchObject({type: 'stream:thinking', delta: 'a'});
+    }
+    expect(read).not.toHaveBeenCalled();
+    await events.return?.();
 });

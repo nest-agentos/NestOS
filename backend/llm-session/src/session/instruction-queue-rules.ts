@@ -1,3 +1,4 @@
+import type { StoredInstructionQueue } from '../persistence/instruction-queue-store';
 import {attachmentMetadata} from '../contracts/chat';
 import type { InstructionQueueEdit, SessionInstruction, SessionInstructionInput, SessionInstructionQueue } from '../contracts/instruction-queue';
 import { ulid } from '../persistence/ulid';
@@ -6,6 +7,19 @@ import {assertTargetSelection, assertFlowCallSource} from '@nestos/llm-flow/cont
 
 export function queueError(code: string, message: string): Error & { code: string } {
     return Object.assign(new Error(message), { code });
+}
+
+/** An active instruction can outlive the bounded receipt window. */
+export function acceptedInstruction(queue: StoredInstructionQueue, id: string, digest: string): boolean {
+    const receipt = queue.accepted?.find(entry => entry.id === id);
+    const item = queue.items.find(entry => entry.id === id);
+    if (!receipt && !item) return false;
+    if (receipt && item?.submissionDigest && item.submissionDigest !== receipt.digest)
+        throw queueError('QUEUE_STORAGE_INVALID', 'Conflicting instruction receipts');
+    const accepted = receipt?.digest ?? item?.submissionDigest;
+    if (!accepted) throw queueError('QUEUE_IDENTITY_UNVERIFIABLE', 'Queued request has no content receipt');
+    if (accepted !== digest) throw queueError('QUEUE_CONFLICT', 'Instruction identity already belongs to another request');
+    return true;
 }
 
 export function prepareInstruction(input: SessionInstructionInput, sessionId: string, branch: string): SessionInstruction {

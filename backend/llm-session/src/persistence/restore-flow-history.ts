@@ -14,7 +14,7 @@ export async function restoreFlowHistory(kernel: Kernel, round: PersistedRound, 
     const tasks = await session.listTasks();
     const root = tasks.find(task => task.id === rootId);
     if (!root || root.program.kind !== 'flow.aggregate' || root.labels?.kind !== 'flow-root') return round;
-    const members = await readFlowRunMembers({...session, listTasks: async () => tasks}, root);
+    const members = await readFlowRunMembers({getShared: session.getShared}, root);
     const children = runTasks(root, tasks, members.map(member => member.taskId)).filter(task => task.id !== root.id);
     const events = new FlowEventPages();
     await events.sync(kernel, round.sessionId, children);

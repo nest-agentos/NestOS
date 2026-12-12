@@ -20,25 +20,46 @@ export interface FlowRunProjectionOptions {
 
 /** Idempotent host projection. Durable Task records remain the execution authority. */
 export class FlowRunProjection {
+    private tail = Promise.resolve();
+    private finished = false;
+    private readonly projections = new Map<string, {version: number; cursor: number; items: FlowInteraction[]}>();
     private signature = '';
     private run = '';
     private events = new FlowEventPages();
     constructor(private repository: ISessionRepository, private kernel: Kernel) {}
 
-    async sync(options: FlowRunProjectionOptions, tasks?: TaskRecord[]): Promise<void> {
+    sync(options: FlowRunProjectionOptions, tasks?: TaskRecord[]): Promise<void> {
+        const work = this.tail.then(() => this.write(options, tasks));
+        this.tail = work.catch(() => {});
+        return work;
+    }
+
+    private async write(options: FlowRunProjectionOptions, tasks?: TaskRecord[]): Promise<void> {
         const run = JSON.stringify([options.sessionId, options.rootTaskId]);
         if (this.run !== run) {
-            this.run = run; this.signature = ''; this.events = new FlowEventPages();
+            this.projections.clear();
+            this.run = run; this.signature = ''; this.finished = false; this.events = new FlowEventPages();
         }
+        if (this.finished) return;
         const session = await this.kernel.inspectSession(options.sessionId);
         const all = tasks ?? await session.listTasks();
         const root = all.find(task => task.id === options.rootTaskId);
         if (!root) return;
-        const identities = await readFlowRunMembers({...session, listTasks: async () => all}, root);
+        const identities = await readFlowRunMembers({getShared: session.getShared}, root);
         const members = runTasks(root, all, identities.map(item => item.taskId));
         await this.events.sync(this.kernel, options.sessionId, members.filter(task => task.id !== root.id));
         const signature = JSON.stringify(members.map(task => [task.id, task.version, this.events.cursor(task.id)]));
         if (signature === this.signature) return;
+        await this.persist(root, members, options);
+        this.signature = signature;
+        if (['failed', 'cancelled', 'succeeded'].includes(root.status)) {
+            this.finished = true;
+            this.events = new FlowEventPages();
+            this.projections.clear();
+        }
+    }
+
+    private async persist(root: TaskRecord, members: TaskRecord[], options: FlowRunProjectionOptions) {
         const log = new RoundLog(this.repository, options.sessionId), roundId = `flow-${root.id}`;
         let round = await log.readRound(roundId);
         if (round?._deleted) return;
@@ -50,13 +71,21 @@ export class FlowRunProjection {
             await log.appendExpected(manifest.currentBranch, round, manifest.currentHead);
         }
         await this.update(log, round, root, members, options);
-        this.signature = signature;
+    }
+
+    private project(task: TaskRecord): FlowInteraction[] {
+        const cached = this.projections.get(task.id);
+        const cursor = this.events.cursor(task.id);
+        if (cached && cached.version === task.version && cached.cursor === cursor) return cached.items;
+        const items = projectTaskInteractions(task, this.events.get(task.id));
+        this.projections.set(task.id, {cursor, version: task.version, items});
+        return items;
     }
 
     private async update(log: RoundLog, round: Round, root: TaskRecord, tasks: TaskRecord[], options: FlowRunProjectionOptions): Promise<void> {
         // A completed conversation is immutable, even when an old CLI Run is inspected again.
         if (['completed', 'failed', 'cancelled'].includes(round.status)) return;
-        const interactions = tasks.filter(task => task.id !== root.id).flatMap(task => projectTaskInteractions(task, this.events.get(task.id))).sort((a, b) => a.createdAt - b.createdAt);
+        const interactions = tasks.filter(task => task.id !== root.id).flatMap(task => this.project(task)).sort((a, b) => a.createdAt - b.createdAt);
         const result = { assistantBlocks: [], toolResults: [], flowInteractions: interactions };
         if (root.status === 'succeeded') {
             const output = options.selectResult ? options.selectResult(root.output) : root.output;
@@ -74,13 +103,16 @@ export function runTasks(root: TaskRecord, tasks: TaskRecord[], members: string[
     const ids = new Set<string>([root.id, ...members, ...(input.runTasks ?? []).map((item: any) => item.taskId)]);
     // Scheduled nodes need not use the aggregate as parent; dependencies are the durable join membership.
     for (const dependency of record(root.state).dependencies ?? input.dependencies ?? []) if (dependency.taskId) ids.add(dependency.taskId);
-    let changed = true;
-    while (changed) {
-        changed = false;
-        for (const task of tasks) if ((task.rootTaskId === root.id || (task.parentTaskId && ids.has(task.parentTaskId))) && !ids.has(task.id)) {
-            ids.add(task.id); changed = true;
-        }
+    const children = new Map<string, string[]>();
+    for (const task of tasks) {
+        if (task.rootTaskId === root.id) ids.add(task.id);
+        if (!task.parentTaskId) continue;
+        let list = children.get(task.parentTaskId);
+        if (!list) children.set(task.parentTaskId, list = []);
+        list.push(task.id);
     }
+    // Set iteration includes newly discovered descendants and visits each identity once.
+    for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child);
     return tasks.filter(task => ids.has(task.id)).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
@@ -183,14 +215,19 @@ function unprojectedTools(task: TaskRecord, projected: Set<string>): FlowInterac
     return entries;
 }
 
-/** Drop partial text from failed attempts while keeping earlier successful exchanges. */
+/** Match retries to the current model exchange without dropping earlier content. */
 function latestAttempts(events: EventEnvelope[]): EventEnvelope[] {
     const result: EventEnvelope[] = [];
-    let start = 0;
+    let start = 0, request: string | undefined;
     for (const event of events) {
-        if (event.type === 'agent.event' && (event.payload as AgentEvent).type === 'llm:request') start = result.length;
-        if (event.type === 'effect.retry.scheduled' && String((event.payload as { effectId: string }).effectId).startsWith('llm-')) result.splice(start);
-        else result.push(event);
+        const payload = event.payload as AgentEvent;
+        if (event.type === 'agent.event' && payload.type === 'llm:request') {
+            request = payload.effectId;
+            start = result.length;
+        }
+        if (request && event.type === 'effect.retry.scheduled' && record(event.payload).effectId === request) {
+            result.length = start;
+        } else result.push(event);
     }
     return result;
 }

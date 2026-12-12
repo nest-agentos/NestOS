@@ -57,7 +57,7 @@ import { createContextAssembler } from '@nestos/llm-context';
 import { RoundLog } from '../persistence/round-log';
 import type { Kernel, SessionHandle } from '@nestos/durable-kernel';
 import { sessionDirectoryStorage } from '../persistence/session-directory-storage';
-import { DurableConversationProjection, RUNTIME_KEY } from '../persistence/durable-conversation-projection';
+import { DurableConversationProjection } from '../persistence/durable-conversation-projection';
 import { SessionMemoryProvider } from './session-memory-provider';
 import { SessionMemoryControls } from './session-memory-controls';
 import { SessionInstructions } from './session-instructions';
@@ -88,10 +88,9 @@ export class SessionManager implements ISession, SessionQuery {
     private readonly canWriteSession?: (sessionId: string) => Promise<boolean>;
     private readonly flowRerun: FlowRerunService;
     private readonly durableProjection: DurableConversationProjection;
-    private durableSession?: SessionHandle;
-    private durableProjectionUnsubscribe?: () => void;
-    private projectionSyncTail?: Promise<void>;
-    private projectionSyncQueued = false;
+    private bindingVersion = 0;
+    private binding?: ProjectionBinding;
+    private readonly opening = new Map<string, Promise<SessionHandle>>();
 
     private readonly directAgentPolicy: ResolvedDirectAgentPolicy;
     private readonly callTargets: RootTargetDirectory;
@@ -234,67 +233,63 @@ export class SessionManager implements ISession, SessionQuery {
         }
     }
 
-    async *events(): AsyncIterableIterator<AgentEvent> {
-        const sessionId = this.registry.boundSessionId;
-        if (!sessionId) return;
+    events(): AsyncIterableIterator<AgentEvent> { return this.registry.events(); }
 
-        const queue: AgentEvent[] = [];
-        let notifyResolve: (() => void) | null = null;
-        let closed = false;
-
-        const unsub = this.registry.onEvent((event) => {
-            if (closed) return;
-            if ('type' in event && !('payload' in event)) {
-                queue.push(event as unknown as AgentEvent);
-                notifyResolve?.();
-                notifyResolve = null;
-            }
-        });
-
-        const waitForEvent = () => new Promise<void>((res) => { notifyResolve = res; });
-
+    async bindSession(sessionId: string, options?: { createMissing?: boolean }): Promise<SessionSnapshot> {
+        this.unbindSession();
+        const version = this.bindingVersion;
+        const started = Date.now(), operationId = ulid();
+        const fields = {operation: 'session.bind', operationId, sessionId};
+        let stage = 'open';
         try {
-            while (!closed) {
-                while (queue.length > 0) {
-                    yield queue.shift()!;
-                }
-                if (!this.registry.boundSessionId || this.registry.boundSessionId !== sessionId) {
-                    break;
-                }
-                await waitForEvent();
-            }
-        } finally {
-            closed = true;
-            unsub();
+            const handle = await this.openBinding(sessionId, options?.createMissing !== false, version);
+            this.assertBinding(version);
+            stage = 'history';
+            await this.registry.attachSession(sessionId);
+            this.assertBinding(version);
+            stage = 'projection';
+            await this.bindDurableProjection(handle);
+            this.assertBinding(version);
+            stage = 'instructions';
+            await this.instructions.restore(sessionId);
+            this.assertBinding(version);
+            this.host.logger.debug('session.bind', {...fields, stage, outcome: 'success', durationMs: Date.now() - started});
+            return { ...this.getSnapshot(), view: this.registry.getLoadedView(sessionId) };
+        } catch (error) {
+            if (this.bindingVersion === version) this.unbindSession();
+            this.host.logger.debug('session.bind', {...fields, stage, outcome: 'failure', durationMs: Date.now() - started,
+                code: (error as {code?: string})?.code ?? 'SESSION_BIND_FAILED'});
+            throw error;
         }
     }
 
-    // ================================================================
-    // 会话绑定 → SessionRegistry
-    // ================================================================
+    private assertBinding(version: number) {
+        if (version !== this.bindingVersion) throw new ConversationError(ConversationErrorCode.ABORTED, 'Bind cancelled');
+    }
 
-    async bindSession(sessionId: string, options?: { createMissing?: boolean }): Promise<SessionSnapshot> {
+    private async openBinding(sessionId: string, createMissing: boolean, version: number): Promise<SessionHandle> {
         const storage = sessionDirectoryStorage(sessionId);
-        try {
-            this.durableSession = await this.kernel.openSession(sessionId, storage);
-        } catch (error) {
-            if (options?.createMissing === false || !(error instanceof KernelError) || error.code !== KernelErrorCode.SESSION_NOT_FOUND) throw error;
-            this.durableSession = await this.kernel.createSession({ id: sessionId, storage });
+        let pending = this.opening.get(sessionId);
+        if (!pending) {
+            pending = this.kernel.openSession(sessionId, storage);
+            this.opening.set(sessionId, pending);
         }
-        await this.registry.bindSession(sessionId);
-        await this.bindDurableProjection(sessionId);
-        await this.instructions.restore(sessionId);
-        // Hand the projection loaded with the binding to the caller so the editor does not read
-        // the Session record a second time.
-        return { ...this.getSnapshot(), view: this.registry.getLoadedView(sessionId) };
+        try { return await pending; }
+        catch (error) {
+            this.assertBinding(version);
+            if (!createMissing || !(error instanceof KernelError) || error.code !== KernelErrorCode.SESSION_NOT_FOUND) throw error;
+            pending = this.kernel.createSession({id: sessionId, storage});
+            this.opening.set(sessionId, pending);
+            return await pending;
+        } finally {
+            if (this.opening.get(sessionId) === pending) this.opening.delete(sessionId);
+        }
     }
 
     unbindSession(): void {
-        this.durableProjectionUnsubscribe?.();
-        this.durableProjectionUnsubscribe = undefined;
-        this.projectionSyncQueued = false;
-        this.projectionSyncTail = undefined;
-        this.durableSession = undefined;
+        this.bindingVersion++;
+        this.binding?.stop();
+        this.binding = undefined;
         this.registry.unbindSession();
     }
 
@@ -341,63 +336,43 @@ export class SessionManager implements ISession, SessionQuery {
 
 
 
-    private async bindDurableProjection(sessionId: string): Promise<void> {
-        if (!this.durableProjection || !this.durableSession) return;
-        await this.restoreDurableRuntime(sessionId);
-        // The bind just read this manifest; hand it over instead of reading the record again.
-        await this.durableProjection.sync(
-            this.durableSession, sessionId, this.registry.getSessionRuntime(sessionId),
-            this.registry.getLoadedView(sessionId)?.manifest,
-        );
-        this.durableProjectionUnsubscribe?.();
-        this.durableProjectionUnsubscribe = this.registry.eventBus.onSession(sessionId, event => {
-            // Queue observers do not own the running context's durable conversation projection.
-            if (event.type === 'instructions:changed' || event.type === 'history:refreshed') return;
-            this.queueDurableProjection(sessionId);
-        });
-    }
-
-    /**
-     * One bind emits many Session events, and every sync re-reads the manifest and the shared
-     * record before it can tell whether anything changed. Coalesce: mark the session queued and
-     * let one pass per settle do the work, re-reading the runtime for the latest state.
-     */
-    private queueDurableProjection(sessionId: string): void {
-        if (!this.durableProjection || !this.durableSession) return;
-        this.projectionSyncQueued = true;
-        this.projectionSyncTail ??= this.drainDurableProjection(sessionId);
-    }
-
-    private async drainDurableProjection(sessionId: string): Promise<void> {
-        try {
-            while (this.projectionSyncQueued && this.durableSession?.id === sessionId) {
-                this.projectionSyncQueued = false;
-                try {
-                    await this.durableProjection.sync(
-                        this.durableSession, sessionId, this.registry.getSessionRuntime(sessionId),
-                    );
-                } catch (error) {
-                    this.host.logger.warn('Durable conversation projection failed', { sessionId, error });
-                }
-            }
-        } finally {
-            this.projectionSyncTail = undefined;
-            // An event that arrived while the loop was unwinding still needs its pass.
-            if (this.projectionSyncQueued) this.queueDurableProjection(sessionId);
-        }
+    private async bindDurableProjection(handle: SessionHandle): Promise<void> {
+        const sessionId = handle.id;
+        const binding: ProjectionBinding = {handle, queued: false, running: true,
+            stop: this.registry.eventBus.onSession(sessionId, event => {
+                if (this.binding !== binding || !changesProjection(event.type)) return;
+                this.queueDurableProjectionForSession(sessionId);
+            })};
+        this.binding = binding;
+        await this.durableProjection.sync(handle, sessionId, this.registry.getSessionRuntime(sessionId),
+            this.registry.getLoadedView(sessionId)?.manifest);
+        binding.running = false;
+        if (binding.queued && this.binding === binding) this.queueDurableProjectionForSession(sessionId);
     }
 
     private queueDurableProjectionForSession(sessionId: string): void {
-        if (this.durableSession?.id !== sessionId) return;
-        if (this.registry.getSessionRuntime(sessionId)) this.queueDurableProjection(sessionId);
+        const binding = this.binding;
+        if (!binding || binding.handle.id !== sessionId) return;
+        binding.queued = true;
+        if (!binding.running) void this.drainDurableProjection(binding);
     }
 
-    private async restoreDurableRuntime(sessionId: string): Promise<void> {
-        const entry = await this.durableSession?.getShared(RUNTIME_KEY);
-        const value = entry?.value;
-        if (!value || Array.isArray(value) || typeof value !== 'object') return;
-        const unreadCount = value.unreadCount;
-        if (typeof unreadCount === 'number') this.registry.restoreRuntimeMetadata(sessionId, { unreadCount });
+    private async drainDurableProjection(binding: ProjectionBinding): Promise<void> {
+        const {handle} = binding, sessionId = handle.id;
+        binding.running = true;
+        try {
+            while (this.binding === binding && binding.queued) {
+                binding.queued = false;
+                const started = Date.now(), operationId = ulid();
+                try {
+                    await this.durableProjection.sync(handle, sessionId, this.registry.getSessionRuntime(sessionId));
+                } catch (error) {
+                    this.host.logger.warn('Durable conversation projection failed', {sessionId, operationId,
+                        operation: 'session.projection', stage: 'sync', outcome: 'failure', durationMs: Date.now() - started,
+                        code: (error as {code?: string})?.code ?? 'PROJECTION_FAILED'});
+                }
+            }
+        } finally { binding.running = false; }
     }
 
     // ================================================================
@@ -863,4 +838,18 @@ export class SessionManager implements ISession, SessionQuery {
 
         console.groupEnd();
     }
+}
+
+interface ProjectionBinding {
+    handle: SessionHandle;
+    stop(): void;
+    queued: boolean;
+    running: boolean;
+}
+
+// Model deltas and tool progress cannot change the stored manifest or runtime.
+function changesProjection(type: import('../core/types').SessionEventEnvelope['type']): boolean {
+    return type === 'message:appended' || type === 'message:edited' || type === 'message:status'
+        || type === 'messages:cleared' || type === 'messages:deleted' || type === 'branch:switched'
+        || type === 'sibling:switched' || type.startsWith('log:') || type === 'finished' || type === 'error';
 }

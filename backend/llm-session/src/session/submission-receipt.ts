@@ -4,7 +4,7 @@ import {InstructionQueueStore} from '../persistence/instruction-queue-store';
 import {hasMatchingCommittedSubmission} from '../persistence/submission-receipt';
 import type {SessionInstructionInput} from '../contracts/instruction-queue';
 import type {SubmissionReceipt} from '../contracts/submission';
-import {instructionDigest, prepareInstruction, queueError} from './instruction-queue-rules';
+import {acceptedInstruction, instructionDigest, prepareInstruction, queueError} from './instruction-queue-rules';
 
 /** Read existing facts without binding a view, creating a Kernel Session or waking its queue. */
 export async function readSubmissionReceipt(kernel: Kernel, reader: ISessionRepository, sessionId: string, input: SessionInstructionInput): Promise<SubmissionReceipt> {
@@ -12,9 +12,7 @@ export async function readSubmissionReceipt(kernel: Kernel, reader: ISessionRepo
     if (!submission) throw queueError('SUBMISSION_INVALID', 'Submission observation requires an existing identity');
     const manifest = await reader.getManifest(sessionId), item = prepareInstruction(input, sessionId, manifest.currentBranch);
     const digest = await instructionDigest(item), queue = await readQueue(kernel, sessionId);
-    const receipt = queue?.accepted?.find(entry => entry.id === item.id);
-    if (receipt && receipt.digest !== digest) throw queueError('QUEUE_CONFLICT', 'Submission content differs from the accepted request');
-    if (receipt) return {operationId: item.id, status: 'accepted', evidence: 'queue'};
+    if (queue && acceptedInstruction(queue, item.id, digest)) return {operationId: item.id, status: 'accepted', evidence: 'queue'};
     if (await hasMatchingCommittedSubmission(reader, sessionId, submission, digest)) return {operationId: item.id, status: 'accepted', evidence: 'history'};
     return {operationId: item.id, status: 'unknown'};
 }

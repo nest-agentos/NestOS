@@ -40,17 +40,18 @@ export class BranchService {
         }
 
         const roundLog = new RoundLog(this.registry.engine, sessionId);
-        const siblingIds = await roundLog.getSiblingRoundIds(session.persistedNodeId);
-        if (siblingIndex < 0 || siblingIndex >= siblingIds.length) {
-            throw new ConversationError(ConversationErrorCode.SESSION_INVALID, 'Invalid sibling index');
-        }
-        const targetNodeId = siblingIds[siblingIndex];
-        const manifest = await roundLog.loadManifest();
-        const targetBranch = await this.findBranchForRound(roundLog, manifest, targetNodeId);
-        if (!targetBranch) throw new ConversationError(ConversationErrorCode.SESSION_INVALID, 'Sibling is not reachable from a branch');
-        manifest.currentBranch = targetBranch;
-        manifest.currentHead = manifest.branches[targetBranch];
-        await roundLog.saveManifest(manifest);
+        const { manifest, siblingIds, targetBranch } = await roundLog.withManifest(async manifest => {
+            const siblingIds = await roundLog.getSiblingRoundIds(session.persistedNodeId!, manifest);
+            if (!Number.isInteger(siblingIndex) || siblingIndex < 0 || siblingIndex >= siblingIds.length) {
+                throw new ConversationError(ConversationErrorCode.SESSION_INVALID, 'Invalid sibling index');
+            }
+            const targetBranch = await this.findBranchForRound(roundLog, manifest, siblingIds[siblingIndex]);
+            if (!targetBranch) throw new ConversationError(ConversationErrorCode.SESSION_INVALID, 'Sibling is not reachable from a branch');
+            manifest.currentBranch = targetBranch;
+            manifest.currentHead = manifest.branches[targetBranch];
+            await roundLog.saveManifest(manifest);
+            return { manifest, siblingIds, targetBranch };
+        });
 
         await this.registry.reloadSessionData(sessionId, state);
 
@@ -75,13 +76,13 @@ export class BranchService {
         manifest: Awaited<ReturnType<RoundLog['loadManifest']>>,
         targetRoundId: string,
     ): Promise<string | undefined> {
+        const visited = new Set<string>();
         for (const [name, head] of Object.entries(manifest.branches)) {
             let current: string | null | undefined = head;
-            const visited = new Set<string>();
             while (current && !visited.has(current)) {
                 if (current === targetRoundId) return name;
                 visited.add(current);
-                current = (await roundLog.readRound(current))?.historyParentIds[0];
+                current = (await roundLog.readRound(current, name, manifest))?.historyParentIds[0];
             }
         }
         return undefined;
@@ -94,22 +95,17 @@ export class BranchService {
 
         try {
             const roundLog = new RoundLog(this.registry.engine, sessionId);
-            const ids = await roundLog.getSiblingRoundIds(session.persistedNodeId);
-            const count = ids.length;
+            const projections = await roundLog.getSiblingRounds(session.persistedNodeId);
+            const count = projections.length;
             const result: SessionGroup[] = [];
-            for (let index = 0; index < ids.length; index++) {
-                const round = await roundLog.readRound(ids[index]);
-                if (!round) continue;
-                const projection = (await roundLog.getSiblingRounds(ids[index]))
-                    .find(p => p.roundId === ids[index]);
-                if (!projection) continue;
+            for (const [index, projection] of projections.entries()) {
                 if (projection.userMessage) result.push({
-                    id: `round-${ids[index]}-user`, persistedNodeId: ids[index], role: 'user',
+                    id: `round-${projection.roundId}-user`, persistedNodeId: projection.roundId, role: 'user',
                     content: projection.userMessage.content, files: projection.userMessage.files,
                     timestamp: projection.createdAt, siblingIndex: index, siblingCount: count,
                 });
                 if (projection.assistantMessage) result.push({
-                    id: `round-${ids[index]}-assistant`, persistedNodeId: ids[index], role: 'assistant',
+                    id: `round-${projection.roundId}-assistant`, persistedNodeId: projection.roundId, role: 'assistant',
                     content: projection.assistantMessage.content, timestamp: projection.createdAt,
                     siblingIndex: index, siblingCount: count,
                 });
@@ -170,24 +166,20 @@ export class BranchService {
         const { sessionId, state } = this.registry.ensureBound();
         const eventBus = this.registry.eventBus;
         const roundLog = new RoundLog(this.registry.engine, sessionId);
-        const manifest = await roundLog.loadManifest();
-        if (!Object.prototype.hasOwnProperty.call(manifest.branches, branchName)) {
-            throw new ConversationError(
-                ConversationErrorCode.SESSION_INVALID,
-                `Branch not found: ${branchName}`
-            );
-        }
-
-        const currentBranch = manifest.currentBranch;
-        if (currentBranch === branchName) return;
-        this.registry.ensureNotGenerating('switch branch');
-
-        const fromBranch = currentBranch;
-        const previousHead = manifest.branches[fromBranch] ?? '';
-        const newHead = manifest.branches[branchName] ?? null;
-        manifest.currentBranch = branchName;
-        manifest.currentHead = newHead;
-        await roundLog.saveManifest(manifest);
+        const change = await roundLog.withManifest(async manifest => {
+            if (!Object.hasOwn(manifest.branches, branchName)) {
+                throw new ConversationError(ConversationErrorCode.SESSION_INVALID, `Branch not found: ${branchName}`);
+            }
+            if (manifest.currentBranch === branchName) return;
+            this.registry.ensureNotGenerating('switch branch');
+            const previousHead = manifest.branches[manifest.currentBranch] ?? '';
+            manifest.currentBranch = branchName;
+            manifest.currentHead = manifest.branches[branchName] ?? null;
+            await roundLog.saveManifest(manifest);
+            return {manifest, previousHead, newHead: manifest.currentHead};
+        });
+        if (!change) return;
+        const {manifest, previousHead, newHead} = change;
         await this.registry.reloadSessionData(sessionId, state);
 
         eventBus.emitSession(sessionId, {
@@ -215,9 +207,7 @@ export class BranchService {
         const manifest = await log.loadManifest();
         const rootId = manifest.rootRoundId;
         if (!rootId) return emptyBranchTree();
-        const memberships = await collectBranchMemberships(log, manifest);
-        const active = memberships.get(manifest.currentBranch) ?? new Set<string>();
-        return buildBranchTree(log, manifest, rootId, memberships, active);
+        return buildBranchTree(log, manifest, rootId);
     }
 
     async renameBranch(oldName: string, newName: string): Promise<void> {
@@ -291,59 +281,74 @@ export class BranchService {
         if (!branchName && matches.length > 1) throw new ConversationError(ConversationErrorCode.SESSION_INVALID, 'Branch name required for a shared head');
         const ref = branchName ?? matches[0]?.[0] ?? manifest.currentBranch;
         if (!Object.hasOwn(manifest.branches, ref)) throw new ConversationError(ConversationErrorCode.SESSION_INVALID, `Branch not found: ${ref}`);
-        const rounds = await collectRoundChain(roundLog, branchHeadNodeId, ref);
+        const rounds = await collectRoundChain(roundLog, manifest, branchHeadNodeId, ref);
         return rounds.flatMap(round => projectionGroups(roundToProjection(round, round.id)));
     }
 }
 
-async function collectRoundChain(log: RoundLog, headId: string, ref?: string): Promise<PersistedRound[]> {
+async function collectRoundChain(log: RoundLog, manifest: RoundManifest, headId: string, ref: string): Promise<PersistedRound[]> {
     const rounds: PersistedRound[] = [];
-    const manifest = await log.loadManifest();
     const visited = new Set<string>();
     let current: string | undefined = headId;
     while (current && !visited.has(current)) {
         visited.add(current);
         const round = await log.readRound(current, ref, manifest);
         if (!round) break;
-        if (!round._deleted) rounds.unshift(round);
+        if (!round._deleted) rounds.push(round);
         current = round.historyParentIds[0];
     }
-    return rounds;
+    return rounds.reverse();
 }
 
-async function collectBranchMemberships(
-    log: RoundLog,
-    manifest: RoundManifest,
-): Promise<Map<string, Set<string>>> {
-    const memberships = new Map<string, Set<string>>();
-    for (const [name, head] of Object.entries(manifest.branches)) {
-        memberships.set(name, new Set((await collectRoundChain(log, head ?? '', name)).map(round => round.id)));
+interface TreeRecord { parent?: string; deleted?: boolean; node: BranchTreeNode }
+
+/** Retain only display data. Shared branch paths reuse each physical document. */
+async function treeRecords(log: RoundLog, manifest: RoundManifest, ids: Set<string>) {
+    const documents = new Set(ids);
+    for (const meta of Object.values(manifest.branchMeta)) {
+        for (const [id, owned] of Object.entries(meta?.roundOverrides ?? {})) if (ids.has(id)) documents.add(owned);
     }
-    return memberships;
+    const plain = {...manifest, branchMeta: {}}, records = new Map<string, TreeRecord>();
+    const order = [...documents];
+    for (let i = 0; i < order.length; i += 64) {
+        const rows = await log.readRounds(order.slice(i, i + 64), manifest.currentBranch, plain);
+        for (const round of rows) {
+            if (!round) throw new Error('Round not found in branch tree');
+            records.set(round.id, {parent: round.historyParentIds[0], deleted: round._deleted, node: branchTreeNode(round)});
+        }
+    }
+    return records;
 }
 
-async function buildBranchTree(
-    log: RoundLog,
-    manifest: RoundManifest,
-    roundId: string,
-    memberships: Map<string, Set<string>>,
-    active: Set<string>,
-): Promise<BranchTreeNode> {
-    const round = await log.readRound(roundId);
-    if (!round) throw new Error(`Round not found: ${roundId}`);
-    const childIds = manifest.children[roundId] ?? [];
-    const children = await Promise.all(childIds.map(
-        childId => buildBranchTree(log, manifest, childId, memberships, active),
-    ));
-    return branchTreeNode(round, memberships, active, children);
+function markMemberships(manifest: RoundManifest, nodes: Map<string, BranchTreeNode>, records: Map<string, TreeRecord>) {
+    for (const [name, head] of Object.entries(manifest.branches)) {
+        const visited = new Set<string>(), overrides = manifest.branchMeta[name]?.roundOverrides;
+        let id: string | null | undefined = head;
+        while (id && nodes.has(id) && !visited.has(id)) {
+            visited.add(id);
+            const node = nodes.get(id)!, row: TreeRecord = records.get(overrides?.[id] ?? id)!;
+            if (!row.deleted) {
+                if (!node.memberOfBranches.length || name === manifest.currentBranch) node.content = row.node.content;
+                node.memberOfBranches.push(name);
+                if (name === manifest.currentBranch) node.isOnActivePath = true;
+            }
+            id = row.parent;
+        }
+    }
 }
 
-function branchTreeNode(
-    round: PersistedRound,
-    memberships: Map<string, Set<string>>,
-    active: Set<string>,
-    children: BranchTreeNode[],
-): BranchTreeNode {
+async function buildBranchTree(log: RoundLog, manifest: RoundManifest, rootId: string): Promise<BranchTreeNode> {
+    const ids = new Set([rootId]);
+    for (const id of ids) for (const child of manifest.children[id] ?? []) ids.add(child);
+    const records = await treeRecords(log, manifest, ids);
+    const nodes = new Map<string, BranchTreeNode>();
+    for (const id of ids) nodes.set(id, {...records.get(id)!.node});
+    markMemberships(manifest, nodes, records);
+    for (const [id, node] of nodes) node.children = (manifest.children[id] ?? []).map(child => nodes.get(child)!);
+    return nodes.get(rootId)!;
+}
+
+function branchTreeNode(round: PersistedRound): BranchTreeNode {
     const message = round.input.find(item => item.role === 'user')
         ?? round.output.find(item => item.role === 'assistant');
     return {
@@ -351,11 +356,9 @@ function branchTreeNode(
         role: message?.role === 'assistant' ? 'assistant' : 'user',
         content: typeof message?.content === 'string' ? message.content : '',
         timestamp: round.createdAt,
-        isOnActivePath: active.has(round.id),
-        memberOfBranches: [...memberships]
-            .filter(([, ids]) => ids.has(round.id))
-            .map(([name]) => name),
-        children,
+        isOnActivePath: false,
+        memberOfBranches: [],
+        children: [],
     };
 }
 

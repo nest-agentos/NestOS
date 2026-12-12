@@ -1,3 +1,5 @@
+import { SessionRegistry } from '../src/session/session-registry';
+import { BranchService } from '../src/session/branch-service';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createVFS, MemoryBackend, SEQ_FIELD_PREFIX } from '@nestos/vfs-core';
 import { SessionRepository } from '../src/persistence/session-repository';
@@ -189,4 +191,40 @@ it('keeps recent summaries current for draft activity without promoting view-onl
     clock.mockReturnValue(4000);
     await repository.updateUIState(id, {branchDrafts: {main: {inputText: ''}}});
     await recent(4000);
+});
+
+it('reads a deep indexed history in bounded batches in a single snapshot', async () => {
+    const {repository, id, backend, seq} = await fixture();
+    const ids = Array.from({length: 1025}, (_, i) => 'r' + i);
+    const children: Record<string, string[]> = {}, documents: Record<string, string> = {};
+    for (const [i, key] of ids.entries()) {
+        if (i) children[ids[i - 1]] = [key];
+        documents['document/round-' + key + '.json'] = JSON.stringify({id: key, historyParentIds: i ? [ids[i - 1]] : []});
+    }
+    await seq.setEntries(sessionStorageRoot(id) + '/history.seq', documents);
+    await repository.updateManifest(id, {children, currentHead: ids.at(-1)!, branches: {main: ids.at(-1)!}});
+    const snapshots = observeSnapshots(backend);
+    expect((await repository.readHistoryChain(id)).rounds.map(round => round.id)).toEqual(ids);
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0].slice(3).map(call => (call[2] as string[]).length)).toEqual([256, 256, 256, 256, 1]);
+});
+
+it('refreshes shared logical rounds when switching between branch-owned assistant results', async () => {
+    const {repository} = await fixture();
+    const id = await repository.createSession('Branch projections');
+    const log = new RoundLog(repository, id);
+    const round = await log.append('main', {id: 'r2', sessionId: id, historyParentIds: [],
+        input: [{role: 'user', content: 'Question'}], output: [{role: 'assistant', content: 'Original'}],
+        executions: [], status: 'completed', createdAt: 1, origin: 'user'});
+    await log.branchAfterRound(round, 'alternative');
+    await log.clearAssistantInRound(round);
+    const registry = new SessionRegistry(repository);
+    const branches = new BranchService(registry);
+    await registry.bindSession(id);
+    const read = () => registry.getSessions().filter(item => item.role === 'assistant').map(item => item.content);
+    expect(read()).toEqual([]);
+    await branches.switchBranch('main');
+    expect(read()).toEqual(['Original']);
+    await branches.switchBranch('alternative');
+    expect(read()).toEqual([]);
 });

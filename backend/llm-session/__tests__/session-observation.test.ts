@@ -38,3 +38,33 @@ it('isolates subscriber failures and leaves independently owned channel listener
     registry.eventBus.emitSession('first', event);
     expect(received).toHaveBeenCalledOnce(); expect(background).toHaveBeenCalledTimes(2);
 });
+
+it('unwraps only canonical events, ends outstanding reads on return and never crosses a binding', async () => {
+    const registry = fixture();
+    await registry.bindSession('first');
+    const stream = registry.events();
+    const first = stream.next(), second = stream.next();
+    registry.eventBus.emitSession('first', event);
+    registry.eventBus.emitSession('first', {type: 'stream:content', delta: 'hello'});
+    expect(await first).toEqual({done: false, value: {type: 'stream:content', delta: 'hello'}});
+    await registry.bindSession('second');
+    registry.eventBus.emitSession('second', {type: 'stream:content', delta: 'other'});
+    expect((await second).done).toBe(true);
+    const fresh = registry.events();
+    const pending = fresh.next();
+    await fresh.return();
+    expect((await pending).done).toBe(true);
+});
+
+it('reports overflow to a stalled consumer without losing events for another reader', async () => {
+    const registry = fixture();
+    await registry.bindSession('first');
+    const slow = registry.events(), fast = registry.events();
+    for (let i = 0; i < 1100; i++) {
+        registry.eventBus.emitSession('first', {type: 'stream:content', delta: String(i)});
+        expect((await fast.next()).value).toEqual({type: 'stream:content', delta: String(i)});
+    }
+    await expect(slow.next()).rejects.toMatchObject({code: 'EVENT_STREAM_OVERRUN'});
+    registry.unbindSession();
+    expect((await fast.next()).done).toBe(true);
+});

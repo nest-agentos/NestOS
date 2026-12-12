@@ -322,3 +322,70 @@ it('checks an active original request without resubmission and preserves pending
     f.setReady(true); await f.queues.edit('s', {action: 'resume', expectedRevision: queue.revision});
     await f.queues.whenIdle(); expect(f.submit).toHaveBeenCalledTimes(2);
 });
+
+it('coalesces 100,000 wake signals and keeps a trailing check when readiness changes mid-dispatch', async () => {
+    const f = await fixture(), read = vi.spyOn(f.store, 'read');
+    await f.queues.enqueue('s', input('burst'));
+    expect(read).toHaveBeenCalledOnce();
+    read.mockClear();
+    for (let index = 0; index < 100_000; ++index) f.queues.wake('s');
+    await f.queues.whenIdle();
+    expect(read).toHaveBeenCalledOnce();
+    f.ports.ready = vi.fn(async () => true).mockImplementationOnce(async () => {
+        f.queues.wake('s');
+        return false;
+    });
+    f.queues.wake('s'); await f.queues.whenIdle();
+    expect(f.submit).toHaveBeenCalledOnce();
+});
+
+it('uses the original digest of a still pending request after its recent receipt rotates out', async () => {
+    const f = await fixture();
+    await f.queues.enqueue('s', input('old'));
+    const queue = await f.store.read('s');
+    const accepted = Array.from({length: 256}, (_, i) => ({id: String(i), digest: 'a'.repeat(64)}));
+    const saved = await f.store.write({...queue, accepted});
+    await expect(f.queues.enqueue('s', input('old'))).resolves.toBe('old');
+    await expect(f.queues.enqueue('s', input('old', 'different'))).rejects.toMatchObject({code: 'QUEUE_CONFLICT'});
+    expect(await f.store.read('s')).toMatchObject({revision: saved.revision, items: [{id: 'old'}]});
+    const session = await f.kernel.openSession('s');
+    expect(await session.sharedHistory('conversation/instructions')).toMatchObject([{version: saved.revision}]);
+});
+
+it('returns the same durable receipt to concurrent owners admitting an identical request', async () => {
+    const f = await fixture(), competitor = new SessionInstructionQueues(f.ports);
+    cleanup.push(async () => competitor.dispose());
+    const calls = [f.queues, competitor].map(owner => owner.enqueue('s', input('once')));
+    await expect(Promise.all(calls)).resolves.toEqual(['once', 'once']);
+    expect(await f.store.read('s')).toMatchObject({revision: 1, items: [{id: 'once', state: 'pending'}]});
+});
+
+it('ignores stale failure and completion signals for unclaimed instructions', async () => {
+    const f = await fixture();
+    await f.queues.enqueue('s', input('pending'));
+    f.queues.settled('s', 'completed', 'pending');
+    f.queues.settled('s', 'aborted', 'stale');
+    await f.queues.whenIdle();
+    expect(await f.store.read('s')).toMatchObject({revision: 1, paused: false, items: [{id: 'pending', state: 'pending'}]});
+});
+
+it('continues to claim after a committed admission even if observers and diagnostics fail', async () => {
+    const f = await fixture();
+    f.ports.changed = f.logger.info.mockImplementation(() => { throw new Error('offline'); });
+    f.logger.warn.mockImplementation(() => { throw new Error('offline'); });
+    f.setReady(true);
+    await expect(f.queues.enqueue('s', input('observed'))).resolves.toBe('observed');
+    expect(f.submit).toHaveBeenCalledOnce();
+});
+
+it('keeps the durable acceptance when another owner pauses before the claim', async () => {
+    const f = await fixture();
+    f.ports.ready = vi.fn(async () => {
+        await f.store.write({...await f.store.read('s'), paused: true});
+        return true;
+    }).mockResolvedValueOnce(true);
+    await expect(f.queues.enqueue('s', input('pause-race'))).resolves.toBe('pause-race');
+    await f.queues.whenIdle();
+    expect(await f.store.read('s')).toMatchObject({revision: 2, paused: true, items: [{id: 'pause-race', state: 'pending'}]});
+    expect(f.submit).not.toHaveBeenCalled();
+});

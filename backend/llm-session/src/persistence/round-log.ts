@@ -23,6 +23,7 @@ import { toolCallsFromResult, isFailedRoundStatus, roundStatusToNodeStatus } fro
 // ─── Fold cache ───────────────────────────────────────────────────────────
 
 interface CacheEntry {
+    token: symbol;
     messages: ChatMessage[];
     at: number;
 }
@@ -31,18 +32,19 @@ class FoldCache {
     private store = new Map<string, CacheEntry>();
     private readonly ttlMs = 60_000;
 
-    get(key: string): ChatMessage[] | null {
+    get(key: string, token: symbol): ChatMessage[] | null {
         const entry = this.store.get(key);
         if (!entry) return null;
-        if (Date.now() - entry.at > this.ttlMs) {
+        if (entry.token !== token || Date.now() - entry.at > this.ttlMs) {
             this.store.delete(key);
             return null;
         }
         return entry.messages;
     }
 
-    set(key: string, messages: ChatMessage[]): void {
-        this.store.set(key, { messages, at: Date.now() });
+    set(key: string, token: symbol, messages: ChatMessage[]): void {
+        if (this.store.size >= 8) this.store.delete(this.store.keys().next().value!);
+        this.store.set(key, { token, messages, at: Date.now() });
     }
 
     invalidate(ref: Ref): void {
@@ -136,19 +138,20 @@ export class RoundLog implements ILog {
 
     async fold(ref: Ref, _strategy?: AssemblyStrategy): Promise<ChatMessage[]> {
         // Strategy: §3.4 — only 'concat' is implemented (YAGNI for now)
+        const token = this.graph.foldToken();
         const manifest = await this.loadManifest();
         const headId = manifest.branches[ref];
         if (!headId) return []; // empty branch — no phantom root
         const profilePointer = manifest.branchMeta[ref]?.contextProfile;
         const cacheKey = `${ref}@${headId}@${profilePointer?.id ?? 'default'}:${profilePointer?.revision ?? 0}@${JSON.stringify(manifest.branchMeta[ref]?.roundOverrides ?? {})}`;
-        const cached = this._cache.get(cacheKey);
+        const cached = this._cache.get(cacheKey, token);
         if (cached) return cached;
         const profile = profilePointer
             ? await this.profileStore.getProfile(profilePointer.id, profilePointer.revision)
             : null;
 
         const messages = await foldContextHistory(headId, id => this.graph.readRound(id, ref, manifest), profile);
-        this._cache.set(cacheKey, messages);
+        if (token === this.graph.foldToken()) this._cache.set(cacheKey, token, messages);
         return messages;
     }
 
@@ -157,7 +160,7 @@ export class RoundLog implements ILog {
     }
 
     async merge(refs: Ref[], strategy: AssemblyStrategy): Promise<Ref> {
-        const mergeRef = `merge-${ulid().slice(0, 8)}`;
+        const mergeRef = `merge-${ulid()}`;
         const branches = await Promise.all(refs.map(r => this.fold(r)));
         const manifest = await this.loadManifest();
         const parentIds = refs
@@ -197,7 +200,7 @@ export class RoundLog implements ILog {
     }
 
     async rebase(_ref: Ref, insertAfter: RoundId, rounds: Round[], _opts?: { regenerate?: boolean }): Promise<Ref> {
-        const newRef = `rebase-${ulid().slice(0, 8)}`;
+        const newRef = `rebase-${ulid()}`;
         await this._refs.create(newRef, insertAfter);
         for (const round of rounds) {
             await this.append(newRef, round);
@@ -274,15 +277,13 @@ export class RoundLog implements ILog {
     }
 
     /** Enumerate siblings using the persisted Round DAG index. */
-    async getSiblingRoundIds(roundId: RoundId): Promise<RoundId[]> {
-        return this.graph.getSiblingRoundIds(roundId);
+    async getSiblingRoundIds(roundId: RoundId, manifest?: RoundManifest): Promise<RoundId[]> {
+        return this.graph.getSiblingRoundIds(roundId, manifest);
     }
 
     async getSiblingRounds(roundId: RoundId): Promise<RoundProjection[]> {
-        const ids = await this.getSiblingRoundIds(roundId);
-        const rounds = await Promise.all(ids.map(id => this.readRound(id)));
-        return rounds.filter((round): round is PersistedRound => !!round && !round._deleted)
-            .map(round => roundToProjection(round, round.id));
+        const rounds = await this.graph.getSiblingRounds(roundId);
+        return rounds.map(round => roundToProjection(round, round.id));
     }
 
     async renameRef(oldName: Ref, newName: Ref): Promise<void> {
@@ -315,6 +316,14 @@ export class RoundLog implements ILog {
         return this.graph.loadManifest();
     }
 
+    withManifest<T>(operation: (manifest: RoundManifest) => Promise<T>): Promise<T> {
+        return this.graph.withManifest(operation);
+    }
+
+    readRounds(ids: RoundId[], ref: Ref, manifest: RoundManifest) {
+        return this.graph.readRounds(ids, ref, manifest);
+    }
+
     /** Copy-on-write branch context rules used by fold(). */
     async setRoundContextRules(
         ref: Ref,
@@ -345,11 +354,16 @@ export class RoundLog implements ILog {
             ? await this.profileStore.getProfile(pointer.id, pointer.revision)
             : null;
         const result: Record<RoundId, 'include' | 'exclude' | 'summary'> = {};
-        for (const id of [...new Set(roundIds)]) {
-            const round = await this.readRound(id);
-            result[id] = profile?.rules[id]?.mode
-                ?? (round?.defaultContextMode === 'exclude' ? 'exclude' : 'include');
+        const defaults: RoundId[] = [];
+        for (const id of new Set(roundIds)) {
+            const mode = profile?.rules[id]?.mode;
+            if (mode) result[id] = mode;
+            else defaults.push(id);
         }
+        const rounds = await this.graph.readRounds(defaults, ref, manifest);
+        defaults.forEach((id, index) => {
+            result[id] = rounds[index]?.defaultContextMode === 'exclude' ? 'exclude' : 'include';
+        });
         return result;
     }
 

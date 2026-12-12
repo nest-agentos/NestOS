@@ -25,8 +25,12 @@ export async function collectHistoryChain(
 
 /** Preserve missing/corrupt-round tolerance for both individual and snapshot reads. */
 export async function readRoundDocument(read: () => Promise<string | null>): Promise<PersistedRound | null> {
+    return parseRoundDocument(await read());
+}
+
+export function parseRoundDocument(content?: string | null): PersistedRound | null {
     try {
-        const content = await read();
-        return content ? JSON.parse(content) as PersistedRound : null;
+        const round = content ? JSON.parse(content) as PersistedRound : null;
+        return round && typeof round.id === 'string' && Array.isArray(round.historyParentIds) ? round : null;
     } catch { return null; }
 }
