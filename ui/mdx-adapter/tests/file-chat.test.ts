@@ -3,8 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { defaultEditorFactory } from '../src/factory';
 import type { MDxEditor } from '@nestos/mdxeditor';
 import { fileReference } from '@nestos/mdxeditor';
+import {setupEditorDOM} from './editor-dom';
 
-beforeEach(() => vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+beforeEach(setupEditorDOM);
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 
 async function setup(mode: 'edit' | 'render' = 'edit', save = vi.fn(async () => {})) {

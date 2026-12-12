@@ -7,6 +7,8 @@ import type {LocalApplicationServices} from '@nestos/app-contracts/services';
 import {appBusMailClient} from '@nestos/app-transport/http';
 import {ContentReader} from '@nestos/mdxeditor';
 import {createMailModule} from '../src/mail';
+import {createMailThreadList} from '../src/mail/thread-list';
+import {VFS_DOM_EVENTS} from '@nestos/vfs-ui';
 import type {MailClient, MailThread} from '@nestos/mail/contracts';
 import {startTestAppBus} from './helpers/http-appbus';
 const cleanup: Array<() => Promise<unknown>> = [];
@@ -80,4 +82,29 @@ it('uses shared navigation to multi-select mail rows without opening or acknowle
     rows()[1]!.querySelector<HTMLElement>('.vfs-node-item__title')!.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
     await vi.waitFor(() => expect(confirmThreadRead).toHaveBeenCalledExactlyOnceWith({id: second.id, readSnapshot: 'snapshot'}));
     expect(readThread).toHaveBeenCalledOnce();
+});
+
+it('tracks actual selection mode and resolves inline mail actions against the latest page only', async () => {
+    const host = document.createElement('aside'), open = vi.fn(), activated = vi.fn(), run = vi.fn(async () => {});
+    document.body.append(host); host.addEventListener(VFS_DOM_EVENTS.resourceActivated, activated);
+    const list = createMailThreadList(host, open, {view: () => 'inbox', available: () => true, run});
+    const row = () => host.querySelector<HTMLElement>('[data-item-id="thread"]')!;
+    const thread = {id: 'thread', subject: 'Message'} as MailThread;
+    try {
+        await list.update([thread], '');
+        expect(list.toggleSelection?.()).toBe(true);
+        row().click(); row().click();
+        expect(list.toggleSelection?.()).toBe(true);
+        list.clearSelection();
+        await list.setCurrent(thread.id);
+        expect(row().querySelector('.is-active')).not.toBeNull();
+        const latest = {...thread, pinned: true};
+        await list.update([latest], thread.id);
+        row().querySelector<HTMLButtonElement>('[data-inline-action="mail-unpin"]')!.click();
+        await vi.waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('unpin', [latest]));
+        expect(open).not.toHaveBeenCalled();
+        row().querySelector<HTMLElement>('[data-action="select-and-open"]')!.click();
+        expect(open).toHaveBeenCalledExactlyOnceWith(thread.id);
+        expect(activated).not.toHaveBeenCalled();
+    } finally {list.destroy(); host.remove();}
 });

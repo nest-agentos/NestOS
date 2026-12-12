@@ -42,7 +42,6 @@ import {createRecoverableFileEditor} from '../browser/file-recovery';
 import { harnessObservation, remoteSessionSources } from '@nestos/app-contracts';
 import { projectTwinTarget, twinSourceMenu } from '../digital-twin/source-menu';
 import {directorySnapshot} from '../browser/directory-snapshot';
-import { presentationPersistence } from '../persistence/initial-navigation';
 import { showHarnessControl } from '../harness/control';
 import { RemoteSessionStatusView } from './remote-session-status';
 import { projectIconMenu } from './project-menu-icons';
@@ -63,12 +62,11 @@ import { ProjectSyncMenu } from './sync/menu';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import { WorkbenchTabs, type WorkbenchTab } from '../workbench/tabs';
 import { WorkbenchSidebar } from '../workbench/sidebar';
-import { createDirectoryView, refreshDirectoryList, type DirectoryEntry } from '../workbench/directory-list';
+import { createDirectoryView } from '../workbench/directory-list';
 import { createDirectoryBreadcrumbs } from '../workbench/directory-breadcrumbs';
 import { directoryBulkActions } from '../workbench/vfs-actions';
 import { ENTITY_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, harnessPresentation } from '@nestos/common';
-import type {BrowserAction} from '@nestos/vfs-ui';
-import { directoryObservation } from '../workbench/directory-watch';
+import {directoryObservation, observeFileChanges, presentationPersistence, refreshDirectoryList, type BrowserAction, type DirectoryEntry, type DirectoryListOptions} from '@nestos/vfs-ui';
 import type { WorkbenchStatePort } from '@nestos/workbench';
 import { directoryFavoriteAction, projectFavoriteAction } from './project-favorites';
 import { FavoritesDrawer } from './FavoritesDrawer';
@@ -856,7 +854,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.remoteTabTitleLoad = undefined;
     }
     expandNavigation(): void {
-        if (this.sidebar.classList.contains('is-collapsed')) this.sidebarUI?.toggleSidebar();
+        this.sidebarUI?.setSidebarCollapsed(false);
     }
     async setNavigationVisible(visible: boolean): Promise<void> {
         if (this.closed) return;
@@ -2156,6 +2154,7 @@ export class SessionWorkbench implements WorkspaceController {
             compactActivity: conversationList ? {icon: ACTION_ICONS.clock} : undefined,
             collapseGroups: conversationList,
             compactToolbar: target.kind === 'project-conversations',
+            pageSize: target.kind === 'project-conversations' || target.kind === 'remote' ? false : undefined,
             filterControls: conversationList && project ? this.archiveListControls(project, archiveSelected, scopes?.element) : scopes?.element,
             entryFilter: target.kind === 'project-conversations' ? filter(initialScope) : undefined,
             initialSort: conversationList || target.kind === 'folder' && nodes.some(node => node.metadata.harnessKind)
@@ -2636,7 +2635,7 @@ export class SessionWorkbench implements WorkspaceController {
             open: path => this.openResource(path, {newTab: true, fromSidebar: true}), report: error => this.report(error),
         });
     }
-    private directoryMonitorAction(): NonNullable<import('../workbench/directory-list').DirectoryListOptions['bulkActions']>[number] | undefined {
+    private directoryMonitorAction(): NonNullable<DirectoryListOptions['bulkActions']>[number] | undefined {
         const owner = this.tabs.current, read = this.backend.readSessionMonitor?.bind(this.backend);
         if (!owner || !read) return;
         let stop: (() => void) | undefined;
@@ -3115,16 +3114,11 @@ export class SessionWorkbench implements WorkspaceController {
         }
         this.editor = opened.editor; this.context = opened.context; this.previewCleanup = opened.previewCleanup;
         this.describeProjectFile(target.path, opened.node);
-        if (opened.editor) this.trackProjectFileChanges(target.folder, target.path, (await project)?.project.id, changes => {
-            const fs = opened.context.context.fs;
-            const move = (event: {payload: {nodes: readonly {oldPath: string; newPath: string}[]}}) => {
-                for (const node of event.payload.nodes) changes(node.oldPath, node.newPath);
-            };
-            const stops = [fs.on('node:renamed', move), fs.on('node:moved', move), fs.on('node:deleted', event => {
-                for (const path of event.payload.requestedPaths) changes(path);
-            })];
-            return () => stops.forEach(stop => stop());
-        });
+        if (opened.editor) this.trackProjectFileChanges(target.folder, target.path, (await project)?.project.id,
+            changes => observeFileChanges(opened.context.context.fs, {
+                relocated: nodes => nodes.forEach(node => changes(node.oldPath, node.newPath)),
+                deleted: paths => paths.forEach(path => changes(path)),
+            }));
     }
 
     private async openAppBusProjectFile(resource: string, target: {folder: string; path: string},

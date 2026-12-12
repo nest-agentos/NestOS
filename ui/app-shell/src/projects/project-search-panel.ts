@@ -1,3 +1,4 @@
+import type {FilterChip} from '@nestos/vfs-ui';
 import { t, FILE_BROWSER_ICONS, ACTION_ICONS } from '@nestos/common';
 import type { ProjectSearchMatch, ProjectSearchQuery } from '@nestos/app-contracts/services';
 import { decorateButton } from '@nestos/workbench-ui';
@@ -52,8 +53,8 @@ export class ProjectSearchPanel {
         this.archived.onchange = () => { this.queue(); options.changed?.(); };
         this.element.addEventListener('keydown', event => { if (event.key === 'Escape') this.appliedQuery?.(''); });
     }
-    filterChips(): import('../workbench/navigation-filters').NavigationFilterChip[] {
-        const chips: import('../workbench/navigation-filters').NavigationFilterChip[] = [];
+    filterChips(): FilterChip[] {
+        const chips: FilterChip[] = [];
         if (this.scope.selectedIndex > 0) chips.push({label: this.scope.selectedOptions[0].textContent!, remove: () => {
             this.scope.selectedIndex = 0; this.queue(); this.options.changed?.();
         }});

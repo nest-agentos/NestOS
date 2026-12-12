@@ -3,27 +3,33 @@ import {Sidebar, type WindowManagementOptions} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import type {WorkbenchSnapshot, WorkbenchStatePort} from '@nestos/workbench';
 
-/** Persist shell preferences while delegating all sidebar controls to vfs-ui. */
-export class WorkbenchSidebar {
-    readonly navigation: HTMLElement;
-    private readonly view: Sidebar;
-    private readonly snapshot: WorkbenchSnapshot;
-    constructor(private readonly sidebar: HTMLElement, opened: HTMLElement, private readonly persistence?: WorkbenchStatePort,
+/** Keep shell preferences and tabs in the same host-owned snapshot. */
+export class WorkbenchSidebar extends Sidebar {
+    private readonly workbench: WorkbenchSnapshot;
+
+    constructor(private readonly host: HTMLElement, opened: HTMLElement, private readonly persistence?: WorkbenchStatePort,
         navigationLabel?: string, windows?: WindowManagementOptions, defaultView?: string) {
-        this.snapshot = persistence?.load() ?? {version: 1};
-        sidebar.classList.add('workbench-sidebar');
-        this.view = new Sidebar({container: sidebar, auxiliary: opened, title: navigationLabel ?? t('workbench.projects'),
+        const snapshot: WorkbenchSnapshot = persistence?.load() ?? {version: 1};
+        super({container: host, auxiliary: opened, title: navigationLabel ?? t('workbench.projects'),
             navigationLabel: t('workbench.projects'), presentation: nestOSVFSPresentation,
-            state: {width: this.snapshot.width, view: this.snapshot.sidebarView ?? defaultView},
-            changed: state => {this.snapshot.width = state.width; this.snapshot.sidebarView = state.view; this.save();},
+            state: {width: snapshot.width, view: snapshot.sidebarView ?? defaultView},
+            changed: state => {
+                snapshot.width = state.width;
+                snapshot.sidebarView = state.view;
+                persistence?.save({...snapshot});
+            },
             windowManagement: windows});
-        this.navigation = this.view.navigation;
+        this.workbench = snapshot;
+        host.classList.add('workbench-sidebar');
     }
-    mountContext(element: HTMLElement): void {this.view.mountContext(element);}
-    get activeView(): string {return this.view.activeView;}
-    setViewChanged(listener: (kind: string) => void): void {this.view.setViewChanged(listener);}
-    selectView(kind: string): void {this.view.selectView(kind);}
-    addDrawer(kind: string, label: string, body: HTMLElement, toggle?: (collapsed: boolean) => void, options?: {before?: string}): () => void {return this.view.addDrawer(kind, label, body, toggle, options);}
-    save(tabs?: WorkbenchSnapshot['tabs']): void {if (tabs) this.snapshot.tabs = tabs; this.persistence?.save({...this.snapshot});}
-    destroy(): void {this.view.destroy(); this.sidebar.classList.remove('workbench-sidebar');}
+
+    save(tabs?: WorkbenchSnapshot['tabs']): void {
+        if (tabs) this.workbench.tabs = tabs;
+        this.persistence?.save({...this.workbench});
+    }
+
+    override destroy(): void {
+        super.destroy();
+        this.host.classList.remove('workbench-sidebar');
+    }
 }

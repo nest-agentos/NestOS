@@ -5,8 +5,9 @@ import { language } from '@codemirror/language';
 import { EditorView } from '@codemirror/view';
 import { defaultEditorFactory } from '../src/factory';
 import { MDxEditor, MDxRenderer } from '@nestos/mdxeditor';
+import {setupEditorDOM} from './editor-dom';
 
-beforeEach(() => vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} })));
+beforeEach(setupEditorDOM);
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren(); });
 
 it.each(['pnpm-lock.yaml', 'package.json', 'debug.log', 'LICENSE', 'source.txt'])('opens %s as editable source without Markdown parsing', async name => {
@@ -144,4 +145,26 @@ it('scopes reading colors to prose documents and releases the marker on disposal
         await release;
         expect(mount.dataset.readingDocument).toBeUndefined();
     } finally {await editor.destroy();}
+});
+
+it('defers source position tracking until editing and releases it only after a successful close', async () => {
+    const save = vi.fn(async () => {});
+    const add = vi.spyOn(document, 'addEventListener'), remove = vi.spyOn(document, 'removeEventListener');
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} unobserve() {} });
+    const root = document.createElement('div');
+    const editor = await defaultEditorFactory(root, {
+        target: {kind: 'file', path: '/lazy.md'}, initialContent: 'body',
+        onSave: save.mockRejectedValueOnce(new Error('WRITE_FAILED')),
+        readingPosition: {line: 2, save: vi.fn()},
+    }) as MDxEditor;
+    expect(root.querySelector('.cm-editor')).toBeNull();
+    add.mockClear();
+    await editor.switchToMode('edit');
+    const listener = add.mock.calls.find(([type]) => type === 'visibilitychange')?.[1];
+    expect(listener).toBeTypeOf('function');
+    editor.setDirty(true);
+    await expect(editor.destroy()).rejects.toThrow('Unsaved changes');
+    expect(remove).not.toHaveBeenCalledWith('visibilitychange', listener);
+    await editor.destroy();
+    expect(remove).toHaveBeenCalledWith('visibilitychange', listener);
 });

@@ -2,7 +2,7 @@ import { filesBrowserPrefix, folderBrowserPath, folderPathFromBrowserPath, paren
 import { SUPERADMIN_PROJECT_PATH } from '@nestos/app-contracts/superadmin';
 import { t } from '@nestos/common';
 import type { FSNode } from '@nestos/vfs-core';
-import { fileDirectoryBreadcrumbs, type DirectoryBreadcrumb } from '../workbench/directory-breadcrumbs';
+import { fileDirectoryBreadcrumbs, type DirectoryBreadcrumb } from '@nestos/vfs-ui';
 
 function folderSegmentLabel(id: string, label: string): string {
     if (id === SUPERADMIN_PROJECT_PATH) return t('superadmin.title');

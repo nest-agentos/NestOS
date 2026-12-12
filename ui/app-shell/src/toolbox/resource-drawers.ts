@@ -1,25 +1,22 @@
-import { t } from '@nestos/common';
-import type { VFSNodeUI } from '@nestos/vfs-ui';
-import { resourceIcon } from './resource-icons';
-import { type ToolboxFilter } from './routes';
-import { type Drawer } from '@nestos/app-contracts';
-import type { ToolboxDrawers } from '@nestos/app-contracts/services';
+import {t} from '@nestos/common';
+import {createDrawerNode, traverseNodes, type VFSNodeUI} from '@nestos/vfs-ui';
+import type {Drawer} from '@nestos/app-contracts';
+import type {ToolboxDrawers} from '@nestos/app-contracts/services';
+import {resourceIcon} from './resource-icons';
+import type {ToolboxFilter} from './routes';
 
 export function resourceDrawers(items: VFSNodeUI[], groups: ToolboxDrawers, filter: ToolboxFilter): VFSNodeUI[] {
+    const visible = groups.snapshot().filter(group => filter === 'all' || filter === group.kind);
+    if (!visible.length) return [];
     const files = new Map<string, VFSNodeUI>();
-    const collect = (nodes: VFSNodeUI[]): void => { for (const node of nodes) {
-        if (node.type === 'file') files.set(node.id, node); else collect(node.children ?? []);
-    } };
-    collect(items);
-    return groups.snapshot().filter(group => filter === 'all' || filter === group.kind)
-        .map(group => drawerNode(group, group.paths.flatMap(id => files.has(id) ? [files.get(id)!] : []), filter === 'all'));
+    traverseNodes(items, node => {if (node.type === 'file') files.set(node.id, node);});
+    return visible.map(group => drawerNode(group, group.paths.flatMap(id => files.get(id) ?? []), filter === 'all'));
 }
 
 function drawerNode(group: Drawer, children: VFSNodeUI[], showKind: boolean): VFSNodeUI {
-    return { id: group.id, type: 'directory', kind: 'group', version: '1', icon: group.icon ?? resourceIcon(group.kind), children,
-        presentation: { layout: 'drawer' },
-        metadata: { title: group.name, path: group.id, parentPath: null, tags: [], createdAt: '', lastModified: '',
-            custom: { _readOnly: true, toolboxKind: group.kind, resourceDrawer: true, navigationMenu: true,
-                executorLastUsed: Math.max(0, ...children.map(item => Number(item.metadata.custom.executorLastUsed) || 0)),
-                navigationDescription: [showKind ? t(`toolbox.${group.kind}`) : '', t('toolbox.drawerCount', { count: children.length })].filter(Boolean).join(' · ') } } };
+    const count = t('toolbox.drawerCount', {count: children.length});
+    const executorLastUsed = children.reduce((latest, item) => Math.max(latest, Number(item.metadata.custom.executorLastUsed) || 0), 0);
+    return createDrawerNode({id: group.id, title: group.name, icon: group.icon ?? resourceIcon(group.kind), children,
+        description: showKind ? t(`toolbox.${group.kind}`) + ' · ' + count : count,
+        custom: {toolboxKind: group.kind, executorLastUsed}});
 }

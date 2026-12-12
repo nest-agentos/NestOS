@@ -588,7 +588,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return module.workbench;
         }
 
-        const { workspaceName: _workspaceName, plugins, mentionScope, aiEnabled, supportedFileTypes, showFileExtensions, ...uiPassThrough } = wsConfig;
+        const { workspaceName: _workspaceName, plugins, mentionScope, supportedFileTypes, showFileExtensions, ...uiPassThrough } = wsConfig;
 
         const fileTypes: FileTypeDefinition[] = (supportedFileTypes ?? [])
             .map(id => getFileTypeDef(id))
@@ -663,7 +663,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 mentionScope: mentionScope?.[0] === '*' ? mentionableModules() : mentionScope,
             },
             chatFromFile,
-            aiConfig: { enabled: aiEnabled ?? true },
             beforeResourceNavigation: strategyType === 'settings'
                 ? path => {
                     const replacement = options.beforeViewNavigation?.(wsConfig.slug, path);

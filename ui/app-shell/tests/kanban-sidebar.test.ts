@@ -62,6 +62,21 @@ it('does not reconcile windows against a catalog response invalidated while it w
     await vi.waitFor(() => expect(f.container.textContent).toContain('Latest'));
     expect(f.catalogChanged).toHaveBeenCalledExactlyOnceWith([board('Latest')]);
 });
+it('replaces visible board rows with an editor snapshot and ignores an older pending catalog', async () => {
+    const f = await fixture();
+    let finish!: (boards: KanbanBoardSummary[]) => void;
+    f.catalogChanged.mockClear();
+    f.catalog.mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}));
+    f.sidebar.invalidate(); await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    f.sidebar.select('/board/Current/@decision');
+    await f.sidebar.prepare([board('Current')]);
+    finish([board('Stale')]);
+    await Promise.resolve(); await Promise.resolve();
+    expect(f.container.textContent).toContain('Current');
+    expect(f.container.textContent).not.toContain('Initial');
+    expect(f.catalogChanged).toHaveBeenCalledExactlyOnceWith([board('Current')]);
+    expect(f.navigate).not.toHaveBeenCalled();
+});
 it('retains the list and safe error cause after failure, then retries and refreshes it', async () => {
     const f = await fixture(); f.catalog.mockRejectedValueOnce(Object.assign(new Error('PRIVATE_BODY'), {code: 'EIO'}));
     f.sidebar.invalidate();

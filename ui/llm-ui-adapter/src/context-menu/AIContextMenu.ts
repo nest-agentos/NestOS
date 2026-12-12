@@ -1,25 +1,8 @@
-/**
- * @file llm-ui/context-menu/AIContextMenu.ts
- * @desc Extends the VFS file-tree context menu with AI-specific actions:
- *       binding a default Agent and setting an initial prompt on any node.
- *
- * Usage:
- * ```ts
- * import { createAIContextMenuConfig } from '@nestos/llm-ui-adapter';
- *
- * // Pass to VFSUIShell via MemoryManagerConfig.uiOptions
- * uiOptions: {
- *   contextMenu: createAIContextMenuConfig({ agentService, engine }),
- * }
- * ```
- */
 import type { IAgentConfigService, AgentDefinition } from '@nestos/kernel-adapters/contracts';
 import type { ContextMenuConfig, MenuItem } from '@nestos/ui-common-adapter';
 import type { IFileSystem } from '@nestos/vfs-core';
-import { escapeHTML, escapeAttr, t } from '@nestos/common';
+import { createModuleLogger, escapeHTML, escapeAttr, randomUUID, t } from '@nestos/common';
 
-// Matches the shape of VFSNodeUI exposed via the ContextMenuBuilder callback.
-// Avoids a hard dependency on @nestos/vfs-ui.
 interface NodeItem {
     id: string;
     type: 'file' | 'directory';
@@ -30,286 +13,150 @@ interface NodeItem {
 }
 
 export interface AIContextMenuOptions {
-    /** Agent service used to load the list of available agents. */
     agentService: IAgentConfigService;
-    /** Session engine used to persist metadata changes. */
     engine: IFileSystem;
-    /**
-     * When true, AI items are hidden for file nodes (show only on directories).
-     * Directories are the primary target: ai_defaultAgent and ai_initialPrompt
-     * set on a directory are inherited by all new sessions created inside it.
-     * @default false  (show on both files and directories)
-     */
+    /** @deprecated Kept for existing clients. Menu actions are selected by node type. */
     filesOnly?: boolean;
 }
 
-/**
- * Returns a ContextMenuConfig that appends AI-related items to the file-tree
- * context menu.
- *
- * Semantics by node type:
- *  - Directory: ai_defaultAgent + ai_initialPrompt (inherited by new sessions created inside)
- *  - File (.chat): ai_systemPrompt (overrides the agent's systemPrompt for this session only)
- */
+type MetadataKey = 'ai_defaultAgent' | 'ai_initialPrompt' | 'ai_systemPrompt';
+const log = createModuleLogger('ai-context-menu');
+
+/** Optional host extension exported from the chat and startup entries. */
 export function createAIContextMenuConfig<TNode extends NodeItem>(
-    options: AIContextMenuOptions,
+    {agentService, engine}: AIContextMenuOptions,
 ): ContextMenuConfig<TNode> {
-    const { agentService, engine } = options;
-
-    return {
-        items: (node: TNode, defaultItems: MenuItem<TNode>[]): MenuItem<TNode>[] => {
-            const isDir = node.type === 'directory';
-
-            const aiItems: MenuItem<TNode>[] = [{ type: 'separator' }];
-
-            if (isDir) {
-                // Directory: configure defaults inherited by new sessions inside
-                const currentAgentId = node.metadata.custom?.ai_defaultAgent as string | undefined;
-                const currentPrompt  = node.metadata.custom?.ai_initialPrompt as string | undefined;
-
-                aiItems.push(
-                    {
-                        id: 'ai:setAgent',
-                        label: currentAgentId ? '🤖 默认 Agent（已设置）' : '🤖 设置默认 Agent...',
-                        onClick: () => showAgentDialog(node, agentService, engine, currentAgentId),
-                    },
-                    {
-                        id: 'ai:setInitialPrompt',
-                        label: currentPrompt ? '💬 新建提示（已设置）' : '💬 设置新建提示...',
-                        onClick: () => showInitialPromptDialog(node, engine, currentPrompt),
-                    }
-                );
-            } else {
-                // File: override system prompt for this specific chat session
-                const currentSystemPrompt = node.metadata.custom?.ai_systemPrompt as string | undefined;
-
-                aiItems.push({
-                    id: 'ai:setSystemPrompt',
-                    label: currentSystemPrompt ? '🔧 系统提示（已自定义）' : '🔧 自定义系统提示...',
-                    onClick: () => showSystemPromptDialog(node, engine, currentSystemPrompt),
-                });
-            }
-
-            return [...defaultItems, ...aiItems];
-        },
-    };
+    return {items(node, defaults) {
+        const items: MenuItem<TNode>[] = [...defaults, {type: 'separator'}];
+        const metadata = node.metadata.custom;
+        if (node.type === 'directory') {
+            const agent = metadata?.ai_defaultAgent as string | undefined;
+            items.push({
+                id: 'ai:setAgent', label: agent ? '🤖 默认 Agent（已设置）' : '🤖 设置默认 Agent...',
+                onClick: () => showAgentDialog(node, agentService, engine, agent),
+            }, {
+                id: 'ai:setInitialPrompt', label: metadata?.ai_initialPrompt ? '💬 新建提示（已设置）' : '💬 设置新建提示...',
+                onClick: () => showPromptDialog(node, engine, 'ai_initialPrompt'),
+            });
+        } else {
+            items.push({
+                id: 'ai:setSystemPrompt', label: metadata?.ai_systemPrompt ? '🔧 系统提示（已自定义）' : '🔧 自定义系统提示...',
+                onClick: () => showPromptDialog(node, engine, 'ai_systemPrompt'),
+            });
+        }
+        return items;
+    }};
 }
 
-// ── Dialogs ───────────────────────────────────────────────────────────────────
-
-async function showAgentDialog(
-    node: NodeItem,
-    agentService: IAgentConfigService,
-    engine: IFileSystem,
-    currentAgentId: string | undefined
-): Promise<void> {
-    let agents: AgentDefinition[] = [];
-    try {
-        agents = await agentService.getAgents();
-    } catch {
-        // Render with empty list; user can still clear or cancel.
-    }
-
-    const DEFAULT_AGENT: AgentDefinition = {
-        id: 'default',
-        name: t('chatInput.defaultAssistant'),
-        icon: '🤖',
-        type: 'agent',
-        description: t('chatInput.defaultAgentDescription'),
-        config: {},
-    };
-    const allAgents = [DEFAULT_AGENT, ...agents.filter(a => a.id !== 'default')];
-
-    let selectedId = currentAgentId ?? 'default';
-
-    const overlay = createOverlay();
-    const dialog  = document.createElement('div');
-    dialog.className = 'ai-cm-dialog';
-    dialog.innerHTML = `
-        <div class="ai-cm-dialog__header">
-            <div class="ai-cm-dialog__title">🤖 设置默认 Agent</div>
-            <div class="ai-cm-dialog__subtitle">
-                「${escapeHTML(node.metadata.title)}」目录下新建的会话将自动使用此 Agent
-            </div>
+function agentRow(agent: Pick<AgentDefinition, 'id' | 'name' | 'description' | 'icon'>, selected: string): string {
+    return `<div class="ai-cm-agent-item${agent.id === selected ? ' is-selected' : ''}" data-agent-id="${escapeAttr(agent.id)}">
+        <div class="ai-cm-agent-item__icon">${escapeHTML(agent.icon || '🤖')}</div>
+        <div class="ai-cm-agent-item__info">
+            <div class="ai-cm-agent-item__name">${escapeHTML(agent.name)}</div>
+            ${agent.description ? `<div class="ai-cm-agent-item__desc">${escapeHTML(agent.description)}</div>` : ''}
         </div>
-        <div class="ai-cm-dialog__body">
-            <div class="ai-cm-agent-list">
-                ${allAgents.map(a => `
-                    <div class="ai-cm-agent-item${a.id === selectedId ? ' is-selected' : ''}"
-                         data-agent-id="${escapeAttr(a.id)}">
-                        <div class="ai-cm-agent-item__icon">${escapeHTML(a.icon || '🤖')}</div>
-                        <div class="ai-cm-agent-item__info">
-                            <div class="ai-cm-agent-item__name">${escapeHTML(a.name)}</div>
-                            ${a.description
-                                ? `<div class="ai-cm-agent-item__desc">${escapeHTML(a.description)}</div>`
-                                : ''}
-                        </div>
-                        <span class="ai-cm-agent-item__check" aria-hidden="true">✓</span>
-                    </div>
-                `).join('')}
-            </div>
-            ${currentAgentId
-                ? `<div class="ai-cm-clear-row">
-                       <button class="ai-cm-btn-link" data-action="clear">清除绑定</button>
-                   </div>`
-                : ''}
-        </div>
-        <div class="ai-cm-dialog__footer">
-            <button class="ai-cm-btn ai-cm-btn--secondary" data-action="cancel">取消</button>
-            <button class="ai-cm-btn ai-cm-btn--primary"   data-action="confirm">确认</button>
-        </div>
-    `;
+        <span class="ai-cm-agent-item__check" aria-hidden="true">✓</span>
+    </div>`;
+}
 
-    dialog.querySelectorAll<HTMLElement>('.ai-cm-agent-item').forEach(el => {
-        el.addEventListener('click', () => {
-            dialog.querySelectorAll('.ai-cm-agent-item').forEach(i => i.classList.remove('is-selected'));
-            el.classList.add('is-selected');
-            selectedId = el.dataset.agentId!;
+async function showAgentDialog(node: NodeItem, service: IAgentConfigService, engine: IFileSystem, current?: string): Promise<void> {
+    const agents = await service.getAgents().catch(() => []);
+    const fallback = {id: 'default', name: t('chatInput.defaultAssistant'), description: t('chatInput.defaultAgentDescription')};
+    let selected = current ?? fallback.id;
+    const rows = [fallback, ...agents.filter(agent => agent.id !== fallback.id)].map(agent => agentRow(agent, selected));
+    const dialog = mountDialog(node, engine, 'ai_defaultAgent', {
+        title: '🤖 设置默认 Agent', subtitle: `「${node.metadata.title}」目录下新建的会话将自动使用此 Agent`,
+        body: `<div class="ai-cm-agent-list">${rows.join('')}</div>
+            ${current ? '<div class="ai-cm-clear-row"><button class="ai-cm-btn-link" data-action="clear">清除绑定</button></div>' : ''}`,
+        confirm: t('action.confirm'), value: () => selected,
+    });
+    for (const row of dialog.querySelectorAll<HTMLElement>('.ai-cm-agent-item')) {
+        row.addEventListener('click', () => {
+            dialog.querySelector('.is-selected')?.classList.remove('is-selected');
+            row.classList.add('is-selected');
+            selected = row.dataset.agentId!;
         });
-    });
-
-    dialog.querySelector('[data-action="clear"]')?.addEventListener('click', async () => {
-        await engine.driver.updateMetadata(node.id, { ai_defaultAgent: undefined });
-        overlay.remove();
-    });
-
-    dialog.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
-        overlay.remove();
-    });
-
-    dialog.querySelector('[data-action="confirm"]')?.addEventListener('click', async () => {
-        await engine.driver.updateMetadata(node.id, { ai_defaultAgent: selectedId });
-        overlay.remove();
-    });
-
-    overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) overlay.remove();
-    });
-
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
+    }
 }
 
-function showInitialPromptDialog(
-    node: NodeItem,
-    engine: IFileSystem,
-    currentPrompt: string | undefined
-): void {
-    const overlay = createOverlay();
-    const dialog  = document.createElement('div');
+const prompts = {
+    ai_initialPrompt: {
+        title: '💬 设置新建提示', placeholder: '输入新建会话时自动发送给 Agent 的第一条提示...', clear: '清除提示',
+        subtitle: (name: string) => `「${name}」目录下新建的会话将自动发送此提示`,
+        help: '💡 在此目录下新建会话时，此提示将作为第一条消息自动发送',
+    },
+    ai_systemPrompt: {
+        title: '🔧 自定义系统提示', placeholder: 'You are a helpful assistant...', clear: '恢复 Agent 默认',
+        subtitle: (name: string) => `为「${name}」单独设置 System Prompt，优先于 Agent 配置`,
+        help: '💡 设置后此会话将使用此 System Prompt 替代 Agent 自身的配置。清除后恢复使用 Agent 的 System Prompt',
+    },
+};
+
+function showPromptDialog(node: NodeItem, engine: IFileSystem, key: keyof typeof prompts): void {
+    const copy = prompts[key], current = node.metadata.custom?.[key] as string | undefined;
+    const dialog = mountDialog(node, engine, key, {
+        title: copy.title, subtitle: copy.subtitle(node.metadata.title),
+        body: `<textarea class="ai-cm-textarea" placeholder="${copy.placeholder}"></textarea>
+            <p class="ai-cm-help">${copy.help}</p>`,
+        confirm: t('action.save'), clear: current ? copy.clear : undefined,
+        value: () => textarea.value.trim() || undefined,
+    });
+    const textarea = dialog.querySelector('textarea')!;
+    textarea.value = current ?? '';
+    if (key === 'ai_systemPrompt') textarea.style.minHeight = '160px';
+    textarea.focus();
+}
+
+interface MetadataDialog {
+    title: string;
+    subtitle: string;
+    body: string;
+    confirm: string;
+    clear?: string;
+    value(): string | undefined;
+}
+
+function mountDialog(node: NodeItem, engine: IFileSystem, key: MetadataKey, options: MetadataDialog): HTMLElement {
+    const overlay = document.createElement('div'), dialog = document.createElement('div');
+    overlay.className = 'ai-cm-overlay';
     dialog.className = 'ai-cm-dialog';
     dialog.innerHTML = `
         <div class="ai-cm-dialog__header">
-            <div class="ai-cm-dialog__title">💬 设置新建提示</div>
-            <div class="ai-cm-dialog__subtitle">
-                「${escapeHTML(node.metadata.title)}」目录下新建的会话将自动发送此提示
-            </div>
+            <div class="ai-cm-dialog__title">${options.title}</div>
+            <div class="ai-cm-dialog__subtitle">${escapeHTML(options.subtitle)}</div>
         </div>
-        <div class="ai-cm-dialog__body">
-            <textarea class="ai-cm-textarea"
-                      placeholder="输入新建会话时自动发送给 Agent 的第一条提示..."
-            >${escapeHTML(currentPrompt || '')}</textarea>
-            <p class="ai-cm-help">
-                💡 在此目录下新建会话时，此提示将作为第一条消息自动发送
-            </p>
-        </div>
+        <div class="ai-cm-dialog__body">${options.body}<div role="alert"></div></div>
         <div class="ai-cm-dialog__footer">
-            ${currentPrompt
-                ? `<button class="ai-cm-btn ai-cm-btn--danger" data-action="clear">清除提示</button>`
-                : ''}
-            <button class="ai-cm-btn ai-cm-btn--secondary" data-action="cancel">取消</button>
-            <button class="ai-cm-btn ai-cm-btn--primary"   data-action="confirm">保存</button>
-        </div>
-    `;
-
-    const textarea = dialog.querySelector<HTMLTextAreaElement>('.ai-cm-textarea')!;
-    setTimeout(() => textarea?.focus(), 50);
-
-    dialog.querySelector('[data-action="clear"]')?.addEventListener('click', async () => {
-        await engine.driver.updateMetadata(node.id, { ai_initialPrompt: undefined });
-        overlay.remove();
+            ${options.clear ? `<button class="ai-cm-btn ai-cm-btn--danger" data-action="clear">${options.clear}</button>` : ''}
+            <button class="ai-cm-btn ai-cm-btn--secondary" data-action="cancel">${t('action.cancel')}</button>
+            <button class="ai-cm-btn ai-cm-btn--primary" data-action="confirm">${options.confirm}</button>
+        </div>`;
+    overlay.addEventListener('click', event => {
+        if (dialog.inert) return;
+        const action = (event.target as HTMLElement).dataset.action;
+        if (event.target === overlay || action === 'cancel') overlay.remove();
+        else if (action === 'clear' || action === 'confirm') {
+            void saveMetadata(overlay, dialog, engine, node.id, key, action === 'clear' ? undefined : options.value());
+        }
     });
-
-    dialog.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
-        overlay.remove();
-    });
-
-    dialog.querySelector('[data-action="confirm"]')?.addEventListener('click', async () => {
-        const text = textarea.value.trim();
-        await engine.driver.updateMetadata(node.id, { ai_initialPrompt: text || undefined });
-        overlay.remove();
-    });
-
-    overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) overlay.remove();
-    });
-
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
+    overlay.append(dialog);
+    document.body.append(overlay);
+    return dialog;
 }
 
-function showSystemPromptDialog(
-    node: NodeItem,
-    engine: IFileSystem,
-    currentPrompt: string | undefined
-): void {
-    const overlay = createOverlay();
-    const dialog  = document.createElement('div');
-    dialog.className = 'ai-cm-dialog';
-    dialog.innerHTML = `
-        <div class="ai-cm-dialog__header">
-            <div class="ai-cm-dialog__title">🔧 自定义系统提示</div>
-            <div class="ai-cm-dialog__subtitle">
-                为「${escapeHTML(node.metadata.title)}」单独设置 System Prompt，优先于 Agent 配置
-            </div>
-        </div>
-        <div class="ai-cm-dialog__body">
-            <textarea class="ai-cm-textarea"
-                      placeholder="You are a helpful assistant..."
-                      style="min-height:160px"
-            >${escapeHTML(currentPrompt || '')}</textarea>
-            <p class="ai-cm-help">
-                💡 设置后此会话将使用此 System Prompt 替代 Agent 自身的配置；
-                清除后恢复使用 Agent 的 System Prompt
-            </p>
-        </div>
-        <div class="ai-cm-dialog__footer">
-            ${currentPrompt
-                ? `<button class="ai-cm-btn ai-cm-btn--danger" data-action="clear">恢复 Agent 默认</button>`
-                : ''}
-            <button class="ai-cm-btn ai-cm-btn--secondary" data-action="cancel">取消</button>
-            <button class="ai-cm-btn ai-cm-btn--primary"   data-action="confirm">保存</button>
-        </div>
-    `;
-
-    const textarea = dialog.querySelector<HTMLTextAreaElement>('.ai-cm-textarea')!;
-    setTimeout(() => textarea?.focus(), 50);
-
-    dialog.querySelector('[data-action="clear"]')?.addEventListener('click', async () => {
-        await engine.driver.updateMetadata(node.id, { ai_systemPrompt: undefined });
+async function saveMetadata(overlay: HTMLElement, dialog: HTMLElement, engine: IFileSystem, path: string, key: MetadataKey, value?: string) {
+    const operationId = randomUUID(), started = performance.now();
+    const fields = () => ({operationId, stage: 'metadata', durationMs: Math.round(performance.now() - started)});
+    dialog.inert = true;
+    try {
+        await engine.driver.updateMetadata(path, {[key]: value});
         overlay.remove();
-    });
-
-    dialog.querySelector('[data-action="cancel"]')?.addEventListener('click', () => {
-        overlay.remove();
-    });
-
-    dialog.querySelector('[data-action="confirm"]')?.addEventListener('click', async () => {
-        const text = textarea.value.trim();
-        await engine.driver.updateMetadata(node.id, { ai_systemPrompt: text || undefined });
-        overlay.remove();
-    });
-
-    overlay.addEventListener('click', (e) => {
-        if (e.target === overlay) overlay.remove();
-    });
-
-    overlay.appendChild(dialog);
-    document.body.appendChild(overlay);
-}
-
-function createOverlay(): HTMLElement {
-    const el = document.createElement('div');
-    el.className = 'ai-cm-overlay';
-    return el;
+        log.debug('menu.save', {...fields(), result: 'success'});
+    } catch (error) {
+        const code = (error as {code?: unknown})?.code;
+        log.warn('menu.save', {...fields(), result: 'failure', code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code)
+            ? code : 'METADATA_SAVE_FAILED'});
+        dialog.querySelector('[role="alert"]')!.textContent = t('workbench.saveFailed');
+        dialog.inert = false;
+    }
 }

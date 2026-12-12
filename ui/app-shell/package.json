@@ -13,6 +13,8 @@
       "default": "./src/index.ts"
     },
     "./startup": "./src/startup.ts",
+    "./editor-connector": "./src/browser/editor-connector.ts",
+    "./workspace.css": "./src/styles/workspace.css",
     "./http-mail": "./src/mail/http-page.ts",
     "./http-start": "./src/navigation/http-start-page.ts",
     "./document-selection": "./src/browser/document-chat.ts",

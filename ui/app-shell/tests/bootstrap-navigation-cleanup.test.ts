@@ -133,7 +133,6 @@ describe('app-shell navigation listener cleanup', () => {
                 createAgentEditor: vi.fn(() => vi.fn(async () => ({ destroy: vi.fn(async () => {}) }))),
                 createFlowEditor: vi.fn(() => vi.fn(async () => ({ destroy: vi.fn(async () => {}) }))),
                 createSkillEditor: vi.fn(() => vi.fn(async () => ({ destroy: vi.fn(async () => {}) }))),
-                createAIContextMenu: vi.fn(() => ({})),
                 createFlowContextMenu: vi.fn(() => ({})),
                 llmUiEditors: {},
             },
@@ -162,7 +161,7 @@ it('notifies cached workspaces when nav visibility changes', async () => {
     const factory = () => vi.fn(async () => ({ destroy: vi.fn(async () => {}) }));
     const handle = await initTestApp({   services: makeRuntime(), workspaces: [workspace, other], defaultSlug: 'settings',
         ui: { createChatEditor: factory, createAgentEditor: factory, createFlowEditor: factory,
-            createSkillEditor: factory, createAIContextMenu: () => ({}), createFlowContextMenu: () => ({}), llmUiEditors: {} } as any });
+            createSkillEditor: factory, createFlowContextMenu: () => ({}), llmUiEditors: {} } as any });
     try {
         await handle.navigate('other');
         expect(visibility).toHaveBeenCalledWith(false);
@@ -186,7 +185,7 @@ it('starts background services after a non-chat workspace is available', async (
     const factory = () => vi.fn(async () => ({ destroy: vi.fn(async () => {}) }));
     const handle = await initTestApp({   services: runtime, workspaces: [workspace], defaultSlug: 'settings',
         ui: { createChatEditor: factory, createAgentEditor: factory, createFlowEditor: factory,
-            createSkillEditor: factory, createAIContextMenu: () => ({}), createFlowContextMenu: () => ({}), llmUiEditors: {} } as any });
+            createSkillEditor: factory, createFlowContextMenu: () => ({}), llmUiEditors: {} } as any });
     try {
         expect(runtime.startBackground).not.toHaveBeenCalled();
         callbacks.forEach(callback => callback(0));
@@ -205,7 +204,7 @@ it('opens an ordinary workspace without OCR, settings, flow installation or inac
     vi.mocked(themeService.init).mockClear();
     const handle = await initTestApp({ services: runtime, workspaces: [active, workspace, inactive], defaultSlug: 'notes',
         ui: { createChatEditor: factory, createAgentEditor: factory, createFlowEditor: factory,
-            createSkillEditor: factory, createAIContextMenu: () => ({}), createFlowContextMenu: () => ({}), installFlowLibrary: install, llmUiEditors: {} } as any });
+            createSkillEditor: factory, createFlowContextMenu: () => ({}), installFlowLibrary: install, llmUiEditors: {} } as any });
     try {
         expect(themeService.init).toHaveBeenCalledOnce(); expect(ocr).not.toHaveBeenCalled(); expect(settings).not.toHaveBeenCalled(); expect(install).not.toHaveBeenCalled();
         expect(new Set(vi.mocked(runtime.vfs.openFileSystem).mock.calls.map(([path]) => path))).toEqual(new Set(['/etc', '/home/admin/notes']));
@@ -214,7 +213,7 @@ it('opens an ordinary workspace without OCR, settings, flow installation or inac
 
 const uiFactory = () => vi.fn(async () => ({ destroy: vi.fn(async () => {}) }));
 const testUI = () => ({ createChatEditor: uiFactory, createAgentEditor: uiFactory, createFlowEditor: uiFactory,
-    createSkillEditor: uiFactory, createAIContextMenu: () => ({}), createFlowContextMenu: () => ({}), llmUiEditors: {} }) as any;
+    createSkillEditor: uiFactory, createFlowContextMenu: () => ({}), llmUiEditors: {} }) as any;
 function navigationDOM(other = false) {
     document.body.innerHTML = `<aside class="app-sidebar"><div class="app-sidebar__brand">NestOS</div>
         <button class="app-nav-btn" data-target="settings-workspace"><span>Settings</span></button></aside>

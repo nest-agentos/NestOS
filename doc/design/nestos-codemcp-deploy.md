@@ -76,6 +76,10 @@ CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精
 
 0.4.0 支持检查并应用宿主已准备的 VMM 包，需另外安装并授权[升级助手](../../mcp/codemcp/nestos/README.md#宿主运行时升级)。升级影响整台宿主机，需要在没有活动工作负载的维护窗口执行。
 
+### 统一管理 MCP 编辑权限
+
+使用 [fc-server 服务声明](../../tools/fc-server/README.md#声明受管服务的目标状态)和 [受管工作树部署步骤](../../mcp/codemcp/nestos/README.md#部署受管工作树)。NestOS 负责权限与期望版本，fc-server 比对实际挂载并以非特权账号执行固定适配器，guest 核验绑定并持久化工作树。没有编辑许可的项目保持只读。此流程无需逐项目手工编辑 guest.json。静态任务、Git 提交和原有编辑工作树继续按原配置管理。
+
 ### VMM 目录布局
 
 在 Firecracker profile 登记带明确子目录读写模式的布局。root 安装 CodeMCP 仓库的 [布局助手](https://github.com/nest-agentos/codemcp/blob/main/deploy/nestos-codemcp-layout) 到 `/usr/local/libexec/nestos-codemcp-layout`，在 `/etc/nestos/host-extensions/codemcp/layouts.json` 填写允许的布局 ID JSON 数组，并安装 [受限 sudoers 配置](https://github.com/nest-agentos/codemcp/blob/main/deploy/nestos-codemcp-layout.sudoers)，仅授权实际运行 NestOS httpd 的账号。
@@ -83,6 +87,8 @@ CA 文件保存在扩展私有状态目录，模式为 0600。登记每跳的精
 在扩展私有 `host.json` 声明 `vmmLayouts`，例如 `{"view-x1":["x1"],"view-pair":["x1","nkvm"]}`。各成员引用 `sources` 和 `sourceLayouts` 中已登记的相应来源。guest 启动器只注册实际挂载的来源。网页勾选直通路径并确认，服务端核对批准的布局。收到切换回执后，可对已挂载的子目录分别开放或停用 MCP。运行时布局变更只重启 `cell-cmcp`。生产原地替换 Firecracker 二进制时，旧守护进程如仍按原路径启动 VirtioFS，需要先安排更新守护进程。
 
 0.5.0 的[仓库与目录](../../mcp/codemcp/nestos/README.md#仓库与目录)支持配置 repositoryRoots 和 managed_templates。Firecracker 在持久根盘清单中保留静态授权布局和已选的动态目录，登记候选子集不会改变原根盘身份。
+
+0.6.1 支持通过 [fc-server 目录委托](../../tools/fc-server/README.md#按目录委托读写权限)将默认只读的目录交给 NestOS 管理员切换读写。例如在 `[profiles.cmcp-view.managed_writable]` 下设置 `view-pair = ["nkvm"]`。保留静态布局和根盘清单。部署前同步主程序、workload-runner、proxy-egress 和 publish-ports，确保布局控制程序使用同一版本。更新配置后重启共享服务，确认各实例恢复，检查 `service layout` 回执的 `writableOverrides` 和 `mountModes`。在「目录与访问」中明确选择读写并确认后才会改变实际挂载。
 
 从「设置 → 扩展 → CodeMCP → 审计」查看按 IP 分组的近期操作，支持按项目、结果和时间过滤。SeqFile 审计查询覆盖最多 4,000 条最近事件中的 14 天，一次操作可能出现准入和执行两条记录，VMM 操作使用同一操作 ID 关联。
 

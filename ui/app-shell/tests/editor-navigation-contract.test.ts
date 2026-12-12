@@ -8,7 +8,7 @@ import {connectEditorLifecycle} from '../src/browser/editor-connector';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); sessionStorage.clear(); vi.restoreAllMocks();});
 
-async function fixture() {
+async function fixture(readOnly = false) {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
     const fs = await manager.openFileSystem('/');
     await fs.driver.createFile({parentPath: '/', name: 'note.txt', content: 'Study reference'});
@@ -24,11 +24,11 @@ async function fixture() {
         container.append(game);
         return {setVisible() {}, dispose() {game.remove();}};
     });
-    const lifecycle = connectEditorLifecycle(vfs as never, fs, host, file as never, {
+    const lifecycle = connectEditorLifecycle(vfs as never, fs, host, file as never, {readOnly,
         virtualViews: [{id: '@study', title: 'Study', icon: FILE_ICONS.folder, preview: false, create: createStudy},
             {id: 'games/xiangqi', title: 'Chess', icon: FILE_ICONS.folder, preview: false, floatingMobileWindows: true, mount: mountGame}]});
     cleanup.push(lifecycle);
-    return {host, lifecycle, file, createStudy, destroyStudy, study, switchToMode, focus, game, mountGame};
+    return {host, lifecycle, file, fs, createStudy, destroyStudy, study, switchToMode, focus, game, mountGame};
 }
 
 it('keeps the study manager mounted while opening a file and reuses it on return', async () => {
@@ -71,4 +71,27 @@ it('mounts a titleless game with the shared window-list button on mobile', async
     expect(controls?.closest<HTMLElement>('.workbench-tabs__panel')?.hidden).toBe(true);
     await f.lifecycle.openResource('games/xiangqi');
     expect(f.mountGame).toHaveBeenCalledOnce();
+});
+
+it('resolves editor links once within the read-only file view', async () => {
+    const f = await fixture(true);
+    await f.lifecycle.openResource('/note.txt');
+    const context = f.file.mock.calls[0][1].hostContext!;
+    expect(context.saveContent).toBeUndefined();
+    const get = vi.spyOn(f.fs.driver, 'getNode');
+    await context.openFile!('/note.txt');
+    expect(get).toHaveBeenCalledOnce();
+    await expect(context.openFile!('/missing.txt')).rejects.toMatchObject({code: 'ENOENT'});
+    await expect(context.openFile!('@study')).rejects.toMatchObject({code: 'EINVAL'});
+    expect(f.createStudy).not.toHaveBeenCalled();
+});
+
+it('releases previously registered handlers when filesystem subscription fails', async () => {
+    const stops = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+    let count = 0;
+    const browser = {on: () => stops[count++]};
+    const fs = {onAny: () => {throw new Error('unavailable');}};
+    expect(() => connectEditorLifecycle(browser as never, fs as never, document.createElement('div'),
+        undefined, {onSidebarToggle: vi.fn()})).toThrow('unavailable');
+    for (const stop of stops) expect(stop).toHaveBeenCalledOnce();
 });

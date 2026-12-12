@@ -24,6 +24,7 @@ it('creates files and drafted conversations from their directory actions', async
     Object.defineProperty(HTMLDialogElement.prototype, 'close', {configurable: true, value() {this.open = false;}});
     const factory = vi.fn(async () => ({destroy() {}, commands: {}}) as never);
     const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}},
         kernel: {onChanged: () => () => {}, async *listSessions() {}} as never, factory, fileFactory: factory, onSelect() {}});
     const panel = () => main.querySelector<HTMLElement>('.workbench-tabs__panel:not([hidden])')!;
     try {

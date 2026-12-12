@@ -7,7 +7,7 @@ import { SessionRepository } from '@nestos/llm-session';
 import { DirectoryMountService, ProjectService, SessionFilesService, folderBrowserPath } from '@nestos/app-core';
 import { ProjectNavigation } from '../src/projects/ProjectNavigation';
 import { projectDreamResource, projectItems } from '../src/projects/navigation-policy';
-import { refreshDirectoryList } from '../src/workbench/directory-list';
+import {refreshDirectoryList} from '@nestos/vfs-ui';
 import { conversationResourcePath } from '@nestos/app-contracts';
 import type { DreamService, SessionBrowserPort } from '@nestos/app-contracts/services';
 import { t } from '@nestos/common';

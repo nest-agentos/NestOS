@@ -94,6 +94,9 @@ importers:
       jsdoc:
         specifier: ^4.0.5
         version: 4.0.5
+      playwright-core:
+        specifier: 1.65.0
+        version: 1.65.0
       tsup:
         specifier: ^8.5.1
         version: 8.5.1(@microsoft/api-extractor@7.55.1(@types/node@25.2.3))(jiti@1.21.7)(postcss@8.5.16)(tsx@4.20.6)(typescript@5.9.3)(yaml@2.8.2)
@@ -209,9 +212,15 @@ importers:
       '@codemirror/view':
         specifier: ^6.43.5
         version: 6.43.5
+      '@fortawesome/fontawesome-free':
+        specifier: ^7.1.0
+        version: 7.1.0
       '@nestos/app-settings':
         specifier: workspace:*
         version: link:../../ui/app-settings
+      '@nestos/app-shell':
+        specifier: workspace:*
+        version: link:../../ui/app-shell
       '@nestos/common':
         specifier: workspace:*
         version: link:../../shared/common
@@ -230,9 +239,15 @@ importers:
       '@nestos/ui-common-adapter':
         specifier: workspace:*
         version: link:../../ui/ui-common-adapter
+      '@nestos/vfs-core':
+        specifier: workspace:*
+        version: link:../../libraries/vfs-core
       '@nestos/vfs-ui':
         specifier: workspace:*
         version: link:../../libraries/vfs-ui
+      '@nestos/vfsdriver-indexeddb':
+        specifier: workspace:*
+        version: link:../../libraries/vfsdriver-indexeddb
       dexie:
         specifier: ^4.2.1
         version: 4.2.1
@@ -716,9 +731,6 @@ importers:
         specifier: ^4.1.1
         version: 4.3.2
     devDependencies:
-      '@nestos/vfs-ui':
-        specifier: workspace:*
-        version: link:../../libraries/vfs-ui
       '@nestos/vfsdriver-indexeddb':
         specifier: workspace:*
         version: link:../../libraries/vfsdriver-indexeddb
@@ -4697,6 +4709,11 @@ packages:
   pkg-types@2.4.0:
     resolution: {integrity: sha512-07Fys7iVx0X6TcviMOgogM1Lk33ZyqOezMnU79S+kffWqwolG/5W9V8EgQSeYCIfFTYVgssRbnH630Oa2+soBA==}
 
+  playwright-core@1.65.0:
+    resolution: {integrity: sha512-vNSKgH6YqtN7cdT/L334zo0a+YwkrpicyrHJlWWPIm/Q+Nn2SWInil01oT0mbu96U4GgoRtCYQD9CzJQgju+lA==}
+    engines: {node: '>=20'}
+    hasBin: true
+
   points-on-curve@0.2.0:
     resolution: {integrity: sha512-0mYKnYYe9ZcqMCWhUjItv/oHjvgEsfKvnUTg8sAtnHr3GVy7rGkXCb6d5cSyqrWqL4k81b9CPg3urd+T7aop3A==}
 
@@ -8050,6 +8067,8 @@ snapshots:
       confbox: 0.3.2
       exsolve: 1.2.0
       pathe: 2.0.3
+
+  playwright-core@1.65.0: {}
 
   points-on-curve@0.2.0: {}
 

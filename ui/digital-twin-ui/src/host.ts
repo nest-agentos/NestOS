@@ -1,6 +1,5 @@
 import type {DigitalTwinService, ToolPackageInfo} from '@nestos/app-contracts/services';
-import type {MenuItem} from '@nestos/ui-common-adapter';
-import type {VFSNodeUI, VFSPresentationOptions} from '@nestos/vfs-ui';
+import type {BrowserAction, VFSPresentationOptions} from '@nestos/vfs-ui';
 
 export type ScannerTarget = Awaited<ReturnType<DigitalTwinService['scannerTargets']>>[number];
 export type SourceConnections = Awaited<ReturnType<DigitalTwinService['listSourceConnections']>>;
@@ -8,7 +7,7 @@ export type SourceConnections = Awaited<ReturnType<DigitalTwinService['listSourc
 /** The shell owns navigation policy and shared tool-package presentation. */
 export interface TwinWorkbenchHost {
     presentation: VFSPresentationOptions;
-    pageShortcut(title: string, path: string): MenuItem<VFSNodeUI>;
+    pageShortcut(resource: (path: string) => string): BrowserAction;
     addScannerShortcut(scanner: {title: string; context: string; workspaceId: string; scannerId: string}): void;
     sourceConnectionSettings(snapshot: SourceConnections): string;
     importConnection(control: HTMLInputElement): Promise<void>;

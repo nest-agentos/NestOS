@@ -1,6 +1,4 @@
 import type {IFileSystem} from '@nestos/vfs-core';
-import {VFS_DOM_EVENTS} from '@nestos/vfs-ui';
-import {createWorkspaceModule} from '../workspaces/module';
 import {dateKey, type CalendarEvent} from './model';
 import {readCalendar, type CalendarSnapshot} from './read';
 import {calendarMain, calendarSidebar, label} from './view';
@@ -22,15 +20,16 @@ export class CalendarWorkbench {
     private visible = true;
     private dirty = false;
     private loading?: Promise<void>;
-    private stopped?: () => void;
-    private revision = 0;
     constructor(private readonly options: Options) {}
 
     async start(): Promise<void> {
         const {sidebar, editor} = this.options, signal = this.abort.signal;
         sidebar.classList.add('calendar__sidebar'); editor.classList.add('calendar');
         editor.innerHTML = '<p role="status"></p><p role="alert"></p><div data-calendar-content></div>';
-        for (const container of [sidebar, editor]) container.addEventListener('click', event => {void this.click(event);}, {signal});
+        editor.addEventListener('click', event => {void this.click(event);}, {signal});
+        sidebar.addEventListener('click', event => {
+            if ((event.target as Element).closest('[data-calendar-action=scanners]')) void this.options.scanners();
+        }, {signal});
         sidebar.addEventListener('change', event => {
             const input = event.target;
             if (!(input instanceof HTMLInputElement) || !input.hasAttribute('data-calendar-source')) return;
@@ -42,7 +41,8 @@ export class CalendarWorkbench {
             const input = event.target as HTMLInputElement;
             if (input.matches('[data-calendar-search]')) {this.query = input.value; this.renderMain();}
         }, {signal});
-        this.stopped = this.options.files.onAny?.(event => {if (event.type.startsWith('node:')) this.invalidateFromEvents();});
+        const stop = this.options.files.onAny?.(event => {if (event.type.startsWith('node:')) this.invalidateFromEvents();});
+        if (stop) signal.addEventListener('abort', stop, {once: true});
         await this.refresh();
     }
     async openResource(path: string): Promise<void> {
@@ -60,7 +60,7 @@ export class CalendarWorkbench {
         this.disabled.clear(); for (const id of state?.disabled ?? []) this.disabled.add(id);
         this.query = state?.query ?? ''; this.renderSidebar(); this.renderMain();
     }
-    suspendForRecovery(): void {this.revision++; this.abort.abort(); this.stopped?.();}
+    suspendForRecovery(): void {this.abort.abort();}
     async destroy(): Promise<void> {this.suspendForRecovery();}
     setVisible(visible: boolean): void {this.visible = visible; if (visible && this.dirty) void this.refresh();}
     invalidateFromEvents(): void {this.dirty = true; if (this.visible) void this.refresh();}
@@ -70,10 +70,10 @@ export class CalendarWorkbench {
         return this.loading ??= this.load().finally(() => {this.loading = undefined; if (this.dirty && this.visible && !this.abort.signal.aborted) void this.refresh();});
     }
     private async load(): Promise<void> {
-        const revision = ++this.revision; this.dirty = false;
+        this.dirty = false;
         try {
             const [snapshot, names] = await Promise.all([readCalendar(this.options.files, this.abort.signal), this.options.sourceNames?.() ?? Promise.resolve<Record<string, string>>({})]);
-            if (revision !== this.revision || this.abort.signal.aborted) return;
+            if (this.abort.signal.aborted) return;
             for (const source of snapshot.sources) if (source.account && names[source.account]) source.name = names[source.account] + source.name.slice(source.account.length);
             const sources = new Map(snapshot.sources.map(source => [source.id, source.name]));
             for (const event of snapshot.events) event.sourceName = sources.get(event.sourceId) ?? event.sourceName;
@@ -82,7 +82,7 @@ export class CalendarWorkbench {
                 ? label('partial').replace('{count}', String(snapshot.warnings.length)) + ' · ' + [...new Set(snapshot.warnings)].join(', ') : '';
             this.renderSidebar(); this.renderMain();
         } catch (error) {
-            if (this.abort.signal.aborted || revision !== this.revision) return;
+            if (this.abort.signal.aborted) return;
             this.options.editor.querySelector('[role=alert]')!.textContent = label('loadFailed') + ' · ' + (error as Error).message;
             this.renderSidebar(); this.renderMain();
         }
@@ -102,7 +102,6 @@ export class CalendarWorkbench {
     private async click(event: Event): Promise<void> {
         const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button'); if (!target) return;
         const {calendarAction: action, calendarDay: day, calendarEvent: key} = target.dataset;
-        if (action === 'scanners') {await this.options.scanners(); return;}
         if (action === 'refresh') {await this.refresh(); return;}
         if (action === 'close') this.detail = undefined;
         if (action === 'today') {this.month = new Date(); this.selected = dateKey(this.month); this.detail = undefined;}
@@ -113,7 +112,5 @@ export class CalendarWorkbench {
         if (day) {this.selected = day; this.detail = undefined;}
         if (key) this.detail = this.snapshot.events.find(item => item.key === key);
         this.renderMain();
-        if (event.currentTarget === this.options.sidebar) this.options.sidebar.dispatchEvent(new CustomEvent(VFS_DOM_EVENTS.resourceActivated, {bubbles: true}));
     }
 }
-export function createCalendarModule(options: Options) {return createWorkspaceModule(new CalendarWorkbench(options));}

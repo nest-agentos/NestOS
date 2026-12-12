@@ -1,53 +1,59 @@
 import { t, traceBoot, fileTypeIcon, type LocaleKey } from '@nestos/common';
+import type { SettingsPort } from '@nestos/app-contracts/settings';
 import type { IFileSystem } from '@nestos/vfs-core';
-import type { EditorFactory, EditorOptions } from '@nestos/ui-common-adapter';
-/**
- * @file SystemFSExploreEditor.ts
- * @desc Debug settings page — read-only view of all VFS modules.
- *
- * Layout (within the settings page):
- *   ┌─ settings page header ────────────────────────────────┐
- *   │  "System FS Explorer"   (read-only, debug)            │
- *   ├───────────────────────────────────────────────────────┤
- *   │ ┌── sidebar ──────┐ ┌── editor / viewer ───────────┐  │
- *   │ │ <module>/       │ │  MDX render of file content  │  │
- *   │ │   file.md       │ │                              │  │
- *   │ │   .hidden  ◁──▷ │ │  ⛔ hidden — content blocked  │  │
- *   │ └────────────────-┘ └──────────────────────────────┘  │
- *   └───────────────────────────────────────────────────────┘
- *
- * Hidden files (names starting with ".") are visible in the tree but their
- * content is replaced with a placeholder by SystemVFSEngine.readContent().
- */
-import { BaseSettingsEditor } from '@nestos/ui-common-adapter';
-import { createVFSUI, fromVFS, VFSUIShell } from '@nestos/vfs-ui';
+import { BaseSettingsEditor, type EditorFactory, type EditorOptions } from '@nestos/ui-common-adapter';
+import { createVFSUI, fromVFS, type VFSUIShell } from '@nestos/vfs-ui';
+import { createSystemFileInspector } from './system-fs/system-file-inspector';
 import '@nestos/mdxeditor/style.css';
 
 const defaultEditorFactory: EditorFactory = async (container, options) =>
-    (await import('@nestos/mdx-adapter')).defaultEditorFactory(container, options);
-import type { SettingsPort as SettingsService } from '@nestos/app-contracts/settings';
-import { createSystemFileInspector } from './system-fs/system-file-inspector';
+    (await import('@nestos/mdx-adapter')).defaultEditorFactory(container, {...options, readOnly: true});
 
-export type FileBrowserConnector = (browser: VFSUIShell, fs: IFileSystem, container: HTMLElement, factory: EditorFactory) => () => void;
+type Disconnect = () => void | Promise<void>;
+export type FileBrowserConnector = (browser: VFSUIShell, fs: IFileSystem, container: HTMLElement, factory: EditorFactory) => Disconnect;
 
-export class SystemFSExploreEditor extends BaseSettingsEditor<SettingsService> {
+/** Read-only inspection of authorized workspace views and device descriptions. */
+export class SystemFSExploreEditor extends BaseSettingsEditor<SettingsPort> {
     private inspector?: Awaited<ReturnType<typeof createSystemFileInspector>>;
-    private vfsUI?: VFSUIShell;
-    private lifecycleUnsub?: () => void;
-    private isStructureInitialized = false;
+    private browser?: VFSUIShell;
+    private disconnect?: Disconnect;
+    private mounting?: Promise<void>;
+    private closing?: Promise<void>;
 
-    constructor(container: HTMLElement, service: SettingsService, options: EditorOptions, private readonly connectBrowser: FileBrowserConnector) {
+    constructor(container: HTMLElement, service: SettingsPort, options: EditorOptions, private readonly connectBrowser: FileBrowserConnector) {
         super(container, service, options);
     }
 
-    async init(container: HTMLElement): Promise<void> {
-        await super.init(container);
+    render(): Promise<void> {
+        if (this.closing) return Promise.resolve();
+        return this.mounting ??= this.mount().catch(async error => {
+            try { await this.release(); }
+            catch (cleanup) { throw new AggregateError([error, cleanup], 'Inspector setup and cleanup failed'); }
+            finally { this.mounting = undefined; }
+            throw error;
+        });
     }
 
-    async render(): Promise<void> {
-        if (this.isStructureInitialized) return;
+    private async mount(): Promise<void> {
+        const {sidebar, editor} = this.layout();
+        const sources = await Promise.all(this.service.workspaces.map(async source => ({
+            ...source, fs: await this.service.openWorkspace(source.name),
+        })));
+        if (this.closing) return;
+        const devices = this.service.vfs.devices.list().map(id => this.service.vfs.devices.get(id));
+        this.inspector = await createSystemFileInspector(sources, devices);
+        if (this.closing) return;
+        const {fs} = this.inspector;
+        this.browser = createVFSUI({
+            source: fromVFS(fs), readOnly: true, persistence: false, sessionListContainer: sidebar,
+            title: 'Files', searchPlaceholder: 'Search files…',
+            presentation: { translate: (key, params) => t(key as LocaleKey, params), trace: traceBoot, fileIcon: fileTypeIcon },
+        }, fs);
+        this.disconnect = this.connectBrowser(this.browser, fs, editor, defaultEditorFactory);
+        await this.browser.start();
+    }
 
-        // ── Page skeleton ─────────────────────────────────────────────────────
+    private layout() {
         this.container.innerHTML = `
             <div class="settings-page sfe-page">
                 <div class="settings-page__header">
@@ -59,69 +65,37 @@ export class SystemFSExploreEditor extends BaseSettingsEditor<SettingsService> {
                     </div>
                     <span class="sfe-badge">debug / read-only</span>
                 </div>
-                <div id="sfe-mount" class="sfe-mount"></div>
+                <div class="sfe-mount">
+                    <div class="mm-layout">
+                        <div class="mm-sidebar"></div>
+                        <div class="mm-editor-area"></div>
+                    </div>
+                </div>
             </div>
         `;
-
-        const mount = this.container.querySelector('#sfe-mount') as HTMLElement;
-
-        // ── Engine: cross-module read-only VFS view ───────────────────────────
-        const sources = await Promise.all(this.service.workspaces.map(async source => ({
-            ...source, fs: await this.service.openWorkspace(source.name),
-        })));
-        const devices = this.service.vfs.devices.list().map(id => this.service.vfs.devices.get(id));
-        this.inspector = await createSystemFileInspector(sources, devices);
-        const engine = this.inspector.fs;
-
-        // ── Layout DOM ──────────────────────────────────────────────────────
-        const layoutEl = document.createElement('div');
-        layoutEl.className = 'mm-layout';
-
-        const sidebarEl = document.createElement('div');
-        sidebarEl.className = 'mm-sidebar';
-
-        const editorEl = document.createElement('div');
-        editorEl.className = 'mm-editor-area';
-
-        layoutEl.appendChild(sidebarEl);
-        layoutEl.appendChild(editorEl);
-        mount.appendChild(layoutEl);
-
-        // ── VFSUIShell + editor lifecycle ───────────────────────────────────
-        this.vfsUI = createVFSUI(
-            {
-                source: fromVFS(engine),
-                readOnly: true,
-                title: 'Files',
-                searchPlaceholder: 'Search files…',
-                initialSidebarCollapsed: false,
-                // A read-only inspection surface: remember nothing between visits.
-                persistence: false,
-                sessionListContainer: sidebarEl,
-                presentation: { translate: (key, params) => t(key as LocaleKey, params), trace: traceBoot, fileIcon: fileTypeIcon },
-            },
-            engine,
-        ) as VFSUIShell;
-
-        this.lifecycleUnsub = this.connectBrowser(
-            this.vfsUI,
-            engine,
-            editorEl,
-            defaultEditorFactory,
-        );
-
-        await this.vfsUI.start();
-        this.isStructureInitialized = true;
+        return {
+            sidebar: this.container.querySelector<HTMLElement>('.mm-sidebar')!,
+            editor: this.container.querySelector<HTMLElement>('.mm-editor-area')!,
+        };
     }
 
-    async destroy(): Promise<void> {
-        this.lifecycleUnsub?.();
-        this.vfsUI?.destroy();
-        this.vfsUI = undefined;
-        this.lifecycleUnsub = undefined;
-        this.isStructureInitialized = false;
-        await this.inspector?.dispose();
-        this.inspector = undefined;
-        await super.destroy();
+    private async release(): Promise<void> {
+        const {disconnect, browser, inspector} = this;
+        this.disconnect = this.browser = this.inspector = undefined;
+        try { await disconnect?.(); }
+        finally {
+            try { browser?.destroy(); }
+            finally { await inspector?.dispose(); }
+        }
+    }
+
+    destroy(): Promise<void> {
+        return this.closing ??= this.close();
+    }
+
+    private async close(): Promise<void> {
+        await this.mounting?.catch(() => {});
+        try { await this.release(); }
+        finally { await super.destroy(); }
     }
 }

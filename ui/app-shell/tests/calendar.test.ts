@@ -49,7 +49,8 @@ it('filters sources independently, restores the date route and releases subscrip
     const {files, manager} = await fixture();
     const sidebar = document.createElement('aside'), editor = document.createElement('main');
     document.body.append(sidebar, editor);
-    const selected = vi.fn(), scanners = vi.fn(async () => {});
+    const selected = vi.fn(), scanners = vi.fn(async () => {}), unsubscribe = vi.fn();
+    const observer = vi.spyOn(files, 'onAny').mockReturnValue(unsubscribe);
     const workbench = new CalendarWorkbench({files, sidebar, editor, selected, scanners});
     try {
         await workbench.start(); await workbench.openResource('/2026-11-01');
@@ -63,7 +64,11 @@ it('filters sources independently, restores the date route and releases subscrip
         const search = sidebar.querySelector<HTMLInputElement>('[data-calendar-search]')!;
         search.value = 'missing'; search.dispatchEvent(new Event('input', {bubbles: true}));
         expect(editor.querySelectorAll('.calendar__event')).toHaveLength(0);
-        sidebar.querySelector<HTMLButtonElement>('[data-calendar-action=scanners]')!.click();
+        const manage = sidebar.querySelector<HTMLButtonElement>('[data-calendar-action=scanners]')!;
+        manage.click();
+        workbench.suspendForRecovery(); await workbench.destroy();
+        manage.click();
         expect(scanners).toHaveBeenCalledOnce();
-    } finally {await workbench.destroy(); await manager.dispose(); sidebar.remove(); editor.remove();}
+        expect(unsubscribe).toHaveBeenCalledOnce();
+    } finally {observer.mockRestore(); await workbench.destroy(); await manager.dispose(); sidebar.remove(); editor.remove();}
 });

@@ -11,7 +11,7 @@ import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
 import { browserTargetFolder, folderBrowserPath, projectConversationsPath, resolveBrowserTarget, roomPath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
-import { ScopeSelector } from '@nestos/vfs-ui';
+import { ScopeSelector, findNodeById } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
 import { decorateButton } from '@nestos/workbench-ui';
 import { showProjectDefaultSettings } from './project-default-settings';
@@ -359,7 +359,10 @@ export class ProjectNavigation {
     mountFavorites(element: HTMLElement): void {
         this.scopeFilter.element.before(element);
     }
-    destroy(): void { this.stopRemote?.(); this.cancelPending(); this.selector.destroy(); this.switcher.destroy(); this.scopeFilter.destroy(); this.menuEvents.abort(); }
+    destroy(): void {
+        this.stopRemote?.(); this.cancelPending(); this.actions.workflows?.show();
+        this.selector.destroy(); this.switcher.destroy(); this.scopeFilter.destroy(); this.menuEvents.abort();
+    }
     cancelPending(): void { ++this.revision; ++this.scopeRevision; this.menu.open = false; }
     showDraft(project: ProjectFolder): void {
         this.cancelPending();
@@ -530,11 +533,11 @@ export class ProjectNavigation {
         const showScope = !!this.project && !query.trim();
         this.actions.workflows?.show(showScope && this.scopeFilter.value==='swarms'?this.project?.project.id:undefined);
         this.scopeFilter.setVisible(showScope, !!this.actions.showDream, !!this.actions.rooms);
-        const root = this.project ? findNode(items, folderBrowserPath(this.project.path)) : undefined;
+        const root = this.project ? findNodeById(items, folderBrowserPath(this.project.path)) : undefined;
         const archive = this.archiveDirectory();
         if (archive && this.scopeFilter.value === 'sessions') {
             this.moreFiles.hidden = true;
-            return projectItems(findNode(root?.children ?? [], archive)?.children ?? [], query).sort((a, b) => fileFirst(a, b) ?? 0);
+            return projectItems(findNodeById(root?.children ?? [], archive)?.children ?? [], query).sort((a, b) => fileFirst(a, b) ?? 0);
         }
         const nodes = projectItems(this.project ? root?.children ?? [] : items, query);
         if (this.project && this.actions.rooms) nodes.push(...roomItems(this.project.project.id, null,
@@ -628,10 +631,4 @@ export class ProjectNavigation {
         this.updateRemoteStatus();this.updateCreation();this.ui()?.refreshList();
     }
     registeredProjects(): readonly ProjectFolder[] { return this.projectChoices; }
-}
-function findNode(items: VFSNodeUI[], id: string): VFSNodeUI | undefined {
-    for (const node of items) {
-        if (node.id === id) return node;
-        const child = node.children && findNode(node.children, id); if (child) return child;
-    }
 }

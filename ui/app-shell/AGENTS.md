@@ -4,7 +4,7 @@ Dream 页面、历史日历与样式由 `@nestos/dream-ui` 提供。app-shell �
 
 Kanban UI、模板与样式位于独立库 `@nestos/kanban-ui`、`@nestos/kanban-ui/style.css`；本包 kanban/ 装配共享 vfs-ui 侧栏，并注入文案、公共图标、日志、路由和激活事件。配置按实例传入，不使用全局宿主配置。Kanban 执行展示以工作项绑定的 Session 为单位，通过应用 queryActivity/executionSession 读取；界面不枚举内部 Task，也不以已认领、普通关联会话或最近活动代替真实运行状态。卡片显示会话摘要，详情提供绑定、历史与跳转；执行筛选由后端先过滤后分页。可见且无草稿时每 15 秒补读，隐藏/操作中暂停，销毁注销；失败保留绑定及具体安全错误码。
 
-看板通过独立 UI 的 mountTitleBar 插槽复用 WorkbenchTabs：手机返回列表按钮、向上和窗口清单与会话使用相同实现；标记 embedded 隐藏重复的宿主返回行。工作区通过 vfs-ui BrowserSource 共享一份看板侧栏，通过 catalog 投影逻辑文件，不创建重复的文件正文；删除经 vfs-ui 的预检和单次确认进入后端生命周期，不直接删除存储文件。每个已打开资源独立持有正文 UI、筛选、滚动和未保存表单；隐藏页暂停活动读取，关闭脏页拒绝丢弃。向上从事项/记录回到所属看板，从看板回到看板目录，目录隐藏向上。原生独立 Kanban UI 不依赖宿主窗口模型。
+看板通过独立 UI 的 mountTitleBar 插槽复用 WorkbenchTabs：手机返回列表按钮、向上和窗口清单与会话使用相同实现；标记 embedded 隐藏重复的宿主返回行。工作区通过 vfs-ui 的 createVFSNavigation 共享一份看板侧栏，复用已准备的 catalog 快照并通过 setItems 更新逻辑资源，不创建重复的文件正文；删除经 vfs-ui 的预检和单次确认进入后端生命周期，不直接删除存储文件。每个已打开资源独立持有正文 UI、筛选、滚动和未保存表单；隐藏页暂停活动读取，关闭脏页拒绝丢弃。向上从事项/记录回到所属看板，从看板回到看板目录，目录隐藏向上。原生独立 Kanban UI 不依赖宿主窗口模型。
 
 桌面文件标签的当前项使用顶部 3px 强调色指示条、主题适配的强调色背景和加粗标题；悬停不覆盖当前项标识。键盘焦点保持独立轮廓，Windows forced-colors 模式使用系统色边框和轮廓辨识当前项，不依赖背景色。未保存状态继续使用独立圆点。
 
@@ -94,14 +94,13 @@ const factory = factories[strategyType] ?? defaultEditorFactory;
 |---|---|
 | `type` | `'standard'` / `'settings'` / `'chat'` / `'agent'` / `'skills'` / `'flows'` |
 | `fileCreation` | 即时创建文件配置 (label/title/content/startupFileName) |
-| `aiEnabled` | chat workspace 是否启用 AI 右键菜单 |
 | `showFileExtensions` | 外部文件系统挂载设为 true |
 
 详情: [启动流程 + 配置](./doc/bootstrap-details.md)
 
 ## Conventions
 
-- `initApp()` 是唯一 UI 装配点 — VFS/LLM/Kernel 由宿主调用 `app-core` 的 `createApplicationRuntime()` 装配，UI 只接收 `services` 和 `backend`，编辑器/AI 菜单/LLM 设置编辑器经 `AppOptions.ui` 注入
+- `initApp()` 是唯一 UI 装配点 — VFS/LLM/Kernel 由宿主调用 `app-core` 的 `createApplicationRuntime()` 装配，UI 只接收 `services` 和 `backend`，编辑器/Flow 菜单/LLM 设置编辑器经 `AppOptions.ui` 注入
 - 项目收藏只做端口适配：`project-favorites.ts` 把 `resolveBrowserTarget` 路由翻译成 `ProjectFavorites` 命令。远程命令由 cells 能力声明控制，工作台不提供启用/禁用开关。
 - 项目范围选择复用 vfs-ui 的 ScopeSelector；导入导出通过 toolbarOptions.definitions 统一按钮、菜单、图标与异步执行，工作台只注入业务命令和目标策略。
 - 通用 Workbench 保留 vfs-ui 默认的创建文件、创建目录按钮，并透传宿主 toolbarOptions；项目侧栏的精简操作只由 ProjectNavigation 配置，不影响其他模块。
@@ -257,3 +256,5 @@ WorkbenchSidebar 只适配 WorkbenchSnapshot 与 vfs-ui SidebarState，页签 DO
 通用目录内容页的 DOM、工具栏、多选、面包屑、列宽调整与样式由 vfs-ui 的 directory/ 提供。workbench/directory-list 和 directory-breadcrumbs 仅做宿主适配，不能重新复制渲染实现；业务类型、搜索、路由、权限与变更订阅从宿主注入。创建时间位于列表末列，支持排序。
 
 创建项目先显示弹窗，再通过 ProjectService.navigationFolders 单次读取项目/组织目录分组；不读取完整 Session 导航，也不逐个目录调用 forFolder。分组加载中、失败及重试状态保留输入；关闭后丢弃迟到结果，未就绪时禁止实际创建。
+
+文件工作台与示例应用经 `@nestos/app-shell/editor-connector` 复用编辑器装配，宿主按需引入 `@nestos/app-shell/workspace.css`。编辑器保存、版本核对、文档恢复和授权归宿主，事件筛选、文件节点映射与侧栏状态经 `@nestos/vfs-ui` 公开端口处理。

@@ -96,7 +96,7 @@ export class KanbanWindowWorkbench {
         if(visible&&this.visible&&!this.disposing)await this.startNavigation();
     }
     private startNavigation():Promise<void>{
-        return this.navigationStart??=this.navigation.start(this.boardSnapshots).catch(error=>{this.navigationStart=undefined;throw error;});
+        return this.navigationStart??=this.navigation.start().catch(error=>{this.navigationStart=undefined;throw error;});
     }
     captureRecovery(): unknown {
         for (const tab of this.tabs.values()) tab.value?.view.captureRecovery();
@@ -121,7 +121,7 @@ export class KanbanWindowWorkbench {
             includeTaskSidebar:()=>!mobileTaskDetails(),
             openLoopCreation: () => this.navigation.openLoopCreation(),
             openSettings:async id=>{this.tabs.keep(tab.id);this.navigation.openSettings(id);},
-            catalogPrepared: boards => {this.boardSnapshots=boards;this.navigation.prepare(boards);},
+            catalogPrepared: boards => {void this.navigation.prepare(boards).catch(error => this.report(error));},
             getBoardSnapshot: id => this.boardSnapshots?.find(board => board.id === id),
             itemOperationsAvailable: (_board, item) => !!item.externalRefs?.some(ref => ref.system === "nestos-worktree"),
             presentation: kanbanPresentation, reviewGuidance: this.options.reviewGuidance ?? kanbanReviewGuidance,

@@ -1,10 +1,8 @@
 import {ACTION_ICONS, t} from '@nestos/common';
 import {roomPath} from '@nestos/app-contracts';
 import type {RoomSummary} from '@nestos/app-contracts/services';
-import {navigationTimeDetails} from '@nestos/vfs-ui';
-import type {VFSNodeUI} from '@nestos/vfs-ui';
+import {navigationTimeDetails, type DirectoryEntry, type VFSNodeUI} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
-import type {DirectoryEntry} from '../workbench/directory-list';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 
 export function roomDirectoryEntries(projectId: string, rooms: readonly RoomSummary[]): DirectoryEntry[] {

@@ -3,12 +3,9 @@ import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend, type IFileSystem} from '@nestos/vfs-core';
 import {defaultEditorFactory} from '../src/factory';
 import {SeqFileStore} from '../src/srs-store';
+import {setupEditorDOM} from './editor-dom';
 
-beforeEach(() => {
-    vi.stubGlobal('matchMedia', () => ({matches: false, addEventListener() {}, removeEventListener() {}}));
-    Object.defineProperty(Range.prototype, 'getClientRects', {configurable: true, value: () => []});
-    Object.defineProperty(Range.prototype, 'getBoundingClientRect', {configurable: true, value: () => new DOMRect()});
-});
+beforeEach(setupEditorDOM);
 afterEach(() => {vi.unstubAllGlobals(); vi.restoreAllMocks(); document.body.replaceChildren();});
 async function mount(fs: IFileSystem) {
     const element = document.createElement('div'); document.body.append(element);
@@ -31,7 +28,10 @@ it.each(['open', 'hidden'] as const)('persists %s through the host seqfile and a
     try {
         expect(second.card.dataset.clozeDisplay).toBe(mode);
         expect(second.card.classList.contains('hidden')).toBe(mode === 'hidden');
-        second.card.click(); second.card.querySelector<HTMLButtonElement>('[data-display="normal"]')!.click();
+        second.card.click();
+        const toggle = second.card.querySelector<HTMLButtonElement>(`[data-display="${mode}"]`)!;
+        expect(toggle.getAttribute('aria-pressed')).toBe('true');
+        toggle.click();
         await vi.waitFor(() => expect(second.card.dataset.clozeDisplay).toBe('normal'));
         expect(await store.entries('display:')).toEqual([]); expect(await store.entries('card:')).toEqual([]);
         expect(new TextDecoder().decode(await fs.driver.readContent('/display.mind', {encoding: 'binary'}))).toBe('--alpha--');

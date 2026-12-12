@@ -14,7 +14,7 @@
 7. 显式资源导航才 restoreWorkspaceResource；managerCache 缓存 + pendingLoads 并发去重
 ```
 
-`initApp` 要求 `AppOptions.services` 与 `AppOptions.backend`；编辑器、AI 菜单和 LLM 设置编辑器经 `AppOptions.ui` 注入。普通文档启动只等待主题和当前工作区，不加载 OCR、设置数据、恢复能力或聊天权限。设置编辑器第一次打开时 backend.settings 返回已初始化端口；目录导航始终在本地生成。OCR 首次操作才获取后端服务，readSettings 只读，prepareConfiguration 仅在打开配置时创建缺省文件和提示词。订阅空输入框不触发 OCR 加载。
+`initApp` 要求 `AppOptions.services` 与 `AppOptions.backend`；编辑器、Flow 菜单和 LLM 设置编辑器经 `AppOptions.ui` 注入。普通文档启动只等待主题和当前工作区，不加载 OCR、设置数据、恢复能力或聊天权限。设置编辑器第一次打开时 backend.settings 返回已初始化端口；目录导航始终在本地生成。OCR 首次操作才获取后端服务，readSettings 只读，prepareConfiguration 仅在打开配置时创建缺省文件和提示词。订阅空输入框不触发 OCR 加载。
 
 chat 工作区由 `SessionWorkbench` 承载（Session 侧栏 + 路由 + 文件上下文），其余工作区由 `Workbench` 承载，二者都用 `EditorFactory` 选择编辑器。
 

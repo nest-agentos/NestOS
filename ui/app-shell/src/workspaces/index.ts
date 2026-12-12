@@ -26,7 +26,6 @@ export const WS_SETTINGS: WorkspaceConfig = {
     supportedFileTypes: [],
     syncEnabled: false,
     readOnly: true,
-    aiEnabled: false,
     mentionAble: false,
 };
 
@@ -41,7 +40,6 @@ export const WS_WORKBENCH: WorkspaceConfig = {
     mentionScope: ['*'],
     mentionAble: true,
     plugins: [],
-    aiEnabled: false,
 };
 
 /** Compatibility export for hosts using the historical workspace constant. */
@@ -60,7 +58,6 @@ export const WS_AGENTS: WorkspaceConfig = {
     // Conservative default — apps extend with their reachable modules
     mentionScope: ['agents'],
     mentionAble: false,
-    aiEnabled: false,
 };
 
 export const WS_NOTES: WorkspaceConfig = {
@@ -72,7 +69,6 @@ export const WS_NOTES: WorkspaceConfig = {
     supportedFileTypes: ['mind'],
     syncEnabled: true,
     mentionAble: true,
-    aiEnabled: true,
     // Spaced-repetition clozes ship enabled for notes only; other workspaces keep plain editing.
     plugins: ['cloze:cloze'],
 };
@@ -86,7 +82,6 @@ export const WS_PROJECTS: WorkspaceConfig = {
     supportedFileTypes: ['project'],
     syncEnabled: true,
     mentionAble: true,
-    aiEnabled: true,
 };
 
 export const WS_EMAILS: WorkspaceConfig = {
@@ -98,13 +93,12 @@ export const WS_EMAILS: WorkspaceConfig = {
     supportedFileTypes: ['email'],
     syncEnabled: true,
     mentionAble: true,
-    aiEnabled: true,
 };
 
 /** Calendar has its own views; event archives remain ordinary workspace files. */
 export const WS_CALENDAR: WorkspaceConfig = {
     elementId: 'calendar-workspace', workspaceName: 'calendar', slug: 'calendar', type: 'calendar',
-    title: 'Calendar', supportedFileTypes: [], syncEnabled: true, mentionAble: false, aiEnabled: false,
+    title: 'Calendar', supportedFileTypes: [], syncEnabled: true, mentionAble: false,
 };
 
 /** Skills workspace — VFSUIShell list backed by SkillsEngine + SkillSettingsEditor (form-only). */
@@ -118,7 +112,6 @@ export const WS_SKILLS: WorkspaceConfig = {
     syncEnabled:      false,
     readOnly:         false,
     mentionAble:      false,
-    aiEnabled:        false,
 };
 
 /** Workflows workspace — standalone FlowsEditor (design surface) backed by the flows VFS module. */
@@ -135,7 +128,6 @@ export const WS_FLOWS: WorkspaceConfig = {
     // button which creates a template file with an empty id).
     readOnly:         false,
     mentionAble:      false,
-    aiEnabled:        false,
 };
 
 export const WS_PRIVATE: WorkspaceConfig = {
@@ -149,7 +141,6 @@ export const WS_PRIVATE: WorkspaceConfig = {
     isProtected: true,
     mentionScope: [],
     mentionAble: true,
-    aiEnabled: true,
 };
 
 /**
@@ -165,7 +156,6 @@ export const WS_HOME: WorkspaceConfig = {
     supportedFileTypes: ['markdown', 'mind', 'project', 'email', 'private'],
     syncEnabled: false,
     mentionAble: true,
-    aiEnabled: true,
     showFileExtensions: true,   // external FS: show full filenames with extensions
 };
 
@@ -185,7 +175,6 @@ export function createWsMount(id: string, label: string, files: import('@nestos/
         supportedFileTypes: ['markdown'],
         syncEnabled: false,
         mentionAble: false,
-        aiEnabled: true,
         showFileExtensions: true,   // external FS mount: show full filenames with extensions
     };
 }
@@ -193,7 +182,7 @@ export function createWsMount(id: string, label: string, files: import('@nestos/
 /** Shared management surface for reusable AI resources and their capability sources. */
 export const WS_TOOLBOX: WorkspaceConfig = {
     elementId: 'toolbox-workspace', workspaceName: 'toolbox', slug: 'toolbox', type: 'toolbox',
-    title: 'Toolbox', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: false,
+    title: 'Toolbox', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false,
 };
 
 export const WS_ENTERTAINMENT: WorkspaceConfig = createEntertainmentWorkspace(() => t('application.entertainment'));
@@ -201,13 +190,13 @@ export const WS_ENTERTAINMENT: WorkspaceConfig = createEntertainmentWorkspace(()
 /** User-owned personal context management. */
 export const WS_TWIN: WorkspaceConfig = {
     elementId: 'twin-workspace', workspaceName: 'digital-twin', slug: 'twin', type: 'twin',
-    title: 'Digital twin', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: false,
+    title: 'Digital twin', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false,
 };
 
 /** User-owned planning and execution coordination. */
 export const WS_KANBAN: WorkspaceConfig = {
     elementId: 'kanban-workspace', workspaceName: 'kanban', slug: 'kanban', type: 'kanban',
-    title: 'Kanban', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false, aiEnabled: false,
+    title: 'Kanban', supportedFileTypes: [], syncEnabled: false, readOnly: false, mentionAble: false,
 };
 
 /** Host-level superadmin entry for authorized resource discovery, proposals, and schedules. */

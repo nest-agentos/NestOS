@@ -24,7 +24,7 @@ src/
 - `createSettingsFactory()` 先经 `resolveSettingsSlug()` 把 nodeId（VFS path 或 slug）归一为分类 slug，再按 slug 路由到对应 editor，未匹配时返回 placeholder
 - `SettingsEngine` 把 `SETTINGS_PAGES` 映射为只读虚拟文件节点；技能文件系统归 [后端技能文件系统](../../backend/app-core/src/configuration/skills-files.ts)，UI 通过后端端口使用
 - `SystemFSExploreEditor` 经 `createSystemFileInspector()` 组装只读视图：`/dev` 挂载设备描述，`/workspaces/<name>` 挂载各工作区文件系统
-- `SystemFSExploreEditor` 的 MDX 文件编辑器按需导入；设置模块初始化与 VFS 列表显示不加载正文编辑器代码。
+- `SystemFSExploreEditor` 的 MDX 文件编辑器按需导入；设置模块初始化与 VFS 列表显示不加载正文编辑器代码。并发渲染复用同一次挂载，关闭时先等待编辑器释放，再销毁浏览器和检查视图，工作区文件系统仍由宿主管理。
 - `LLMUIEditors` 注入 6 个编辑器（来自 `@nestos/llm-ui/settings`）：ModelDefaults / Provider / Connection / MCP / Cost / SystemPrompt；Skill / Agent 编辑器由 llm-ui 的 skills/agent 工作区直接使用，不经过本包
 - `model-defaults` 页注入 ModelDefaultsEditor，作为「模型与服务」入口；即使 Provider/Connection 导航移至工具箱，此页仍保留。工具箱快捷入口导航至同一页，不创建第二套默认值存储。
 - `harnessSettingsSections` 根据注入的读写端口启用可选页签。首次激活时加载对应表单。看板侧栏通过 `@nestos/app-settings/board-settings` 使用同一编辑器，重试保留提交身份和版本。

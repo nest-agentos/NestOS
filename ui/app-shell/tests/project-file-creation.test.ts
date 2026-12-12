@@ -6,7 +6,7 @@ import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { SessionRepository } from '@nestos/llm-session';
 import { DirectoryMountService, SessionFilesService, ProjectService, folderBrowserPath } from '@nestos/app-core';
 import { directoryBreadcrumbs, directoryEntryName } from '../src/projects/directory-label';
-import {refreshDirectoryList} from '../src/workbench/directory-list';
+import {refreshDirectoryList} from '@nestos/vfs-ui';
 
 /**
  * The project Files view shows the built-in create controls. Activating a row drops the

@@ -939,7 +939,7 @@ export class TagDrawer {
         const label = t(roomRoute(entry.path)?.chain?'room.workflow.children':entry.kind === 'swarm' ? 'workbench.tags.swarmBranches' : 'workbench.tags.childSessions');
         toggle.title = label; toggle.setAttribute('aria-label', label);
         const show = (open: boolean) => {
-            toggle.classList.toggle('is-expanded', open); toggle.setAttribute('aria-expanded', String(open));
+            toggle.setAttribute('aria-expanded', String(open));
             children.hidden = !open;
             if (open && !children.firstChild) this.showFamilyChildren(entry, children);
         };

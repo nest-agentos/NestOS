@@ -41,7 +41,6 @@ export interface WorkspaceConfig {
     plugins?: string[];
     mentionScope?: string[];
     mentionAble?: boolean;
-    aiEnabled?: boolean;
     readOnly?: boolean;
     initialSidebarCollapsed?: boolean;
     searchPlaceholder?: string;
@@ -56,9 +55,7 @@ export interface WorkspaceConfig {
 
 // ── UI 装配契约 ──────────────────────────────────────────────────────────
 //
-// app-shell 不直接依赖 @nestos/llm-ui-adapter：编辑器工厂 / AI 右键菜单 / LLM 设置
-// 编辑器均通过 AppOptions.ui 由 apps 入口注入。契约类型定义在 app-shell
-// （装配层，已依赖全部所需类型），llm-ui 的实现靠结构类型在入口处兼容。
+// Hosts inject editing, Flow menus and LLM settings through AppOptions.ui.
 
 export interface ChatEditorDeps {
     defaultHarnessToolIds?: readonly string[];
@@ -90,19 +87,6 @@ export interface FlowEditorDeps {
     listSkills?: () => Promise<Array<{ id: string; name: string; description?: string }>>;
 }
 
-export interface AIContextMenuDeps {
-    agentService: IAgentConfigService;
-    engine: IFileSystem;
-    filesOnly?: boolean;
-}
-
-/** Structural subset of a VFS node the AI context menu needs (mirrors llm-ui's NodeItem). */
-export interface AIContextMenuNode {
-    id: string;
-    type: 'file' | 'directory';
-    metadata: { title: string; custom: Record<string, unknown> };
-}
-
 export interface AppUI {
     prepareChatSubmission?(options: {commands: ICommandBus; agents: IAgentConfigService;
         choice: import('@nestos/llm-session/contracts').RootCallTarget; request: import('@nestos/llm-session/contracts').SubmissionRequest;
@@ -123,7 +107,6 @@ export interface AppUI {
     }): EditorFactory;
     createFlowEditor(deps: FlowEditorDeps): EditorFactory;
     createSkillEditor(agentService: IAgentManagementService): EditorFactory;
-    createAIContextMenu<TNode extends AIContextMenuNode>(deps: AIContextMenuDeps): ContextMenuConfig<TNode>;
     llmUiEditors: LLMUIEditors | (() => Promise<LLMUIEditors>);
 }
 
@@ -177,7 +160,7 @@ export interface AppOptions {
     beforeViewNavigation?(slug: string, resource?: string, resume?: (replacement: AppHandle) => Promise<void>): Promise<boolean> | undefined;
     startRemoteEvents?: () => Promise<void>;
     prepareCatalogs?: () => Promise<void>;
-    /** UI implementations (editor factories, AI menu, LLM settings editors) injected by the entry app. */
+    /** UI implementations (editor factories, Flow menu, LLM settings editors) injected by the entry app. */
     ui: AppUI;
 }
 
@@ -238,5 +221,4 @@ export interface WorkbenchConfig {
     showFileExtensions?: boolean;
     defaultContentConfig?: { fileName: string; content: string };
     createConfig?: { initialInputState?: { text?: string; agentId?: string } };
-    aiConfig?: { enabled: boolean; activeRules?: string[] };
 }

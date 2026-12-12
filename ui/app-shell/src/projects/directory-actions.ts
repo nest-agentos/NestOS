@@ -3,7 +3,7 @@ import type { ProjectFolder, ProjectService } from '@nestos/app-contracts/servic
 import { ACTION_ICONS, FILE_BROWSER_ICONS, t } from '@nestos/common';
 import type { FSNode } from '@nestos/vfs-core';
 import { sessionCreationReason } from './session-creation-policy';
-import type { DirectoryListOptions } from '../workbench/directory-list';
+import type { DirectoryListOptions } from '@nestos/vfs-ui';
 
 type Actions = NonNullable<DirectoryListOptions['actions']>;
 interface Commands {

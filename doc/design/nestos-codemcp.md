@@ -12,7 +12,9 @@
 
 NestOS 已向 guest 发布项目配置，并使用应用版本和目录身份确认项目启用与扩权。专用工作树支持版本条件写入、补丁、删除、只读 Git 检查，以及显式授权的本地 Git 提交。协议级取消已覆盖在途项目文件读取、目录枚举、检索和 Git 检查。Streamable HTTP 支持 GET 监听与基于游标的短期续流。IP 审计支持直连与显式登记的双向 TLS 代理链。构建、验证和运行命令见 [NestOS 项目 MCP 化](codemcp-project-tasks.md)。安装步骤、证书配置与可运行验收见 [CodeMCP 部署说明](nestos-codemcp-deploy.md)。
 
-设置页可查看已登记的宿主与 guest 路径、读写权限和绑定版本，也可管理项目凭据与 VMM 启停。VMM 面板可切换部署侧批准的直通布局。Firecracker 核对同一个持久根盘、当前布局和 profile 授权，再应用所选布局。运行中的 VM 会短暂重启，已停止的 VM 保持停止。NestOS 按操作 ID 保存回执并审计结果。
+「目录与访问」在同一张卡片中提供 VMM 直通、MCP 地址与客户端授权。管理员选择不直通、只读或读写后可批量确认。NestOS 根据 fc-server 的模板、额外委托和当前模式生成请求，携带预期布局与稳定操作 ID。fc-server 校验根盘、profile 和子目录授权，持久化选择并重挂载。运行中的目标 VM 会短暂重启，已停止的 VM 保持停止。NestOS 核对实际目录及各自模式，记录回执并审计结果。直通权限独立于网络发布和 MCP 工作树编辑权限。
+
+在受管部署中，管理员单独保存 MCP 权限。NestOS 将项目策略和待发布的修订号写入同一事务，通过受限控制通道声明项目绑定。fc-server 检查 VMM 实际状态，经服务专用适配器调用 guest。Rust 校验来源、挂载和修订号，准备私有工作树并持久化回执。网络客户端使用既有 MCP 通道，无权调用服务控制接口。只读直通可搭配私有编辑工作树，MCP 权限变更不会重挂载。
 
 ## 架构决策
 
@@ -67,7 +69,9 @@ CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session
 
 ## MCP 转发与回执
 
-现网通过 `2025-11-25`、`2025-06-18`、`2025-03-26` 客户端契约验收。Rust 负责版本协商、JSON-RPC 和会话，宿主转发会话和版本头。Streamable HTTP 支持 `POST` JSON 或 SSE、`GET` 监听及 `DELETE` 关闭会话。`2025-11-25` 的 POST SSE 先发送游标，客户端可用 `Last-Event-ID` 续流。`2025-03-26` 支持限额批次及旧工具结果格式。独立 stdio 适配可作为后续客户端实验。 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) · [2025-11-25 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [2025-06-18 传输](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [2025-03-26 传输](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports)
+0.6.0 起支持 [MCP 2026-07-28 的无状态请求](https://modelcontextprotocol.io/specification/2026-07-28/basic/lifecycle)。NestOS 对每次 POST 核对凭据与绑定，转发版本、方法和名称头。Rust 核对请求体并为该请求单独执行工具，支持可选的 server/discover。握手、协议会话与续流逻辑仅适用于下列旧版。参见[请求示例](../../mcp/codemcp/nestos/README.md#mcp-http-客户端)。
+
+旧版已通过 `2025-11-25`、`2025-06-18`、`2025-03-26` 客户端契约验收。Rust 负责版本协商、JSON-RPC 和会话，宿主转发会话和版本头。Streamable HTTP 支持 `POST` JSON 或 SSE、`GET` 监听及 `DELETE` 关闭会话。`2025-11-25` 的 POST SSE 先发送游标，客户端可用 `Last-Event-ID` 续流。`2025-03-26` 支持限额批次及旧工具结果格式。独立 stdio 适配可作为后续客户端实验。 [Rust MCP SDK](https://github.com/modelcontextprotocol/rust-sdk) · [2025-11-25 传输](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) · [2025-06-18 传输](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) · [2025-03-26 传输](https://modelcontextprotocol.io/specification/2025-03-26/basic/transports)
 
 1. 网关验证 Host、Origin、来源 IP、凭据和项目权限，限制请求体、并发、队列与速率。认证通过后只解析 MCP 审计和准入所需的有界字段，保留原有 JSON-RPC ID 和工具参数的协议语义。
 2. 网关固定服务目的端、主体、项目和授权快照，保存审计准入记录，再经 mTLS 转发。Rust 将会话绑定到主体、凭据 ID、项目、binding/grant revision 与进程 epoch。普通调用、取消与会话关闭都检查同一绑定。服务重启后用 `404` 告知已授权的客户端重新初始化。

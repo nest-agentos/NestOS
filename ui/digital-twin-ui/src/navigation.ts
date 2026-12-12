@@ -1,56 +1,37 @@
+import {ENTITY_ICONS, t} from '@nestos/common';
+import {createVFSNavigation, type BrowserNode, type VFSNavigation} from '@nestos/vfs-ui';
 import type {TwinWorkbenchHost} from './host';
-import { ENTITY_ICONS, t } from '@nestos/common';
-import { VFSUIShell, type BrowserNode, type BrowserSource } from '@nestos/vfs-ui';
-import { TWIN_PAGES, label } from './view';
+import {TWIN_PAGES, label} from './view';
 
-/** Project domain pages into the same resource list used by Settings. */
-export function twinNavigationSource(): BrowserSource {
+function navigationItems(): BrowserNode[] {
     const icons = [ENTITY_ICONS.agent, ENTITY_ICONS.nav, ENTITY_ICONS.history, ENTITY_ICONS.project, ENTITY_ICONS.sync, ENTITY_ICONS.history];
-    const nodes: BrowserNode[] = TWIN_PAGES.map((page, index) => ({
+    return TWIN_PAGES.map((page, index) => ({
         id: '/' + page, parentId: null, kind: 'file', label: label(page),
         icon: icons[index], readOnly: true, fileDetails: false,
     }));
-    return {
-        get: async id => nodes.find(node => node.id === id),
-        children: async parent => parent === null ? nodes : [],
-        subscribe: () => () => {},
-    };
 }
 
 export class TwinNavigation {
-    private readonly list: VFSUIShell;
-    private unsubscribe: () => void;
-    private syncing = false;
+    private readonly list: VFSNavigation;
     private stopped = false;
     private pending = Promise.resolve();
 
-    constructor(container: HTMLElement, host: TwinWorkbenchHost, navigate: (path: string) => Promise<void>, report: (error: unknown) => void, resource: (path: string) => string = path => path, showTitle = true) {
-        const paths = TWIN_PAGES.map(page => '/' + page);
-        const rank = (id: string) => paths.indexOf(id);
-        this.list = new VFSUIShell({
-            sessionListContainer: container, source: twinNavigationSource(), title: t('twin.title'),
-            searchPlaceholder: t('twin.navigationSearch'),
-            presentation: host.presentation, readOnly: true, autoSelectFirst: false,
-            persistence: false, hideGitignored: false, toolbar: 'hidden',
-            appearance: { showTitle, showTimestamp: false }, defaultUiSettings: { showSummary: false, showTags: false, showBadges: false },
-            sort: { by: 'title', direction: 'asc' }, compareItems: (a, b) => rank(a.id) - rank(b.id),
-            listItems: items => items.map(item => ({ ...item, metadata: { ...item.metadata,
-                custom: { ...item.metadata.custom, navigationMenu: true } } })),
-            contextMenu: { items: item => [host.pageShortcut(item.metadata.title || item.id, resource(item.id))], bulkItems: () => [] }, onError: report,
-        });
-        this.unsubscribe = this.list.on('sessionSelected', ({ item }) => {
-            if (this.syncing || this.stopped || !item) return;
-            this.pending = this.pending.then(async () => { if (!this.stopped) await navigate(item.id); }).catch(report);
+    constructor(container: HTMLElement, host: TwinWorkbenchHost, navigate: (path: string) => Promise<void>,
+        report: (error: unknown) => void, resource: (path: string) => string, showTitle = true) {
+        this.list = createVFSNavigation({
+            container, items: navigationItems(), title: t('twin.title'), searchPlaceholder: t('twin.navigationSearch'),
+            presentation: host.presentation, selection: false, sort: {by: 'source'},
+            appearance: {showTitle, showTimestamp: false}, actions: [host.pageShortcut(resource)],
+            onUserActivate: node => {
+                this.pending = this.pending.then(async () => {if (!this.stopped) await navigate(node.id);}).catch(report);
+            },
+            onError: report,
         });
     }
 
-    async start(): Promise<void> { await this.list.start(); }
+    start(): Promise<void> {return this.list.start();}
     async sync(path: string): Promise<void> {
-        if (this.stopped || this.list.getSnapshot().activeId === path) return;
-        this.syncing = true;
-        try { await this.list.selectPath(path); } finally { this.syncing = false; }
+        if (!this.stopped && this.list.getSnapshot().activeId !== path) await this.list.reveal(path);
     }
-    destroy(): void {
-        this.stopped = true; this.unsubscribe(); this.list.destroy();
-    }
+    destroy(): void {this.stopped = true; this.list.destroy();}
 }

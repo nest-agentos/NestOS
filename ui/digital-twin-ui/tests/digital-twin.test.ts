@@ -5,7 +5,6 @@ import { DigitalTwinService } from '@nestos/digital-twin';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { sha256HexSync } from '@nestos/llm-context';
 import { TwinWorkbench } from '../src';
-import { twinNavigationSource } from '../src/navigation';
 import { t } from '@nestos/common';
 
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks(); });
@@ -100,7 +99,7 @@ it('renders scanner and run navigation and allows review, correction and forgett
     const submit = async (form: HTMLFormElement) => { form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })); await idle(); };
     const click = async (action: string) => { editor.querySelector<HTMLButtonElement>(`[data-action="${action}"]`)!.click(); await idle(); };
     try {
-        await workbench.start(); expect(await twinNavigationSource().children(null)).toHaveLength(6);
+        await workbench.start(); expect(sidebar.querySelectorAll('[data-item-type="file"]')).toHaveLength(6);
         expect(editor.querySelector('[data-form=grant]')).toBeNull();
         expect(editor.textContent).toContain(t('twin.defaultKnowledgeUse'));
         const sourceId = await service.addSource({ kind: 'file', target: '/home/admin/notes/source.md', label: 'Source' }, 'model');

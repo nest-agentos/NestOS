@@ -2,7 +2,7 @@
 
 本包负责数字分身工作台、扫描器表单、分析对话框和样式。主入口提供 `TwinWorkbench` 和宿主契约，来源对话框与样式分别使用 `/source-dialog` 和 `/style.css`。只通过 `TwinWorkbenchHost` 接入助手快捷项、侧栏呈现和工具箱表单。生产代码不导入 app-shell、app-core 或数字分身后端。
 
-- `TwinWorkbench` 提供总览、对象、记忆、目标、自动更新和运行详情。`navigation.ts` 将页面投影为只读 BrowserSource，使用与设置相同的 VFSUIShell/NodeList 和 vfs-ui 样式。正文使用原生 DOM。通过 `@nestos/app-contracts/services` 消费授权的 DigitalTwinService，不访问 SeqFile。会话 Files 页可进入知识总览。异步页面代次、AbortController 和服务订阅共同管理生命周期，失败保留表单草稿。
+- `TwinWorkbench` 提供总览、对象、记忆、目标、自动更新和运行详情。`navigation.ts` 通过 createVFSNavigation 展示只读页面快照，用户激活通过 onUserActivate 处理，深链接通过 reveal 同步选中态。正文使用原生 DOM。通过 `@nestos/app-contracts/services` 消费授权的 DigitalTwinService，不访问 SeqFile。会话 Files 页可进入知识总览。异步页面代次、AbortController 和服务订阅共同管理生命周期，失败保留表单草稿。
 - 自动更新使用扫描规则/扫描目标/运行记录三个独立页签，通用设置位于页签上方，模型连接未配置或不可用时默认展开，有效配置后默认折叠，扫描计划引用工具箱模型连接。表单范围与类型为多选，冲突刷新保留选择。页面销毁只释放 UI 订阅，调度随 ApplicationRuntime 生命周期运行，不能因离开页面取消已授权后台扫描。
 
 - “数字分身”的自动更新页直接显示规则，表单包含范围、关注点、忽略模式、频率和启停。规则提取类型和预算收进高级选项。通用模型、姓名/别名默认可见，实际提示词折叠查看，全局忽略在通用设置。匹配预览仅列资源。来源明细只读，不逐项要求授权，规则启用不重复确认。

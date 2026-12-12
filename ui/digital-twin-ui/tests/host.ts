@@ -2,7 +2,7 @@ import type {TwinWorkbenchHost} from '../src';
 
 export const host: TwinWorkbenchHost = {
     presentation: {},
-    pageShortcut: (title, path) => ({id: path, label: title}),
+    pageShortcut: () => ({id: 'shortcut', label: 'Shortcut', placements: ['menu'], run: async () => {}}),
     addScannerShortcut() {},
     sourceConnectionSettings: () => '',
     importConnection: async () => {},

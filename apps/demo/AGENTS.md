@@ -15,7 +15,7 @@ apps/demo/
 ├── index.html                   演示索引页（链接到下方各页面）
 ├── vite.config.js               源码 alias（指向各工作区的 src）+ 样式 alias
 └── src/
-    ├── vfs.html / vfs.js        MDxEditor + vfs-ui 组合演示
+    ├── vfs.html / vfs.js        vfs-ui + IndexedDB，使用 app-shell 编辑器连接器和 mdx-adapter
     ├── vfscore-demo.js          VFSManager 文件操作示例（legacy 包名）
     ├── editor.html / editor.js  插件化编辑器演示
     ├── mdx.html / mdx.js        MDxEditor 完整演示
@@ -28,7 +28,7 @@ apps/demo/
 
 ```bash
 pnpm --filter @nestos/demo dev        # vite dev，浏览器打开 index.html 的链接
-pnpm --filter @nestos/demo build      # vite build（只打包 index.html 可达入口）
+pnpm --filter @nestos/demo build      # vite build（打包索引页和 VFS 演示）
 ```
 
 ## 约定

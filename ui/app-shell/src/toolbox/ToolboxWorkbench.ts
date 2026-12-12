@@ -1,5 +1,4 @@
 import {withAssistantShortcut} from '../navigation/assistant-actions';
-import { presentationPersistence } from '../persistence/initial-navigation';
 import { defaultConnectionMenu } from './model-defaults';
 import { createNestOSVFSUI as createVFSUI, nestOSVFSPresentation } from '../browser/vfs-presentation';
 import { ToolboxDeletion, toolboxSelectionPaths } from './ToolboxDeletion';
@@ -20,7 +19,7 @@ import { CapabilityFilters, capabilityLabel, capabilityLabels } from './capabili
 import { CategoryFilters } from './category-filters';
 import { CellsUserDirectory, buildCellContextMenu, isCellNodeEnabled, refreshCellNode } from './cells-controls';
 import { NavigationFilters } from '../workbench/navigation-filters';
-import { type VFSUIShell, type VFSNodeUI, type VFSToolbarContext, type UIPersistencePort } from '@nestos/vfs-ui';
+import { observeFileChanges, presentationPersistence, type VFSUIShell, type VFSNodeUI, type VFSToolbarContext, type UIPersistencePort } from '@nestos/vfs-ui';
 import type { IFileSystem } from '@nestos/vfs-core';
 import { ACTION_ICONS, createModuleLogger, ENTITY_ICONS, t, type NavigationRequest } from '@nestos/common';
 import { editorResourceId, type EditorFactory, type MenuItem, type ContextMenuConfig } from '@nestos/ui-common-adapter';
@@ -166,17 +165,20 @@ export class ToolboxWorkbench implements WorkspaceController {
         this.cleanups.push(this.ui.on('sessionSelected', ({ item }) => this.selected(item?.id ?? null)));
         this.cleanups.push(this.ui.on('stateChanged', () => this.capabilities.sync()));
         this.cleanups.push(resources.subscribe(() => this.scheduleRefresh()));
-        for (const [kind, source] of Object.entries(resources.sources)) if (drawerKind(kind as ToolboxKind)) {
-            const changed = (event: { payload: { nodes: Array<{ oldPath: string; newPath: string }> } }) => {
-                const moved = event.payload.nodes.filter(node => node.oldPath && node.newPath && node.oldPath !== node.newPath);
-                if (!moved.length) return;
-                void resources.drawers.relocate(kind as import('@nestos/app-contracts').DrawerKind, moved)
-                    .then(() => this.scheduleRefresh()).catch(error => alert(String(error)));
-            };
-            this.cleanups.push(source.on('node:renamed', changed), source.on('node:moved', changed));
+        this.observeSources(resources);
+    }
+
+    private observeSources(resources: ToolboxResources): void {
+        const refresh = () => this.scheduleRefresh();
+        for (const [kind, source] of Object.entries(resources.sources)) {
+            this.cleanups.push(observeFileChanges(source, {
+                created: refresh, updated: refresh, deleted: refresh,
+                relocated: drawerKind(kind) ? nodes => {
+                    const moved = nodes.filter(node => node.oldPath && node.newPath && node.oldPath !== node.newPath);
+                    if (moved.length) void resources.drawers.relocate(kind, moved).then(refresh).catch(error => alert(String(error)));
+                } : undefined,
+            }));
         }
-        for (const source of Object.values(resources.sources)) this.cleanups.push(source.on('node:updated', () => this.scheduleRefresh()),
-            source.on('node:created', () => this.scheduleRefresh()), source.on('node:deleted', () => this.scheduleRefresh()));
     }
 
     assertRecovery(): void { this.editorLifecycle?.assertRecovery(); this.restoring = false; }

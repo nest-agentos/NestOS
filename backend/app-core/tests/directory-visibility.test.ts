@@ -1,7 +1,22 @@
 import {expect, it, vi} from 'vitest';
-import {createFileSystemSource, FileStorageAdapter, type FSNode, type IFileSystem, type FileStorageBackend} from '@nestos/vfs-core';
-import {filterGitignoredFiles} from '@nestos/vfs-ui';
-import {filterDirectoryFiles} from '../src/session/directory-visibility';
+import {
+    createFileSystemSource, createVFSFileDiscoverySource, FileIgnoreFilter, FileStorageAdapter, pathUtils,
+    type FSNode, type IFileSystem, type FileStorageBackend,
+} from '@nestos/vfs-core';
+import {DirectoryIgnoreCache, DirectoryVisibility} from '../src/session/directory-visibility';
+
+async function filterDirectoryFiles(fs: IFileSystem, entries: FSNode[]) {
+    const visibility = new DirectoryVisibility(fs, pathUtils.dirname(entries[0].path), new DirectoryIgnoreCache());
+    try {return await visibility.visible(entries);}
+    finally {await visibility.settle();}
+}
+
+// Baseline: the VFS discovery source without speculative reads or the session cache.
+async function filterWithDiscovery(fs: IFileSystem, entries: FSNode[]) {
+    const filter = new FileIgnoreFilter(createVFSFileDiscoverySource(fs), undefined, {files: ['.gitignore'], defaults: []});
+    const flags = await Promise.all(entries.map(entry => filter.accepts(entry.path, entry.type === 'directory')));
+    return entries.filter((_, index) => flags[index]);
+}
 
 const node = (path: string, type: 'file' | 'directory' = 'file') => ({path, type} as FSNode);
 function source(rules: Record<string, string>, root = '/workspace') {
@@ -76,7 +91,8 @@ it('reduces backend requests through the real VFS while preserving the original 
     stat.mockClear(); read.mockClear();
     const entries = [node('/a/b/hide.tmp'), node('/a/b/keep.tmp'), node('/a/b/keep.md')];
     try {
-        const previous = await filterGitignoredFiles(owner.fs, entries);
+        const previous = await filterWithDiscovery(owner.fs, entries);
+        expect(previous.map(item => item.path)).toEqual(['/a/b/keep.tmp', '/a/b/keep.md']);
         const previousRequests = stat.mock.calls.length; expect(read).toHaveBeenCalledTimes(2);
         stat.mockClear(); read.mockClear();
         expect(await filterDirectoryFiles(owner.fs, entries)).toEqual(previous);

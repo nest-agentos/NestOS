@@ -13,7 +13,7 @@ const coreDependencies = new Set(['app-contracts', 'common', 'llm-context', 'vfs
 // Portable codecs are allowed explicitly; native I/O still requires host ports.
 coreDependencies.add('js-yaml');
 const portableBackends = new Set(['@nestos/app-core', '@nestos/digital-twin']);
-const applicationViews = new Set(['@nestos/app-shell', '@nestos/digital-twin-ui']);
+const applicationViews = new Set(['@nestos/app-shell', '@nestos/app-settings', '@nestos/digital-twin-ui']);
 const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionStorage', 'navigator',
     'Window', 'Document', 'Element', 'Node', 'MutationObserver', 'ResizeObserver']);
 

@@ -25,8 +25,22 @@ async function fixture() {
         ports as unknown as Parameters<typeof createTwinWindows>[1], {toolboxView} as unknown as Parameters<typeof createTwinWindows>[2], lifetime.own);
     lifetime.own(pages.dispose);
     cleanup.push(lifetime.close);
-    return {pages, editor, read, full, connections, targets, tools, service, toolboxView, onChange, dispose, unsubscribe, lifetime};
+    return {pages, sidebar, editor, read, full, connections, targets, tools, service, toolboxView, onChange, dispose, unsubscribe, lifetime};
 }
+it('adds a workspace-scoped page shortcut without navigating or re-reading the page', async () => {
+    const f = await fixture(); await f.pages.workbench.start();
+    const shortcut = vi.fn();
+    document.addEventListener(ASSISTANT_ADD_EVENT, shortcut);
+    try {
+        f.sidebar.querySelector<HTMLButtonElement>('[data-item-id="/profile"] [data-action=item-menu]')!.click();
+        const action = '.vfs-context-menu [data-action=assistant-add-shortcut]';
+        await vi.waitFor(() => expect(document.querySelector(action)).not.toBeNull());
+        document.querySelector<HTMLElement>(action)!.click();
+        await vi.waitFor(() => expect(shortcut).toHaveBeenCalledOnce());
+        expect(shortcut.mock.calls[0][0].detail.target).toEqual({kind: 'resource', workspace: 'twin', resource: '/workspace/personal/profile'});
+        expect(f.read).toHaveBeenCalledOnce();
+    } finally {document.removeEventListener(ASSISTANT_ADD_EVENT, shortcut);}
+});
 it('loads a deep page once and avoids scanner configuration/history on overview', async () => {
     const f = await fixture(); await f.pages.workbench.start();
     expect(f.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({page: 'overview'}));

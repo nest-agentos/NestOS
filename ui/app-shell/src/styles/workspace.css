@@ -1,10 +1,7 @@
 @import '@nestos/ui-common/components.css';
 @import '@nestos/ui-common/navigation.css';
 
-/* Workspace layout styles — used by consumers (app-shell, app-settings, demo)
-   to create sidebar + editor flex containers. MemoryManager itself creates zero DOM;
-   consumers are responsible for building the .mm-layout / .mm-sidebar / .mm-editor-area
-   structure and passing containers via MemoryManagerConfig. */
+/* Hosts supply .mm-layout, .mm-sidebar and .mm-editor-area to the editor connector. */
 
 .mm-layout {
     display: flex;

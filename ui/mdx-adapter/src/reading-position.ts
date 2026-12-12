@@ -7,11 +7,15 @@ const log = createModuleLogger('file-reading-position');
 type ReadingPosition = NonNullable<EditorOptions['readingPosition']>;
 
 export function attachReadingPosition(editor: MDxEditor, position: ReadingPosition): void {
-    const view = editor.getEditorView();
-    if (!view) return;
-    const binding = new ReadingLineBinding(view, editor, position);
-    const destroy = editor.destroy.bind(editor);
-    editor.destroy = async () => {binding.close(); await destroy();};
+    let binding: ReadingLineBinding | undefined;
+    const bind = () => {
+        if (binding || editor.getMode() !== 'edit') return;
+        const view = editor.getEditorView();
+        if (view) binding = new ReadingLineBinding(view, editor, position);
+    };
+    bind();
+    if (!binding) editor.on('modeChanged', bind);
+    editor.getRenderer().getPluginManager().listen('beforeDestroy', () => binding?.close());
 }
 
 class ReadingLineBinding {

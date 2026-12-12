@@ -31,7 +31,7 @@ import { createFileSystemSource } from '@nestos/vfs-core';
 import { initApp, installMobileNavigation, windowSessionLeaseToken, workspaceRoot, WS_ENTERTAINMENT, type AppUI } from '@nestos/app-shell';
 import { createApplicationRuntime } from '@nestos/app-core';
 import { openLocalFSBackend } from '@nestos/vfsdriver-local';
-import { createFlowContextMenuConfig, createAIContextMenuConfig,
+import { createFlowContextMenuConfig,
     restoreFlowLibrary } from '@nestos/llm-ui-adapter/startup';
 import {
     ProviderSettingsEditor,
@@ -283,7 +283,6 @@ async function bootstrap(): Promise<void> {
         restoreFlowLibrary: commands => restoreFlowLibrary(commands, createNestosFlowLibrary()),
         createSkillEditor: agents => lazyEditorFactory(async () =>
             (await import('@nestos/llm-ui-adapter/settings')).createSkillsEditorFactory(agents)),
-        createAIContextMenu: createAIContextMenuConfig,
         llmUiEditors: {
             ProviderSettingsEditor,
             ConnectionSettingsEditor, ModelDefaultsEditor,

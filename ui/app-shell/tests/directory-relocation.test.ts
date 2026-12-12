@@ -2,7 +2,8 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend, FSError} from '@nestos/vfs-core';
 import {Workbench} from '../src/core/Workbench';
-import {createDirectoryList, refreshDirectoryList, relocateDirectoryList} from '../src/workbench/directory-list';
+import {createDirectoryList} from '../src/workbench/directory-list';
+import {refreshDirectoryList, relocateDirectoryList} from '@nestos/vfs-ui';
 
 afterEach(() => {document.body.replaceChildren(); vi.restoreAllMocks();});
 it('discards an old in-flight missing-directory error after relocation and reads the new path', async () => {

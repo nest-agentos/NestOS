@@ -13,8 +13,6 @@ export default defineConfig({
       '@nestos/app-settings/style.css': path.resolve(__dirname, '../../ui/app-settings/src/styles/styles.css'),
 
       // ========== 包别名（指向源码）==========
-      '@nestos/common': path.resolve(__dirname, '../../shared/common/src/index.ts'),
-      '@nestos/vfs': path.resolve(__dirname, '../../packages/vfs/src/index.ts'),
       '@nestos/llm-ui-adapter': path.resolve(__dirname, '../../ui/llm-ui-adapter/src/index.ts'),
       '@nestos/app-settings': path.resolve(__dirname, '../../ui/app-settings/src/index.ts'),
     },
@@ -33,7 +31,9 @@ export default defineConfig({
     // 排除 workspace 包，让 Vite 直接处理源码
     exclude: [
       '@nestos/common',
-      '@nestos/vfs',
+      '@nestos/vfs-core',
+      '@nestos/vfs-ui',
+      '@nestos/vfsdriver-indexeddb',
       '@nestos/llm-ui-adapter',
       '@nestos/app-settings'
     ],
@@ -44,10 +44,9 @@ export default defineConfig({
   build: {
     target: 'esnext',
     rollupOptions: {
-      output: {
-        manualChunks: (id) => {
-          if (id.includes('node_modules')) return 'vendor';
-        }
+      input: {
+        index: path.resolve(__dirname, 'index.html'),
+        vfs: path.resolve(__dirname, 'src/vfs.html')
       }
     }
   }

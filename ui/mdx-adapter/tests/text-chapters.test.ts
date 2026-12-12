@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
 import {afterEach, beforeEach, expect, it, vi} from 'vitest';
 import {defaultEditorFactory} from '../src/factory';
+import {setupEditorDOM} from './editor-dom';
 
-beforeEach(() => {
-    vi.stubGlobal('matchMedia', () => ({matches: false, addEventListener() {}, removeEventListener() {}}));
-});
-
+beforeEach(setupEditorDOM);
 afterEach(() => {
     document.body.replaceChildren();
     vi.unstubAllGlobals();

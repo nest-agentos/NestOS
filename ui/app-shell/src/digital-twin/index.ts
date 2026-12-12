@@ -4,16 +4,16 @@ import {TwinWorkbench, type TwinWorkbenchHost, type TwinWorkbenchOptions} from '
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import {sourceConnectionSettings, importConnection} from '../configuration/tool-connections';
 import type {Cleanup} from '../lifecycle/cleanup-group';
-import {assistantShortcutAction, requestAssistantShortcut} from '../navigation/assistant-actions';
+import {assistantShortcutBrowserAction, requestAssistantShortcut} from '../navigation/assistant-actions';
 import {runningVersions} from '../toolbox/package-versions';
 import {createPageWindows} from '../workspaces/page-windows';
 import {lazyScannerPackages} from './lazy-packages';
 
 const host: TwinWorkbenchHost = {
     presentation: nestOSVFSPresentation, sourceConnectionSettings, importConnection, runningVersions,
-    pageShortcut: (title, resource) => assistantShortcutAction({
-        title, context: t('twin.title'), target: {kind: 'resource', workspace: 'twin', resource},
-    }),
+    pageShortcut: resource => assistantShortcutBrowserAction(node => ({
+        title: node.label || node.id, context: t('twin.title'), target: {kind: 'resource', workspace: 'twin', resource: resource(node.id)},
+    })),
     addScannerShortcut: ({title, context, workspaceId, scannerId}) => requestAssistantShortcut({
         title, context, target: {kind: 'scanner', workspaceId, scannerId},
     }),

@@ -75,7 +75,9 @@ it('prepares only current chat capabilities while project navigation is unavaila
     expect(view.navigation).toBeUndefined(); expect(navigation).not.toHaveBeenCalled();
     const sidebar = document.createElement('div'), container = document.createElement('div'); document.body.append(sidebar, container);
     const factory = vi.fn(async (mount: HTMLElement) => {mount.textContent = 'Current conversation ready'; return {destroy: vi.fn()};});
-    const workbench = createTestWorkbench({sidebar, container, repository, files, projects, kernel: kernel as never, factory: factory as never, fileFactory: factory as never, onSelect() {}, hostContext: undefined, deferNavigation: true});
+    const workbench = createTestWorkbench({sidebar, container, repository, files, projects, kernel: kernel as never,
+        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}},
+        factory: factory as never, fileFactory: factory as never, onSelect() {}, hostContext: undefined, deferNavigation: true});
     releases.push(() => workbench.destroy()); await workbench.start(); await workbench.openResource(id);
     expect(container.textContent).toContain('Current conversation ready'); expect(navigation).not.toHaveBeenCalled();
     await expect(workbench.setNavigationVisible(true)).rejects.toThrow('Navigation unavailable');
@@ -112,6 +114,7 @@ it('shows another browser\'s persisted Sessions on a cold project listing and af
     const kernel = {onChanged: () => () => {}, async *listSessions() {}};
     const factory = vi.fn(async () => ({destroy: vi.fn()}));
     const workbench = createTestWorkbench({sidebar, container, repository, files, projects, kernel: kernel as never,
+        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}},
         factory: factory as never, fileFactory: factory as never, onSelect() {}, hostContext: undefined});
     releases.push(() => workbench.destroy()); await workbench.start();
     const path = '/folder:Personal'; await workbench.openResource(path);
@@ -122,4 +125,22 @@ it('shows another browser\'s persisted Sessions on a cold project listing and af
         ?? sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation [data-project-action=refresh]')!;
     refresh.click();
     await vi.waitFor(() => expect(sidebar.querySelector('.vfs-sidebar__navigation')?.textContent).toContain('Created on second browser'));
+});
+
+it('opens a creation receipt once and expands the sidebar through its public state', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()}); releases.push(() => manager.dispose());
+    const fs = await manager.openFileSystem('/');
+    const sidebar = document.createElement('aside'), main = document.createElement('main'); document.body.append(sidebar, main);
+    const editorFactory = vi.fn(async () => ({destroy: vi.fn()})), onSidebarToggle = vi.fn();
+    const workbench = new Workbench({files: {fs, cwd: '/'}, sidebarContainer: sidebar, editorContainer: main,
+        editorFactory: editorFactory as never, uiOptions: {initialSidebarCollapsed: true}, onSidebarToggle});
+    releases.push(() => workbench.destroy());
+    await workbench.start();
+    workbench.expandNavigation(); workbench.expandNavigation();
+    expect(onSidebarToggle.mock.calls).toEqual([[false]]);
+    const path = await workbench.createAndOpenFile({title: 'new.md', content: 'New document'});
+    expect(workbench.getActiveFilePath()).toBe(path);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(editorFactory).toHaveBeenCalledOnce();
+    expect(workbench.getActiveFilePath()).toBe(path);
 });

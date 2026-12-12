@@ -1,4 +1,3 @@
-import {navigateWorkspaceBack} from '../navigation/page-history';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import { connectEditorLifecycle } from '../browser/editor-connector';
 import { resolveFileEditor } from '../browser/types';
@@ -9,7 +8,7 @@ import { createVFSMentionProviders } from '../browser/mention/createVFSMentionPr
  * 工作区装配器 — 粘合 VFS-UI (侧边栏) + Editor (编辑器)。
  * 不创建 DOM，不拥有布局。消费方负责创建 sidebar/editor 容器并传入。
  */
-import { VFSUIShell } from '@nestos/vfs-ui';
+import { presentationPersistence, type VFSUIShell } from '@nestos/vfs-ui';
 import { lazyMdxEditorFactory as defaultEditorFactory } from '../browser/lazy-mdx';
 import type { WorkbenchConfig } from '../types';
 import { t, ACTION_ICONS, createModuleLogger, randomUUID, NavigationRequest} from '@nestos/common';
@@ -17,7 +16,6 @@ import { EditorOptions, IEditor, EditorHostContext } from '@nestos/ui-common-ada
 import {FSError} from '@nestos/vfs-core';
 import type {StudyDraft} from '@nestos/mdxeditor';
 import type { IFileSystem } from '@nestos/vfs-core';
-import { presentationPersistence } from '../persistence/initial-navigation';
 import {ViewRefresh} from '../lifecycle/view-refresh';
 
 const eventLog = createModuleLogger('workbench-events');
@@ -37,7 +35,6 @@ export class Workbench {
     private refreshing = 0;
     private loadedRevision = 0;
     private loadedAt = 0;
-    private readonly stopChanges: () => void;
     private eventRefreshStarted = 0;
     private readonly eventRefresh = new ViewRefresh({visible: () => this.visible,
         run: async () => {this.eventRefreshStarted = Date.now(); await this.refresh(); await this.lifecycleUnsubscribe.refreshDirectory();},
@@ -49,11 +46,6 @@ export class Workbench {
 
     constructor(private config: WorkbenchConfig) {
         this.engine = config.files.fs;
-        const changed = () => { this.dirty = true; };
-        const stops = this.engine.onAny ? [this.engine.onAny(changed)]
-            : (['node:created', 'node:updated', 'node:deleted', 'node:moved', 'node:renamed'] as const).map(type => this.engine.on(type, changed));
-        this.stopChanges = () => stops.forEach(stop => stop());
-
         this.baseEditorFactory = config.editorFactory ?? defaultEditorFactory;
 
         const scopeId = config.scopeId || this.engine.viewId;
@@ -88,14 +80,10 @@ export class Workbench {
                 rowCreation: config.uiOptions?.rowCreation ?? { visible: () => config.uiOptions?.readOnly !== true, run: (node, type) => this.lifecycleUnsubscribe.createEntry(node.id, type) },
             },
             this.engine
-        ) as VFSUIShell;
+        );
 
-        const sharedHostContext: EditorHostContext = {
+        const sharedHostContext: Pick<EditorHostContext, 'chatFromFile' | 'navigate'> = {
             chatFromFile: config.chatFromFile,
-            toggleSidebar: (_collapsed?: boolean) => navigateWorkspaceBack(config.editorContainer, () => this.vfsUI.toggleSidebar()),
-            saveContent: async (nodeId: string, content: string) => {
-                await this.engine.driver.writeContent(nodeId, content);
-            },
             navigate: async (req: NavigationRequest) => {
                 if (this.config.onNavigate) {
                     await this.config.onNavigate(req);
@@ -131,11 +119,11 @@ export class Workbench {
                 resolveEditor: resolveFileEditor(config.fileTypes, config.customEditorResolver),
                 hostContext: sharedHostContext,
                 files: config.files, sidebarContainer: config.sidebarContainer, workbenchState: config.workbenchState,
-                ...config.editorConfig
+                ...config.editorConfig,
+                onFilesChanged: () => { this.dirty = true; },
+                onSidebarToggle: config.onSidebarToggle,
             }
         );
-
-        this.bindEvents();
     }
 
     assertRecovery(): void { this.lifecycleUnsubscribe.assertRecovery(); }
@@ -181,18 +169,6 @@ export class Workbench {
         return this.baseEditorFactory(container, mergedOptions);
     }
 
-    private bindEvents() {
-        const unsubSidebar = this.vfsUI.on('sidebarStateChanged', ({ isCollapsed }) => {
-            this.config.onSidebarToggle?.(isCollapsed);
-        });
-
-        const originalDestroy = this.destroy.bind(this);
-        this.destroy = async () => {
-            await originalDestroy();
-            unsubSidebar();
-        };
-    }
-
     public async start(initialResourceId?: string): Promise<void> {
         this.loadedRevision = this.engine.revision;
         this.hasStarted = true;
@@ -207,7 +183,7 @@ export class Workbench {
             }
         }
 
-        this.hasStarted = true; this.loadedAt = performance.now();
+        this.loadedAt = performance.now();
     }
 
     public async openFile(nodeId: string): Promise<void> {
@@ -241,7 +217,7 @@ export class Workbench {
             content: options.content,
         });
 
-        await new Promise(resolve => setTimeout(resolve, 50));
+        await this.lifecycleUnsubscribe.whenReady();
 
         const currentId = this.getActiveFilePath();
         if (currentId !== newNode.path) {
@@ -310,8 +286,6 @@ export class Workbench {
         return this.vfsUI.getFirstNavigationResource();
     }
 
-    /** @deprecated This is a file path, not a durable Session ID. */
-
     public getActiveFilePath(): string | null {
         return this.lifecycleUnsubscribe.getActiveResourceId();
     }
@@ -326,7 +300,7 @@ export class Workbench {
     }
 
     public expandNavigation(): void {
-        if (this.config.sidebarContainer.classList.contains('is-collapsed')) this.vfsUI.toggleSidebar();
+        this.vfsUI.setSidebarCollapsed(false);
     }
     public async setNavigationVisible(visible: boolean): Promise<void> {
         if (this.dialogs.signal.aborted) return;
@@ -354,7 +328,7 @@ export class Workbench {
     }
 
     public async destroy(): Promise<void> {
-        this.dialogs.abort(); this.stopChanges();
+        this.dialogs.abort();
         await this.eventRefresh.close();
         await this.lifecycleUnsubscribe();
         await this.navigationTask?.catch(() => {});

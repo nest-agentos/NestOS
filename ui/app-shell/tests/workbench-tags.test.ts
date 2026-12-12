@@ -108,8 +108,10 @@ it('loads each family level only when expanded and keeps the root count', async 
         expect(readPage).toHaveBeenCalledTimes(1);
         expect(toggles()[0]!.previousElementSibling?.textContent).toBe('parent');
         expect(drawer.element.querySelectorAll('.workbench-tag-row time')).toHaveLength(2);
+        expect(toggles()[0]!.getAttribute('aria-expanded')).toBe('false');
         toggles()[0]!.click();
         await vi.waitFor(() => expect(toggles()).toHaveLength(2));
+        expect(toggles()[0]!.getAttribute('aria-expanded')).toBe('true');
         expect(toggles()[1]!.previousElementSibling?.textContent).toBe('child');
         expect(open).not.toHaveBeenCalled();
         expect(drawer.element.textContent).not.toContain('grandchild');

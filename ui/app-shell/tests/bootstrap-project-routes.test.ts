@@ -50,7 +50,7 @@ async function fixture() {
         sessionManager: { onGlobalEvent: () => () => {} }, commandBus: {} } as unknown as ApplicationRuntime;
     const ui = { createChatEditor: () => defaultEditorFactory, createAgentEditor: () => defaultEditorFactory,
         createFlowEditor: () => defaultEditorFactory, createSkillEditor: () => defaultEditorFactory,
-        createAIContextMenu: () => ({}), createFlowContextMenu: () => ({}), llmUiEditors: {} };
+        createFlowContextMenu: () => ({}), llmUiEditors: {} };
     return { root, projects, repository, async start(overrides: Record<string, unknown> = {}) {
         document.body.innerHTML = '<div id="llm-workspace" class="workspace-view"></div>';
         return initTestApp({   services: runtime, workspaces: [workspace], defaultSlug: 'chat', routeAliases: { projects: 'llm-workspace' }, ui: ui as any, ...overrides });
@@ -158,8 +158,11 @@ describe('saved project routes at bootstrap', () => {
             },
             onEditorReady: () => phases.push('editor'),
         });
-        try { await vi.waitFor(() => expect(phases).toEqual(['shell', 'editor', 'sidebar', 'interactive'])); }
-        finally { await app.destroy(); await f.dispose(); }
+        try {
+            expect(phases).toEqual(['shell', 'editor']);
+            document.querySelector<HTMLButtonElement>('.mm-sidebar [data-sidebar-view="navigation"]')!.click();
+            await vi.waitFor(() => expect(phases).toEqual(['shell', 'editor', 'sidebar', 'interactive']));
+        } finally { await app.destroy(); await f.dispose(); }
     });
 
     it('reveals a restored target only after its first resource navigation finishes', async () => {
@@ -189,6 +192,7 @@ describe('saved project routes at bootstrap', () => {
         history.replaceState(null, '', '#/chat');
         const app = await f.start();
         try {
+            document.querySelector<HTMLButtonElement>('.mm-sidebar [data-sidebar-view="navigation"]')!.click();
             const selector = document.querySelector<HTMLSelectElement>('.mm-sidebar .vfs-scope-selector')!;
             const path = folderBrowserPath(project.path);
             await vi.waitFor(() => expect([...selector.options].some(option => option.value === path)).toBe(true));
