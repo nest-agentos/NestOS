@@ -1,3 +1,4 @@
+import {harnessCosts} from './harness-cost';
 import type {ConversationSnapshot} from '../contracts';
 import {ACTION_ICONS, escapeHTML, t} from '@nestos/common';
 
@@ -12,6 +13,7 @@ export class ConversationInformation {
     private inlineModel?: HTMLButtonElement;
     private dialog?: HTMLDialogElement;
     private snapshot?: ConversationSnapshot;
+    private readonly current = () => this.snapshot;
     private status = '';
     private tooltip = '';
     constructor(parent: HTMLElement, private readonly readMetrics?: (options?: {readonly fresh?: boolean}) => Promise<ConversationSnapshot>) {
@@ -29,6 +31,7 @@ export class ConversationInformation {
     }
     setSnapshot(snapshot: ConversationSnapshot): void {
         this.snapshot = snapshot;
+        harnessCosts(this.button.ownerDocument).update(this.current);
         const button = this.inlineModel, model = snapshot.executedModel;
         if (button) {
             button.hidden = !model;
@@ -114,5 +117,5 @@ export class ConversationInformation {
             return [term, description];
         }) : []));
     }
-    destroy(): void {this.dialog?.close(); this.dialog?.remove(); this.dialog = undefined; this.button.remove(); this.inlineModel?.remove();}
+    destroy(): void {harnessCosts(this.button.ownerDocument).remove(this.current); this.dialog?.close(); this.dialog?.remove(); this.dialog = undefined; this.button.remove(); this.inlineModel?.remove();}
 }

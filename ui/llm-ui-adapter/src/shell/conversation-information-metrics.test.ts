@@ -51,3 +51,30 @@ it('loads metrics only on opening or explicit refresh, keeps failure local and i
     information.destroy(); finish({...state, metrics: {observedAt: 1793440000000, contextWindow: {usedTokens: 5000, limitTokens: 200000}}});
     await Promise.resolve(); expect(document.querySelector('dialog')).toBeNull();
 });
+
+it('projects open sessions into costs without reading, billing missing data or retaining closed sessions', async () => {
+    const {CostEditor} = await import('../settings/bindings');
+    const container = document.createElement('div');
+    document.body.append(container);
+    const queryCosts = vi.fn(async () => []), read = vi.fn();
+    const editor = new CostEditor(container, {queryCosts} as never, {});
+    const information = new ConversationInformation(document.body, read);
+    try {
+        await editor.init(container);
+        const details = container.querySelector<HTMLDetailsElement>('.cost-fold')!;
+        details.open = true;
+        details.dispatchEvent(new Event('toggle'));
+        expect(details.textContent).toContain(t('settings.cost.harnessEmpty'));
+        information.setSnapshot({...state, sessionId: 'first'});
+        expect(details.textContent).toContain(t('harness.budgetUnknown'));
+        information.setSnapshot({...state, sessionId: 'first', metrics: {observedAt: 100, cost: {amountUsd: 0, kind: 'native-estimate'}}});
+        expect(details.textContent).toContain(t('harness.metricsNativeCost'));
+        information.setSnapshot({...state, sessionId: 'second', metrics: {observedAt: 200, quota: {windows: [{id: 'primary', usedPercent: 35}]}}});
+        expect(details.textContent).toContain('65%');
+        expect(details.textContent).not.toContain('first');
+        expect(read).not.toHaveBeenCalled();
+        expect(queryCosts).toHaveBeenCalledOnce();
+        information.destroy();
+        expect(details.textContent).toContain(t('settings.cost.harnessEmpty'));
+    } finally {information.destroy(); await editor.destroy();}
+});

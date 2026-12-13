@@ -229,3 +229,9 @@ C4Component
 
 
 进程 epoch 改变后，已持有 committed turn 回执的执行可只读核对原 Session/turn 的正式历史。当前连接仍须通过原项目授权，ContextBinding 的 owner、node/profile/workspace、持久 contextId 和目录均须匹配；未知提交、namespace 改变、其他轮次或缺失终态均继续保持未知。核对使用当前 transport epoch 读取，不重写原 journal epoch，也不执行 create/resume/turn；取得原轮次终态与完整输出后，经原 context settlement 和 Effect 结算通知原调用者。历史匹配的失败/取消仍保留失败/取消。
+
+### 设置中的远程会话用量
+
+在同一窗口打开远程会话后，展开「设置 → 费用 → 远程 Harness 会话」查看已打开视图的最近观测。需要更新时，在对应会话的「更多 → 会话信息」刷新。费用页复用视图快照，关闭视图后移除，不扫描历史会话。下方账本的日期、供应商筛选和排行仅适用于已入账调用。
+
+累计 token 属于会话。预算优先显示账号额度窗口及重置时间（如 Codex 的 `account/rateLimits/read`），其次使用原生费用估算（如 Claude Code 的 `total_cost_usd`），最后使用宿主价格估算。多个会话可能共享同一账号额度，不累加，也不能据此推算单个会话扣款。缺失显示未知。

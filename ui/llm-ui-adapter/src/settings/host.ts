@@ -1,3 +1,4 @@
+import {harnessCosts} from '../shell/harness-cost';
 import {settingsNavigation} from './navigation';
 import * as presentation from '@nestos/common';
 import {createSettingsUI,type SettingsHost,type SettingsEditorOptions,type SettingsUI} from '@nestos/llm-ui/settings';
@@ -13,6 +14,7 @@ function prepareOptions(value:unknown):SettingsEditorOptions {
     return {...options,...settingsNavigation(options),...(path&&files?{resource:{rename:(name:string)=>files.driver.rename(path,name),updateMetadata:(changes:Record<string,unknown>)=>files.driver.updateMetadata(path,changes)}}:{})};
 }
 const host:SettingsHost={
+    costObservations: harnessCosts,
     presentation:{...presentation,iconChoices:presentation.SETTINGS_ICON_CHOICES,get credentialHelp(){return [presentation.t('provider.credentials.storage'),presentation.t('provider.credentials.process')];},t:(key,params)=>presentation.t(key as presentation.LocaleKey,params),
         escapeHTML:value=>presentation.escapeHTML(String(value??'')),escapeAttr:value=>presentation.escapeAttr(String(value??''))},
     rules:{...rules,...config,getPrimaryProtocol,getProviderProtocols,getProviderDefaultProtocol,modelReasoning,isReasoningCapabilities,isMediaCatalog,requireMediaCapabilities,API_PROTOCOLS,mcpConfiguration,mcpTimeoutMs},
