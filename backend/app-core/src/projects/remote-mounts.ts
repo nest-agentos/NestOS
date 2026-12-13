@@ -1,3 +1,4 @@
+import {readProjectHours} from './project-hours';
 import type {ManagedCellsAccess} from './managed-cells-access';
 import {CellsProjectDraftStore} from './drafts/cells-store';
 import {CellsAuthorizationRefreshes} from './cells-authorization-refresh';
@@ -1071,6 +1072,17 @@ export class ProjectRemoteMountService {
             if (this.closed || fingerprint !== JSON.stringify(this.list(projectId))) throw new FSError('ECONFLICT', 'Project authorization changed');
             return result;
         } finally { await client.close(); }
+    }
+    async hourlyProjects() {
+        return this.mountedProjectIds().flatMap(id => {
+            const root = this.list(id).find(m => m.at === '/' && m.protocol !== 'webdav' && m.managed !== 'revoked');
+            if (!root?.connectionId || !root.serverProjectId) return [];
+            const node = this.connectionName(root.connectionId) ?? root.serverId ?? root.connectionId;
+            return [{id, name: [node, root.root.split('/').filter(Boolean).pop() || root.alias].join(':')}];
+        });
+    }
+    async projectHourlyUsage(projectId: string, fromMs: number, untilMs: number) {
+        return readProjectHours(this, projectId, fromMs, untilMs);
     }
     async projectModels(projectId: string, profileId: string, options?: OperationOptions): Promise<import('@nestos/cells-driver').HarnessModelCatalog> {
         const client = await this.projectHarness(projectId, options);

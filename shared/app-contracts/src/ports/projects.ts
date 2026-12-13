@@ -368,6 +368,12 @@ export interface ProjectRemoteMountService {
         projectName?: string;
     }): Promise<void>;
     projectHarness(projectId: string, options?: OperationOptions & {requireRegistered?: boolean}): Promise<HarnessClient>;
+    hourlyProjects?(): Promise<Array<{id: string; name: string}>>;
+    projectHourlyUsage?(projectId: string, fromMs: number, untilMs: number): Promise<Array<{
+        profileId: string; code?: string; observedAt?: number; incomplete?: number; truncated?: boolean;
+        quotaSample?: HarnessContracts.HourlyUsage['quotaSample']; quotaOnly?: boolean;
+        rows: Array<HarnessContracts.HourlyUsageRow & {costUsd: number | null}>;
+    }>>;
     projectModels(projectId: string, profileId: string, options?: OperationOptions): Promise<HarnessContracts.HarnessModelCatalog>;
     refreshProjectBinding(projectId: string, options?: OperationOptions): Promise<void>;
     executionSettings(projectId: string, options?: OperationOptions): Promise<HarnessContracts.ProjectExecutionSettings & {project: HarnessContracts.RemoteProject}>;

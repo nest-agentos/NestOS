@@ -1,3 +1,4 @@
+import {mountHourlyUsage} from '../editors/harness/hourly-usage';
 import {t} from '@nestos/common';
 import { ChannelSettingsEditor } from '../editors/ChannelSettingsEditor';
 import { CellsSettingsEditor } from '../editors/CellsSettingsEditor';
@@ -120,7 +121,13 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
             case 'providers':   editor = new editors!.ProviderSettingsEditor(container, connectionService, options, mediaProbeExamples); break;
             case 'connections': editor = new editors!.ConnectionSettingsEditor(container, connectionService, options); break;
             case 'mcp-servers': editor = new editors!.MCPSettingsEditor(container, agentService, options); break;
-            case 'cost':        editor = new editors!.CostEditor(container, agentService, options); break;
+            case 'cost': {
+                const config = cells?.hourlyProjects && cells.projectHourlyUsage
+                    ? {...options, mountCostHistory: (root: HTMLElement) => mountHourlyUsage(root, cells)}
+                    : options;
+                editor = new editors!.CostEditor(container, agentService, config);
+                break;
+            }
             case 'system-prompts': editor = new editors!.SystemPromptSettingsEditor(container, agentService, options); break;
             case 'recovery':    editor = new RecoverySettingsEditor(container, agentService, options, restoreFlows, initialFiles, discussionGroups); break;
             case 'log':         editor = new LogSettingsEditor(container, await settings(), options, diagnostics); break;
