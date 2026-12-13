@@ -11,6 +11,8 @@
     "httpd:switch": "node scripts/httpd.mjs switch",
     "httpd:stop": "node scripts/httpd.mjs stop",
     "cells:redeploy": "node tools/cells-deployment/cli.mjs redeploy",
+    "codemcp:build": "python3 scripts/codemcp.py build",
+    "codemcp:deploy": "python3 scripts/codemcp.py deploy",
     "httpd:restart": "node scripts/httpd.mjs restart",
     "httpd:deploy": "node scripts/httpd.mjs deploy",
     "httpd:redeploy": "node scripts/httpd.mjs deploy",

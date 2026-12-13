@@ -2,6 +2,12 @@
 
 NestOS 的独立 Linux 只读 MCP 服务。浏览器中的项目和账号凭据由 NestOS 设置管理。Rust 服务运行在 `cell-cmcp`，用 TLS 1.3 和已登记的 NestOS 客户端证书保护 vsock。部署方案与后续范围见 [设计](nestos-codemcp.md) 和 [实施任务](nestos-codemcp-tasks.md)。
 
+## 更新已安装的宿主扩展
+
+在 NestOS 仓库根目录运行 `pnpm codemcp:build`，生成 `mcp/codemcp/nestos/dist/codemcp.extension.json` 并输出 SHA-256。运行 `pnpm codemcp:deploy` 会先构建，随后使用 `nestos.json` 中的 `http.certDir` 管理员证书连接本机 2000 端口，操作 `http.authDir/release/host-extensions` 中已启用的受管扩展。需要 Linux、Python 3.11+、Cargo 和 pnpm。
+
+仅在可信工作区执行部署。该命令会更新扩展包的审批摘要，能力声明变化时停止。相同摘要仅验证服务。更新时短暂停用扩展，在扩展根目录的 `upgrade-codemcp-*` 私有目录备份旧包、审批、配置、数据库和操作 ID，导入后启用并验证服务。失败时尝试恢复旧包和审批，保留数据库现场。日志中的 `BUNDLE_ARTIFACT_CHANGED` 表示包内 Rust 制品已变化，命令不会替换宿主 broker 或虚拟机中独立安装的二进制。涉及协议变化时需协调更新两端。
+
 ## 构建与安装
 
 使用 `cargo build --locked --release` 生成二进制。为宿主和 Linux guest 分别构建所需架构，也可使用对应的 musl target。宿主与 guest 都安装 `/usr/local/bin/codemcp`。首次部署使用单独的 `cell-cmcp` profile，绑定只读项目卷或专用 virtio-fs 树，保持网卡和发布端口关闭。准备 profile、卷与 guest 的方式沿用 [Firecracker 隔离服务](../../tools/fc-server/README.md)。
