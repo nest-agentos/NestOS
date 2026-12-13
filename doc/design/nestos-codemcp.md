@@ -58,9 +58,11 @@ CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session
 
 ## 客户端认证与项目配置
 
-客户端使用 NestOS 提供的 HTTPS 专用入口 `/mcp/codemcp/{projectId}`。首版面向已登记的 MCP 客户端，使用 NestOS 签发的项目级不透明 Bearer。现有 NestOS 页面照常使用证书或登录会话，管理 API 继续走现有认证和管理员校验。0.5.0 提供[预登记公共客户端的 OAuth 2.1 授权码流程](../../mcp/codemcp/nestos/README.md#oauth-21-授权码)。公开元数据指向同源授权服务器。S256 PKCE、精确回调地址、项目资源和管理员确认共同约束令牌签发。仅签发一小时只读令牌，不提供客户端动态注册或刷新令牌。 [MCP HTTP 授权规范](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization)
+客户端使用 NestOS 提供的 HTTPS 专用入口 `/mcp/codemcp/{projectId}`。首版面向已登记的 MCP 客户端，使用 NestOS 签发的项目级不透明 Bearer。现有 NestOS 页面照常使用证书或登录会话，管理 API 继续走现有认证和管理员校验。0.6.5 支持[预登记的公共与机密客户端 OAuth 2.1 授权码流程](../../mcp/codemcp/nestos/README.md#oauth-21-授权码)。公开元数据指向同源授权服务器。S256 PKCE、精确回调地址、项目资源和管理员确认共同约束令牌签发。访问令牌有效期为一小时和客户端剩余期限中的较短者，暂不签发刷新令牌。0.6.7 通过[连接 Gemini](../../mcp/codemcp/nestos/README.md#连接-gemini)支持显式开启的动态注册。临时登记仅存在内存中，首次审批时绑定单个项目、账号与所选回调，权限受客户端申请、项目、已应用发布和管理员选择共同约束。 [MCP HTTP 授权规范](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization)
 
 - 网关在每次 `POST`、`GET`、`DELETE` 上验证凭据、账号启停与项目权限。每条凭据绑定一个账号和一个项目，客户端有多个项目时配置多个 URL。令牌至少 256 位随机熵，签发或轮换时只展示一次。宿主私有凭据存储保留校验摘要、凭据 ID、归属、有效期和撤销状态。令牌通过 Authorization 请求头提交。
+- 手动授权默认有效期 30 天，可指定天数、到期日期或永久有效（`expiresAt = -1`）。管理员在到期前续期时，宿主按项目、凭据 ID 和原到期时间核对，仅延长有效期，保留令牌摘要、权限和使用记录。禁止续期已过期、已撤销或 OAuth 短期访问令牌。重复请求按同一操作 ID 和输入核对原回执。续期不改变服务开关或 VMM 状态。
+- OAuth 客户端与手动令牌从目录的「新建授权」入口管理。机密客户端使用独立随机密钥，首次登记回执仅展示一次，独立持久化摘要。公共客户端不接受密钥。客户端授权可单独延长或移除，移除会撤销关联令牌。申请范围须同时满足账号、项目、客户端和已生效绑定的权限上限。未声明范围时只读。
 - 项目 URL 复用既有 [NestOS 项目 ID](../agent-workflows.md#项目身份约定)。从宿主声明的允许来源中选择项目快照或挂载，保存稳定的 `bindingId`、`projectId`、`sourceRef`、目录身份、`bindingRevision`、能力上限和启用状态。调用参数只接收项目内相对路径。设置页只选择可登记来源，配置和版本由 NestOS 发布给 Rust 服务。
 - 项目能力首版为 `read`。后续加 `write` 与单独评审的 `checks`。已登记的每个工具通过服务契约声明所属能力，生效范围取账号状态、项目授权、凭据范围、已生效绑定和 Rust 本地能力上限的交集。只读凭据签发到读写项目仍只有读取能力。列表和调用使用同一判定，工具注解只用于客户端提示。
 - Firecracker 当前每台 VM 最多一个 virtio-fs 目录。首版使用专门准备的单棵导出树，每个绑定指向其中一个独立项目子目录，并在 guest 对每个项目固定目录句柄。也可由部署为各项目准备独立块卷。绑定登记拒绝目录别名和父子重叠，宿主导出范围限于 CodeMCP 专用项目。部署验收明确记录项目数据来自副本还是直通。 [现有目录直通约束](../../tools/fc-server/README.md#virtio-fs-目录直通)
@@ -110,6 +112,7 @@ CodeMCP 业务留在独立服务及其宿主适配层。NestOS 内部的 Session
 - 默认从 TLS 连接对端取 IP，归一化 IPv4、IPv4-mapped IPv6 与 IPv6。配置可信代理时，校验对端精确 IP、指定 CA 和叶证书指纹。通过校验后，从 `X-Forwarded-For` 右侧跳过已登记代理，采用首个未登记地址。IP 用于审计和限流，主体由 Bearer 认证结果判定。 [转发链地址选择](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For#selecting_an_ip_address)
 - 宿主的 `AuditPort` 将经过校验的事件追加到扩展私有 SeqFile。查询从同一快照中读取最近 14 天、最多 4,000 条事件，按序号水位和游标分页。扩展 SQLite 保存项目、凭据摘要、操作回执和待写入审计的记录。审计存储无法持久保存准入时，拒绝发起工具调用。NestOS 认证事件继续由[认证日志读取器](../../apps/node-host/src/logging/auth-activity.ts)读取。
 - 固定审计字段白名单，记录 `time`、`eventId`、`requestId`、操作关联 ID、来源和主体、项目、阶段、结果、安全错误码、耗时及可选字节计数。日志、审计索引、错误和导出都排除文件或消息正文、相对路径、搜索词、完整参数、命令输出、令牌、Cookie、私钥和原始 MCP 会话头。处于互联链路上的日志只需服务请求 ID 即可关联。
+- CodeMCP 在扩展内用版本化阶段后缀保留 MCP POST 诊断，随现有审计页查询还原方法、请求头与正文的协议版本、握手响应版本及 HTTP 状态。先判定授权，401 仅在配额内对小型 JSON 做限时解析，不执行工具或创建会话。方法采用固定枚举，版本限定日期格式。详见[连接诊断](../../mcp/codemcp/nestos/README.md#0610-诊断-mcp-连接)。
 - 首屏按需读取当前设置子页。审计用一个聚合查询返回 IP 分组与首批摘要，带稳定游标和查询水位。后续按目标 IP 读取。首版提供手动刷新，避免后台全量扫描和日志推送。设置查询页与控制命令复用现有权限入口，未授权调用无法按 IP 枚举活动。
 
 ## 发布与运行
