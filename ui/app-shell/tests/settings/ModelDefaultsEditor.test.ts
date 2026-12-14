@@ -250,3 +250,19 @@ it('preserves an eventless selection when provider metadata changes before recov
     expect(next.root.querySelector<HTMLSelectElement>('[data-default-operation=chat]')!.value).toBe('chat');
     await next.editor.destroy();
 });
+
+it('tests selected models only on request and confirms the media input separately', async () => {
+    const f = fixture();
+    await f.editor.init(f.root);
+    const click = (id: string) => f.root.querySelector<HTMLButtonElement>(`[data-purpose="${id}"] [data-test-model]`)!.click();
+    click('chat');
+    await vi.waitFor(() => expect(f.root.querySelector('[data-test-output]')?.textContent).toContain('verified'));
+    expect(f.service.testConnection).toHaveBeenCalledWith(expect.objectContaining({model:'chat',provider:'p'}));
+    click('image.generate');
+    expect(f.service.testConnection).toHaveBeenCalledTimes(1);
+    f.root.querySelector<HTMLTextAreaElement>('[data-probe-input]')!.value = 'tree';
+    f.root.querySelector<HTMLButtonElement>('[data-probe-run]')!.click();
+    expect(f.service.testConnection).toHaveBeenLastCalledWith(expect.objectContaining({model:'image',operation:'image.generate'}));
+    expect(f.service.setModelDefault).not.toHaveBeenCalled();
+    await f.editor.destroy();
+});
