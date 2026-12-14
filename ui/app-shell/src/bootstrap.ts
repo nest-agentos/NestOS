@@ -652,8 +652,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services)
             : undefined;
         const manager = new Workbench({
-            virtualViews: games?.virtualViews,
             documentOcr: strategyType === 'standard' && !wsConfig.readOnly ? ocr : undefined,
+            virtualViews: games?.virtualViews,
             sidebarContainer: sidebarEl,
             editorContainer: editorEl,
             files,

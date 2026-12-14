@@ -1,11 +1,13 @@
 import {t,FILE_BROWSER_ICONS} from '@nestos/common';
 import type {VFSNodeUI} from '@nestos/vfs-ui';
 
-export type ConvertFile = (path:string)=>Promise<void>;
+export type ConvertFile = (path:string,directory?:boolean)=>Promise<void>;
+export const imagePath=(path:string)=>/\.(png|jpe?g|webp|gif|bmp|avif)$/i.test(path);
 
 export function conversionItem(item:VFSNodeUI, run?:ConvertFile) {
-    if (!run || item.type!=='file' || item.metadata.custom?._readOnly) return;
-    if (!/\.(pdf|png|jpe?g|webp|gif|bmp|avif)$/i.test(item.id)) return;
+    if (!run || item.metadata?.custom?._readOnly || item.kind==='group') return;
+    if (item.type==='directory') return {id:'convert-images',label:t('convert.batch'),onClick:()=>run(item.id,true)};
+    if (!imagePath(item.id) && !/\.pdf$/i.test(item.id)) return;
     return {id:'convert-markdown',label:t('convert.menu'),onClick:()=>run(item.id)};
 }
 

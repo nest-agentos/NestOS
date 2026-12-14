@@ -138,10 +138,12 @@ export class Workbench {
     private fileConversion(): ConvertFile | undefined {
         const {documentOcr,uiOptions,editorConfig}=this.config;
         if (!documentOcr || uiOptions?.readOnly || editorConfig?.readOnly || editorConfig?.canCreateEntries===false) return;
-        return async path=>{
-            const {convertDocument}=await import('../browser/conversion/dialog');
+        return async (path,directory)=>{
+            const convert=directory ? (await import('../browser/conversion/folder-dialog')).convertFolder
+                : (await import('../browser/conversion/dialog')).convertDocument;
             if (this.dialogs.signal.aborted) return;
-            await convertDocument({fs:this.engine,path,ocr:documentOcr,signal:this.dialogs.signal,
+            await convert({fs:this.engine,path,ocr:documentOcr,signal:this.dialogs.signal,
+                refresh:async()=>{await this.refresh();await this.lifecycleUnsubscribe.refreshDirectory();},
                 open:async id=>{
                     this.dirty=true;
                     await this.openFileInternal(id);

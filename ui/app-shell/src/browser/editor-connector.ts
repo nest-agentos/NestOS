@@ -228,6 +228,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             observation: directoryObservation(engine, () => visible && !closed && tabs.current === tab, report),
             bulkActions: directoryBulkActions(vfs),
             actions: [...(options.directoryActions ?? []).map(action => ({...action, run: () => {void Promise.resolve().then(() => action.run(item.id)).catch(report);}})),
+                ...(!readOnly && convert ? [{label:t('convert.batch'),icon:FILE_ICONS.image,run:()=>{void convert(item.id,true).catch(report);}}] : []),
                 ...(readOnly ? [] : [{ label: t('project.createFile'), icon: FILE_BROWSER_ICONS.addFile, disabled: options.canCreateEntries === false, run: () => { void createEntry(item.id, 'file').catch(report); } },
                     { label: t('project.createFolder'), icon: FILE_BROWSER_ICONS.addFolder, disabled: options.canCreateEntries === false, run: () => { void createEntry(item.id, 'directory').catch(report); } }])],
             open: id => { void openResource(id).catch(report); },

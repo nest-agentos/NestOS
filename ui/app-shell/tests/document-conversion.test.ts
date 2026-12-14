@@ -16,7 +16,7 @@ it('offers the same action for images and PDFs only with a writable host',async(
     expect(conversionItem(item)).toBeUndefined();
     await conversionItem(item,run)?.onClick();
     expect(run).toHaveBeenCalledWith('/t.PNG');
-    expect(conversionItem({id:'/data.pdf',type:'directory'} as never,run)).toBeUndefined();
+    expect(conversionItem({id:'/data.pdf',type:'directory'} as never,run)?.id).toBe('convert-images');
     expect(conversionItem({id:'/data.txt',type:'file',metadata:{}} as never,run)).toBeUndefined();
 });
 it('creates a sibling Markdown document and managed crop without replacing an existing file',async()=>{

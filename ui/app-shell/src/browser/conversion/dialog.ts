@@ -5,9 +5,10 @@ import type {OcrConfigurationControls} from '../../configuration/ocr-controls';
 import {checkSource,checkTarget,ConversionOutput,fileTarget,outputName} from './files';
 import './dialog.css';
 
-interface Host {
+export interface Host {
     fs:IFileSystem; path:string; signal:AbortSignal; ocr:OcrConfigurationControls;
     open(path:string):Promise<void>;
+    refresh():Promise<void>;
 }
 const log=createModuleLogger('document-conversion');
 const messages: Record<string,LocaleKey>={
@@ -203,6 +204,7 @@ class Conversion {
         this.status.textContent=t('convert.failed')+' '+failed.join(', ')+' '+t(messages[code]??'convert.error');
         log.warn('document.convert',{operation:'document.convert',operationId:this.operationId,stage:'pages',result:'partial',code,failed:failed.length,durationMs:Math.round(performance.now()-started)});
         const retry=button(t(job.options.mode==='pdf'?'convert.retryPdf':'convert.retry'),()=>void this.run('retry',()=>this.process()));
+        if ([...job.failed.values()].includes('OCR_TRUNCATED'))retry.textContent=t('convert.retrySplit',{count:job.pendingRequests});
         retry.hidden=job.options.mode==='local';
         this.buttons(button(t('convert.back'),()=>this.reset()),retry);
         if(code==='OCR_NO_CONNECTION'||code==='OCR_FAILED')this.configButton();
