@@ -7,6 +7,9 @@ import {documentParts} from './partial';
 import {conversionHeading} from './conversion-heading';
 import {Proofreader} from './proofreader';
 import {SourcePreview} from './source-preview';
+import {guidance,methods,pdfModes,type Methods} from './page-methods';
+import {PageDraft} from './page-draft';
+import type {Replacement} from './page-redo';
 import './dialog.css';
 
 export interface Host {
@@ -50,6 +53,15 @@ class Conversion {
     private lifetime=new AbortController();
     private operationId=randomUUID();
     private job?:DocumentJob;
+    private page=1;
+    private options?:Methods;
+    private draft?:PageDraft;
+    private undos=new Map<number,Replacement & {accepted?:string}>();
+    private tools=element('div');
+    private redo=button(t('convert.redo'),()=>void this.reprocess());
+    private manual=button(t('convert.manual'),()=>void this.reprocess(true));
+    private undo=button(t('convert.pageUndo'),()=>void this.undoPage());
+    private stash=button(t('convert.draft'),()=>void this.checkpoint());
     private ready?:Promise<boolean>;
     private output?:ConversionOutput;
     private busy=false;
@@ -72,6 +84,11 @@ class Conversion {
         this.title.value=outputName(this.host.path);
         this.title.required=true;
         this.bar.hidden=true;
+        this.tools.className='page-actions';
+        this.undo.title=t('convert.undoPage');
+        this.tools.append(this.undo,this.manual,this.redo);
+        this.proof.addTools(this.tools);
+        this.stash.title=t('convert.draftTip');
         const controls=element('div');
         controls.className='document-conversion__controls';
         this.dialog.append(conversionHeading(t('convert.title'),this.host.path,this.title),controls);
@@ -86,7 +103,7 @@ class Conversion {
         this.lifetime.abort();this.dialog.close();this.dialog.remove();
     }
     private cancel(){
-        if(!this.proof.edits.size||window.confirm(t('convert.discard')))this.close();
+        if((!this.proof.edits.size&&!this.undos.size)||window.confirm(t('convert.discard')))this.close();
     }
     private async prepare() {
         const {fs,path}=this.host,signal=this.signal;
@@ -97,11 +114,19 @@ class Conversion {
         const bytes=await fs.driver.readContent(path,{encoding:'binary',signal});
         signal.throwIfAborted();
         this.file=new Blob([bytes],{type});
+        this.draft=new PageDraft(fs.viewId,path,this.file);
+        const recovery=this.draft.load().catch(()=>{});
+        const settings=this.pdf?methods(this.host.ocr):undefined;
         this.pages=this.pdf ? await (await import('./pdf-source')).pdfSource(this.file,signal)
             : {count:1,image:async()=>this.file};
         signal.throwIfAborted();
+        [this.options]=await Promise.all([settings,recovery]);
+        signal.throwIfAborted();
+        this.preview(signal);
+    }
+    private preview(signal:AbortSignal){
         this.original=new SourcePreview(this.dialog,{
-            count:this.pages.count,image:this.pages.image,onSelect:i=>this.proof.select(i),
+            count:this.pages.count,image:this.pages.image,onSelect:i=>{this.page=i;this.proof.select(i);this.updateTools();},
             name:index=>this.pdf?t('convert.page',{index}):t('convert.original'),
         },signal,this.operationId);
         this.mono.type='checkbox';
@@ -115,7 +140,7 @@ class Conversion {
         this.reset();
     }
     private pdfFields() {
-        for(const key of ['auto','local','ocr','pdf'] as const)this.mode.add(new Option(t(`convert.${key}`),key));
+        pdfModes(this.mode,this.options!);
         this.range.placeholder=t('convert.all');
         this.range.onchange=()=>{
             try {this.original.show(pageRange(this.range.value,this.pages.count)[0]!);}
@@ -129,24 +154,30 @@ class Conversion {
         if (full) this.range.value='';
         this.mono.disabled=full||local;
         if (this.mono.disabled) this.mono.checked=false;
-        this.advice.textContent=t(full?'convert.privacyPdf':local?'convert.privacyLocal':'convert.privacy');
+        this.advice.textContent=guidance(this.mode.value,this.options);
     }
     private restart(){
-        if(!this.proof.edits.size||window.confirm(t('convert.discard')))this.reset();
+        if((!this.proof.edits.size&&!this.undos.size)||window.confirm(t('convert.discard')))this.reset();
     }
     private reset() {
-        this.job=undefined;this.output=undefined;this.proof.reset();this.retry=undefined;
+        this.undos.clear();this.job=undefined;this.output=undefined;this.proof.reset();this.retry=undefined;
         this.fields.hidden=false;this.fields.disabled=false;
         this.bar.hidden=true;this.status.textContent='';this.changeMode();
-        this.buttons(button(t('convert.start'),()=>void this.run('convert',()=>this.convert())));
+        const draft=this.draft?.data;
+        const resume=draft?[button(t('convert.resume',{done:draft.pages.filter(([,p])=>!p.code).length,total:draft.pages.length}),
+            ()=>void this.run('resume',()=>this.resume()))]:[];
+        this.buttons(...resume,button(t('convert.start'),()=>{
+            if(!draft||window.confirm(t('convert.draftConfirm')))void this.run('convert',()=>this.convert());
+        }));
     }
     private buttons(...choices:HTMLButtonElement[]) {
         this.actions.replaceChildren(button(t('convert.cancel'),()=>this.cancel()),...choices);
+        if(this.output&&!this.output.created&&choices.length)this.actions.lastChild!.before(this.stash);
     }
     private async run(stage:string,task:()=>Promise<void>) {
         if(this.busy || this.signal.aborted)return;
         const started=performance.now(),meta={operation:'document.convert',operationId:this.operationId,stage};
-        this.busy=true;this.saving=stage==='save';
+        this.busy=true;this.updateTools();this.saving=stage==='save';
         this.fields.disabled=true;this.title.disabled=true;
         this.actions.replaceChildren();
         if(!this.saving)this.buttons();
@@ -160,7 +191,7 @@ class Conversion {
             log.warn('document.convert',{...meta,code,result:'failure',durationMs:Math.round(performance.now()-started)});
             this.failure(stage,code);
         } finally {
-            this.busy=this.saving=false;
+            this.busy=this.saving=false;this.updateTools();
             this.title.disabled=!!this.output?.created;
             this.fields.disabled=!!this.job;
         }
@@ -170,7 +201,7 @@ class Conversion {
         else if(stage==='save'&&this.job?.failed.size&&!this.output?.created)this.partialButtons(this.job);
         else if(stage==='save')this.saveButtons();
         else this.reset();
-        const message=this.output?.created?'convert.partial':messages[code]??'convert.error';
+        const message=stage==='resume'?'convert.draftError':this.output?.created?'convert.partial':messages[code]??'convert.error';
         this.status.textContent=t(message)+' ('+code+')';
         if(code==='EEXIST')this.title.select();
         if(code==='OCR_NO_CONNECTION'||code==='OCR_FAILED')this.configButton();
@@ -181,10 +212,15 @@ class Conversion {
         }));
     }
     private async convert() {
-        const {path,fs,ocr}=this.host;
+        const {path,fs}=this.host;
         const pages=pageRange(this.range.value,this.pages.count);
         await Promise.all([this.book.checked?undefined:checkTarget(fs,fileTarget(path,this.title.value)),checkSource(fs,this.source)]);
         this.signal.throwIfAborted();
+        this.job=this.createJob(pages,(this.mode.value||'ocr') as DocumentMode,this.mono.checked);
+        await this.process();
+    }
+    private createJob(pages:number[],mode:DocumentMode,monochrome=false){
+        const {ocr}=this.host;
         const service=async()=>{
             const target=await ocr.documentService();
             this.ready ??= target.ready();
@@ -192,11 +228,94 @@ class Conversion {
             this.signal.throwIfAborted();
             return target;
         };
-        this.job=new DocumentJob({source:this.pages,pages,mode:(this.mode.value||'ocr') as DocumentMode,
-            monochrome:this.mono.checked,
+        return new DocumentJob({source:this.pages,pages,mode,monochrome,
             recognize:async(image,signal)=>(await service()).recognize(image,signal,'layout'),
             upload:async signal=>(await service()).recognizePages(this.file,signal)});
-        await this.process();
+    }
+    private async resume(){
+        const {operationId,title,page,mode,monochrome,pages,edits}=this.draft!.data!;
+        await checkSource(this.host.fs,this.source);
+        const list=pageRange(pages.map(([n])=>n).join(','),this.pages.count);
+        const job=this.createJob(list,mode,monochrome);
+        for(const [n,record] of pages)job.apply(n,await job.materialize(n,record,this.signal));
+        this.operationId=operationId;this.title.value=title;this.job=job;
+        for(const [n,text] of edits)if(list.includes(n))this.proof.edits.set(n,text);
+        await this.present(job,page);
+    }
+    private updateTools(){
+        this.tools.hidden=!!this.output?.created||!this.job?.options.pages.includes(this.page);
+        this.redo.disabled=this.manual.disabled=this.undo.disabled=this.busy;
+        if(this.job?.skipped(this.page))this.proof.omitted(t('convert.skipped'));
+        this.undo.hidden=!this.undos.has(this.page);
+        if(this.retry)this.retry.disabled=[...this.proof.edits.keys()].some(i=>this.job?.failed.has(i));
+    }
+    private restoreActions(job:DocumentJob,page:number){
+        if(job.failed.size)this.incomplete(job,performance.now());
+        else{this.status.replaceChildren();this.retry=undefined;this.advice.textContent='';this.saveButtons();}
+        this.original.show(page);this.updateTools();
+    }
+    private async present(job:DocumentJob,page:number){
+        await this.review(job);
+        this.restoreActions(job,page);
+    }
+    private async checkpoint(){
+        if(this.busy||!this.job||this.output?.created)return;
+        const started=performance.now();
+        this.busy=this.saving=this.proof.locked=true;
+        this.actions.querySelectorAll('button').forEach(b=>b.disabled=true);
+        this.updateTools();
+        try{
+            await this.draft!.save(this.job,this.operationId,this.title.value,this.page,this.proof.edits);
+            log.info('document.draft',{operationId:this.operationId,stage:'save',result:'success',durationMs:performance.now()-started});
+            this.close();
+        }catch{
+            this.busy=this.saving=this.proof.locked=false;this.stash.disabled=false;
+            this.restoreActions(this.job,this.page);
+            this.advice.textContent=t('convert.draftError');
+            log.warn('document.draft',{operationId:this.operationId,stage:'save',result:'failure',code:'OCR_DRAFT_FAILED',durationMs:performance.now()-started});
+        }
+    }
+    private pageError(error:unknown,stage:string,page:number,started:number){
+        const code=recognitionCode(error);
+        this.advice.textContent=t('convert.pageError')+' ('+code+')';
+        log.warn('document.page',{operationId:this.operationId,stage,page,result:'failure',code,durationMs:performance.now()-started});
+    }
+    private async reprocess(manual=false){
+        const job=this.job,page=this.page,id=this.operationId;
+        if(!job||this.busy||this.output?.created)return;
+        const started=performance.now();
+        this.busy=true;this.updateTools();
+        try{
+            const open=manual?(await import('./page-manual')).manualPage:(await import('./page-redo')).redoPage;
+            const result=await open({id,page,job,signal:this.signal,ocr:this.host.ocr,
+                text:this.proof.pages().get(page)??'',edited:this.proof.edits.has(page),asset:async name=>this.output?.figures.get(name)});
+            if(result&&!this.signal.aborted){
+                this.undos.set(page,{version:job.snapshot(page),edit:this.proof.edits.get(page),accepted:result.edit});
+                await this.replace(job,page,result);
+            }
+        }catch(error){this.pageError(error,manual?'manual':'redo',page,started);}
+        finally{this.busy=false;this.updateTools();}
+    }
+    private async undoPage(){
+        const page=this.page,prior=this.undos.get(page);
+        if(!prior||this.busy||!this.job||this.output?.created)return;
+        if(this.proof.edits.get(page)!==prior.accepted&&!window.confirm(t('convert.undoConfirm')))return;
+        const started=performance.now();
+        this.busy=true;this.updateTools();
+        try{
+            await this.replace(this.job,page,prior);this.undos.delete(page);
+        }catch(error){this.pageError(error,'undo',page,started);}
+        finally{this.busy=false;this.updateTools();}
+    }
+    private async replace(job:DocumentJob,page:number,result:Replacement){
+        const started=performance.now();
+        this.proof.locked=true;
+        if(result.edit===undefined)this.proof.edits.delete(page);
+        else this.proof.edits.set(page,result.edit);
+        job.apply(page,result.version);
+        await this.present(job,page);
+        log.info('document.page',{operationId:this.operationId,page,stage:result.version.method,
+            result:'success',durationMs:performance.now()-started});
     }
     private async process() {
         const job=this.job!,total=job.options.pages.length,started=performance.now();
@@ -232,11 +351,12 @@ class Conversion {
         this.signal.throwIfAborted();
         this.fields.hidden=this.bar.hidden=true;
         this.proof.show(sheets);
-        this.proof.locked=false;
+        this.proof.locked=false;this.updateTools();
     }
     private incomplete(job:DocumentJob,started:number) {
         const [first,code]=job.failed.entries().next().value!;
         this.original.show(first);
+        this.proof.locked=false;
         const details=element('details'),summary=element('summary',t('convert.failed',{count:job.failed.size}));
         details.append(summary,element('span',t(job.options.mode==='local'?'convert.keepLocal':'convert.keep')));
         const failed=Array.from(job.failed,([page,reason])=>{
@@ -276,13 +396,17 @@ class Conversion {
         if(job.options.monochrome)return 'convert.emptyFilter';
         return this.pdf?'convert.emptyPage':'convert.emptyImage';
     }
+    private async clearDraft(){
+        try{await this.draft?.clear();}
+        catch{log.warn('document.draft',{operationId:this.operationId,stage:'clear',result:'failure',code:'OCR_DRAFT_FAILED'});}
+    }
     private async cards(){
         const job=this.job!;
         const sheets=Array.from(this.proof.pages(),([page,content])=>({name:this.source.name,page,content,
             blocks:job.layouts.get(page),failed:job.failed.has(page)}));
         const {showBook}=await import('./questions/dialog');
         showBook({...this.host,signal:this.signal},{sources:[this.source],sheets,asset:async(_,name)=>this.output?.figures.get(name),
-            image:i=>this.pages.image(i),done:()=>this.close()});
+            image:i=>this.pages.image(i),done:()=>{void this.clearDraft();this.close();}});
     }
     private cardsButton(){
         if(!this.host.study||this.output?.created)return [];
@@ -292,13 +416,17 @@ class Conversion {
         this.proof.locked=!!this.output?.created;
         const back=button(t('convert.back'),()=>this.restart());
         back.hidden=!!this.output?.created;
-        this.buttons(back,...this.cardsButton(),button(t('convert.save'),()=>void this.run('save',()=>this.save())));
+        const save=button(t('convert.save'),()=>void this.run('save',()=>this.save()));
+        save.disabled=!this.proof.pages().size;
+        if(save.disabled)this.advice.textContent=t('convert.keepAll');
+        this.buttons(back,...(save.disabled?[]:this.cardsButton()),save);
     }
     private async save() {
         const {fs,open,path}=this.host;
         this.status.textContent=t('convert.saving');
         this.proof.locked=true;
         const saved=await this.output!.save(fs,this.source,fileTarget(path,this.title.value),this.proof.content,this.signal);
+        await this.clearDraft();
         this.signal.throwIfAborted();
         try {await open(saved);this.close();}
         catch {

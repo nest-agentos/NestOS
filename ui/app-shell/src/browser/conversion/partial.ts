@@ -29,6 +29,7 @@ export async function pageParts(job:DocumentJob,index:number,signal:AbortSignal)
 export async function documentParts(job:DocumentJob,signal:AbortSignal,review?:{sheets:Map<number,string>;id:string}) {
     const parts:Part[]=[];
     for(const index of job.options.pages){
+        if(job.skipped(index))continue;
         const page=await pageParts(job,index,signal);
         if(review)review.sheets.set(index,new ConversionOutput(page,review.id).markdown);
         parts.push(...page);

@@ -1,0 +1,55 @@
+// @vitest-environment jsdom
+import {Blob} from 'node:buffer';
+import {expect,it,vi} from 'vitest';
+import {DocumentJob} from '@nestos/ocr';
+import {PageDraft} from '../src/browser/conversion/page-draft';
+import {methods,pdfModes,guidance} from '../src/browser/conversion/page-methods';
+
+it.each([true,false])('defaults to the best supported PDF method without uploading (native = %s)',async native=>{
+    const recognize=vi.fn(),recognizePages=vi.fn();
+    const service={readSettings:async()=>({connectionId:'a'}),connections:async()=>[
+        {connection:{id:'a',name:'A'},native,available:true},
+        {connection:{id:'b',name:'B'},native:true,available:false},
+    ],recognize,recognizePages};
+    const options=await methods({documentService:async()=>service} as never);
+    const select=document.createElement('select');
+    pdfModes(select,options);
+    expect(options.choices).toHaveLength(1);
+    expect(select.value).toBe(native?'pdf':'ocr');
+    expect(select.selectedOptions[0]!.text).toContain('质量优先');
+    expect(select.querySelector<HTMLOptionElement>('option[value=pdf]')!.disabled).toBe(!native);
+    expect(guidance('local',options)).toContain('不上传');
+    expect(guidance(select.value,options)).toContain('计费');
+    expect(recognize).not.toHaveBeenCalled();expect(recognizePages).not.toHaveBeenCalled();
+});
+it('restores staged page records and human edits only for the matching file',async()=>{
+    const file=new Blob(['mock']),path='/input.pdf',scope='test';
+    const draft=new PageDraft(scope,path,file),signal=new AbortController().signal;
+    const source={count:2,text:vi.fn().mockResolvedValueOnce('first').mockResolvedValue(''),image:vi.fn()};
+    const job=new DocumentJob({source,mode:'local',pages:[1,2],recognize:vi.fn()});
+    await job.run(signal,vi.fn());
+    await draft.save(job,'op','q.md',2,new Map([[1,'corrected']]));
+    const next=new PageDraft(scope,path,file),stale=new PageDraft(scope,path,new Blob(['different']));
+    await Promise.all([next.load(),stale.load()]);
+    expect(stale.data).toBeUndefined();
+    expect(next.data?.edits).toEqual([[1,'corrected']]);
+    const resumed=new DocumentJob({...job.options});
+    for(const [page,record] of next.data!.pages)resumed.apply(page,await resumed.materialize(page,record,signal));
+    expect(resumed.completed.get(1)).toEqual(['first']);
+    expect(resumed.failed.get(2)).toBe('OCR_EMPTY');
+    expect(source.text).toHaveBeenCalledTimes(2);
+    expect(job.options.recognize).not.toHaveBeenCalled();
+    await next.clear();
+});
+it('omits skipped pages and keeps pasted formulas and page order for export',async()=>{
+    const {documentParts}=await import('../src/browser/conversion/partial');
+    const signal=new AbortController().signal,sheets=new Map<number,string>();
+    const job=new DocumentJob({source:{count:3,image:vi.fn()},mode:'ocr',pages:[1,2,3],recognize:vi.fn()});
+    job.apply(1,job.manual(1,'$x^2$'));
+    job.apply(2,job.skip(2));
+    job.apply(3,job.manual(3,'last'));
+    expect(await documentParts(job,signal,{id:'test',sheets})).toEqual(['$x^2$','last']);
+    expect([...sheets.keys()]).toEqual([1,3]);
+    expect(job.options.source.image).not.toHaveBeenCalled();
+    expect(job.options.recognize).not.toHaveBeenCalled();
+});

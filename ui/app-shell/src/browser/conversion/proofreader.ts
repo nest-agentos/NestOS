@@ -65,6 +65,12 @@ export class Proofreader {
         this.panel.append(this.switches,this.view,this.field);
         signal.addEventListener('abort',()=>{this.clear();this.renderer.destroy();},{once:true});
     }
+    beginInput(placeholder:string){
+        this.field.placeholder=placeholder;
+        this.mode(true);this.field.focus();
+    }
+    omitted(text:string){this.title.textContent=text;}
+    addTools(node:HTMLElement){this.switches.append(node);}
     private jump(event:MouseEvent){
         if(this.field.readOnly||this.view.hidden||!(event.target instanceof Element))return;
         const line=clickedLine(event.target,this.view);

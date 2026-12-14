@@ -143,7 +143,7 @@ export interface OcrService {
     save(settings: OcrSettings): Promise<void>;
     label(): Promise<string>;
     ready(): Promise<boolean>;
-    recognize(image: Blob, signal?: AbortSignal, mode?: 'text' | 'layout'): Promise<string>;
+    recognize(image: Blob, signal?: AbortSignal, mode?: 'text' | 'layout', connectionId?:string): Promise<string>;
 }
 
 export interface OcrSettings {

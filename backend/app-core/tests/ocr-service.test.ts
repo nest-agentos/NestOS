@@ -212,3 +212,13 @@ it('returns structured page layouts and partial errors from a single native PDF 
     expect(recognizeDocument).toHaveBeenCalledOnce();
     expect(chat).not.toHaveBeenCalled();
 });
+it('validates a one-page connection without changing the OCR default',async()=>{
+    const {service,chat}=await setup();
+    const before=await service.readSettings();
+    await expect(service.recognize(new Blob(),undefined,'layout','chat')).rejects.toThrow();
+    expect(chat).not.toHaveBeenCalled();
+    await service.recognize(new Blob(),undefined,'layout','ocr');
+    expect(chat).toHaveBeenCalledOnce();
+    expect(chat.mock.calls[0]![0]).toBe('ocr');
+    expect(await service.readSettings()).toEqual(before);
+});

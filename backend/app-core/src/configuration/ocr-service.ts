@@ -131,10 +131,10 @@ export class OcrService {
         try { await this.ensureSettings(); const target = await this.resolveConnection(this.settings.connectionId); if (!target.native) await this.resolvePrompt(this.settings.systemPromptId); return true; }
         catch { return false; }
     }
-    async recognize(image: Blob, signal?: AbortSignal, mode: 'text' | 'layout' = 'text'): Promise<string> {
+    async recognize(image: Blob, signal?: AbortSignal, mode: 'text' | 'layout' = 'text', connectionId?:string): Promise<string> {
         signal?.throwIfAborted();
         const settings = await this.readSettings();
-        const connection = await this.resolveConnection(settings.connectionId);
+        const connection = await this.resolveConnection(connectionId??settings.connectionId);
         if (connection.native) return this.nativeRecognition(connection.connection.id, image, mode, signal);
         const prompt = await this.resolvePrompt(settings.systemPromptId);
         signal?.throwIfAborted();
