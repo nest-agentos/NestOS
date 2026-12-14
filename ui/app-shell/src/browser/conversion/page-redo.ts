@@ -68,7 +68,6 @@ class PageRedo {
     private fields=el('fieldset');
     private method=el('select');
     private service=el('select');
-    private mono=el('input');
     private region=new Region();
     private hint=el('p');
     private status=el('output');
@@ -92,10 +91,9 @@ class PageRedo {
             if(key!=='local'||job.options.source.text)this.method.add(new Option(t(`convert.${name}`),key));
         }
         if(job.failed.get(page)==='OCR_TRUNCATED')this.method.value='split';
-        this.mono.type='checkbox';
         this.service.add(new Option(t('convert.current'),''));
         this.fields.append(label(t('convert.pageMethod'),this.method),label(t('convert.connection'),this.service),
-            label(t('convert.color'),this.mono),this.hint,this.region.root);
+            this.hint,this.region.root);
         this.method.onchange=()=>this.configure();
         signal.throwIfAborted();
         signal.addEventListener('abort',()=>this.close(),{once:true,signal:this.life.signal});
@@ -119,7 +117,7 @@ class PageRedo {
     private configure(){
         this.comparison?.abort();this.content.replaceChildren();this.status.textContent='';
         this.fields.hidden=false;
-        this.mono.parentElement!.hidden=this.service.parentElement!.hidden=!this.paid;
+        this.service.parentElement!.hidden=!this.paid;
         this.hint.textContent=t(`convert.${hints[this.mode]}`);
         this.region.root.hidden=this.mode!=='region';
         if(this.mode==='region')void this.region.load(this.options,this.life.signal).catch(()=>this.status.textContent=t('convert.pageError'));
@@ -129,7 +127,7 @@ class PageRedo {
         const {ocr,job,page}=this.options,connection=this.service.value;
         const signal=this.life.signal;
         return job.preview(page,this.mode,signal,{
-            region:this.region.box,monochrome:this.paid&&this.mono.checked,
+            region:this.region.box,monochrome:this.paid&&!!job.options.monochrome,
             recognize:async(image,active)=>{
                 const target=await ocr.documentService();
                 if(!connection&&!await target.ready())throw new Error('OCR_NO_CONNECTION');

@@ -63,3 +63,20 @@ it('navigates an open PDF to a validated page fragment',async()=>{
     expect(view.querySelector('iframe')!.src).toMatch(/#page=4$/);
     await editor.destroy();
 });
+it.each([false,true])('reuses the initial color filter on page retries (%s)',async monochrome=>{
+    const {redoPage}=await import('../src/browser/conversion/page-redo');
+    const job=new DocumentJob({source:{count:2,image:vi.fn()},mode:'ocr',pages:[2],monochrome,recognize:vi.fn()});
+    const preview=vi.spyOn(job,'preview').mockRejectedValue(new Error('OCR_EMPTY'));
+    const life=new AbortController();
+    const dialogs=HTMLDialogElement.prototype;
+    const show=dialogs.showModal,close=dialogs.close;
+    dialogs.showModal=dialogs.close=()=>{};
+    try{
+        const done=redoPage({job,page:2,signal:life.signal,id:'test',text:'',edited:false,asset:async()=>undefined,ocr:{} as never});
+        const modal=document.querySelector('dialog.page-redo')!;
+        expect(modal.querySelector('input[type=checkbox]')).toBeNull();
+        modal.querySelector<HTMLButtonElement>('footer button:last-child')!.click();
+        expect(preview).toHaveBeenCalledWith(2,'ocr',expect.anything(),expect.objectContaining({monochrome}));
+        life.abort();await done;
+    }finally{life.abort();dialogs.showModal=show;dialogs.close=close;}
+});
