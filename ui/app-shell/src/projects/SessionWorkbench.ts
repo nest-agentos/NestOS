@@ -211,6 +211,7 @@ export interface SessionWorkbenchOptions {
     onBeforeNavigate?(): void;
     hostContext: EditorHostContext | undefined;
     kernel: Kernel;
+    bindExplanation?:import('@nestos/mdxeditor').StudyHost['bindExplanation'];
     studyStorage?:import('./project-study-store').StudyStorage;
     fileFactory: EditorFactory;
     directoryMounts?: DirectoryMountPort;
@@ -373,6 +374,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly digitalTwin?: import('@nestos/app-contracts/services').DigitalTwinService;
     private readonly hostContext: SessionWorkbenchOptions['hostContext'];
     private readonly kernel: SessionWorkbenchOptions['kernel'];
+    private readonly tutor?:SessionWorkbenchOptions['bindExplanation'];
     private readonly studyStorage?:SessionWorkbenchOptions['studyStorage'];
     private studyLibrary?:Promise<import('./project-study').ProjectStudy>;
     private readonly fileFactory: SessionWorkbenchOptions['fileFactory'];
@@ -447,7 +449,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.localActivity = new LocalSessionActivityView(this.kernel, () => this.sidebarUI,
             () => this.activityVisible(), id => this.sessionPath(id),
             () => this.scheduleRefresh('kernel:activity-retry', false), options.projects ? () => this.activityNavigationRoots() : undefined);
-        this.studyStorage=options.studyStorage;
+        this.tutor=options.bindExplanation;this.studyStorage=options.studyStorage;
         this.fileFactory = options.fileFactory;
         this.directoryMounts = options.directoryMounts;
         this.sessionSkills = options.sessionSkills;
@@ -1094,7 +1096,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private projectStudy(){
         return this.studyLibrary??=import('./project-study').then(({ProjectStudy})=>new ProjectStudy({
-            storage:this.studyStorage!,files:this.backend.projectFiles,projects:this.projects!,signal:this.dialogs.signal,
+            bindExplanation:this.tutor,storage:this.studyStorage!,files:this.backend.projectFiles,projects:this.projects!,signal:this.dialogs.signal,
             create:async(parentPath,name,content)=>{
                 const node=await this.navigationFiles!.driver.createFile({parentPath,name,content});
                 this.refreshCreatedFileDirectory(parentPath,randomUUID());

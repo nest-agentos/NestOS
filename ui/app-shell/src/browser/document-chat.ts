@@ -274,7 +274,7 @@ async function attachments(input: AiChatSubmitRequest, options: Parameters<Edito
     }
     return files;
 }
-async function admit(request: SubmissionRequest, services: ApplicationServices, backend: ApplicationBackend): Promise<void> {
+export async function admit(request: SubmissionRequest, services: ApplicationServices, backend: ApplicationBackend): Promise<void> {
     const inspect = () => services.commandBus.execute<SubmissionReceipt>(SessionCommand.InspectSubmissionReceipt, request);
     if ((await inspect()).status === 'accepted') return;
     let receipt: SubmissionReceipt;

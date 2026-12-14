@@ -1,3 +1,4 @@
+import {studyExplanationKey} from '@nestos/mdxeditor';
 import {referenceViewer} from '../browser/reference-viewer';
 import {bindOriginals} from '../browser/conversion/questions/entry';
 import {ACTION_ICONS,getLocale,sha256HexSync,t} from '@nestos/common';
@@ -13,6 +14,7 @@ import {PROJECT_EDITOR_MAX_BYTES} from './large-file-preview';
 import './project-study.css';
 
 export interface ProjectStudyContext {
+    bindExplanation?:StudyHost['bindExplanation'];
     projects:ProjectService;files?:ProjectFileAccess;storage:StudyStorage;signal:AbortSignal;
     create?(parentPath:string,name:string,content:string):Promise<string>;
     open(path:string):Promise<void>;
@@ -126,6 +128,7 @@ export class ProjectStudy {
             await this.ctx.open(folderBrowserPath(latest.path)+'/@files'+projectRelativePath(file));
             dismiss();
         });
+        host.bindExplanation=this.ctx.bindExplanation;
         if(this.ctx.create&&this.ctx.projects.workspaceAccess(project)==='rw'){
             let notify:Parameters<NonNullable<StudyHost['watch']>>[0]|undefined;
             if(this.ctx.edit)host.editCard=async(file,cardId)=>{
@@ -165,6 +168,7 @@ export class ProjectStudy {
     private actions(id:string,store:ProjectStudyStore,options:MDxAdapterOptions):MDxPlugin{
         const signal=options.signal??this.ctx.signal;
         return {name:'host:project-study',install:context=>{
+            if(this.ctx.bindExplanation)context.provide(studyExplanationKey,this.ctx.bindExplanation);
             const files=this.ctx.files;
             const release=files&&bindOriginals(async(path,active)=>{
                 const project=await this.ctx.projects.get(id);

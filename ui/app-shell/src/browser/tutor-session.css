@@ -1,0 +1,6 @@
+dialog.tutor-session{width:min(820px,94vw);height:min(850px,90dvh);padding:0;border:0;border-radius:14px;color:inherit;background:var(--bg-primary,Canvas);box-shadow:0 15px 65px #0003}
+dialog.tutor-session[open]{display:flex;flex-direction:column}
+.tutor-session::backdrop{background:#0004}
+.tutor-session>header{display:flex;align-items:center;justify-content:space-between;padding:8px 16px;border-bottom:1px solid #8883}
+.tutor-session>div{min-height:0;flex:1;position:relative;overflow:hidden}
+@media(max-width:650px){dialog.tutor-session{width:100vw;height:100dvh;max-width:none;max-height:none;border-radius:0}}

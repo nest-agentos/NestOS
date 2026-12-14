@@ -9,7 +9,7 @@ import {createStudyPromptStore} from './study-prompt';
 import {studyIndex} from './study-index';
 import {createStudyDirectories} from './study-directories';
 
-export function createStudyHost(fs: IFileSystem, open: (id: string) => Promise<void>, capabilities: Pick<StudyHost, 'creation'|'bindSources'|'editCard'> = {}): StudyHost {
+export function createStudyHost(fs: IFileSystem, open: (id: string) => Promise<void>, capabilities: Pick<StudyHost, 'creation'|'bindExplanation'|'bindSources'|'editCard'> = {}): StudyHost {
     const index = studyIndex(fs);
     return { ...capabilities, ...(capabilities.creation ? {creation: {...capabilities.creation,
         documents: {...capabilities.creation.documents, directories: capabilities.creation.documents.directories ?? createStudyDirectories(fs)},
@@ -42,6 +42,6 @@ class StudyEditor extends IEditor {
     clearSearch(): void {}
     on(): () => void { return () => {}; }
 }
-export async function createStudyEditor(container: HTMLElement, fs: IFileSystem, open: (id: string) => Promise<void>, capabilities: Pick<StudyHost, 'creation'|'bindSources'|'editCard'> = {}): Promise<IEditor & {selectDocument(path?:string):Promise<void>}> {
+export async function createStudyEditor(container: HTMLElement, fs: IFileSystem, open: (id: string) => Promise<void>, capabilities: Pick<StudyHost, 'creation'|'bindExplanation'|'bindSources'|'editCard'> = {}): Promise<IEditor & {selectDocument(path?:string):Promise<void>}> {
     const editor = new StudyEditor(createStudyHost(fs, open, capabilities)); await editor.init(container); return editor;
 }

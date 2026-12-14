@@ -1,11 +1,13 @@
+import {studyExplanationKey} from '@nestos/mdxeditor';
 import {referenceViewer,type ReadReference} from '../../reference-viewer';
 import {ACTION_ICONS,t} from '@nestos/common';
 import type {MDxEditor,MDxPlugin,StudyGeneration} from '@nestos/mdxeditor';
 import type {IFileSystem} from '@nestos/vfs-core';
 
-export interface NotebookHost {fs:IFileSystem;signal:AbortSignal;generation?:StudyGeneration;study?(path:string):Promise<void>;open(path:string):Promise<void>}
+export interface NotebookHost {bindExplanation?:import('@nestos/mdxeditor').StudyHost['bindExplanation'];fs:IFileSystem;signal:AbortSignal;generation?:StudyGeneration;study?(path:string):Promise<void>;open(path:string):Promise<void>}
 export function bookPlugin(host:NotebookHost):MDxPlugin{
     return {name:'host:study-book',install(context){
+        if(host.bindExplanation)context.provide(studyExplanationKey,host.bindExplanation);
         const release=bindOriginals(host.fs,context);
         if(host.study)context.registerTitleBarButton?.({id:'study',icon:ACTION_ICONS.anki,title:t('editor.study'),
             visibleInMenu:()=>/\.(md|markdown|mind|mdx)$/i.test(context.getDocumentPath()??''),

@@ -139,7 +139,7 @@ export class Workbench {
                         const writable = !config.uiOptions?.readOnly && !config.editorConfig?.readOnly && config.editorConfig?.canCreateEntries !== false;
                         const [module, prompts] = await Promise.all([import('@nestos/mdx-adapter'), writable ? config.studyGeneration?.loadPrompts?.() : undefined]);
                         return this.studyEditor=await module.createStudyEditor(container, this.engine, path => this.openFileInternal(path), {
-                            bindSources:referenceViewer(this.engine),
+                            bindSources:referenceViewer(this.engine),bindExplanation:config.studyGeneration?.bindExplanation,
                             ...writable ? {
                             editCard:(path,id)=>this.openFileInternal(path,'edit','question:'+id),
                             creation: {generation: config.studyGeneration?.generation, prompts: {...prompts,...config.studyGeneration?.prompts}, sources: config.studyGeneration?.sources, recovery: config.studyGeneration?.recovery,
@@ -164,7 +164,7 @@ export class Workbench {
     }
 
     private bookHost(){
-        return {fs:this.engine,signal:this.dialogs.signal,study:(path:string)=>this.openStudy(path),generation:this.config.studyGeneration?.generation,
+        return {fs:this.engine,bindExplanation:this.config.studyGeneration?.bindExplanation,signal:this.dialogs.signal,study:(path:string)=>this.openStudy(path),generation:this.config.studyGeneration?.generation,
             open:async(id:string)=>{this.dirty=true;await this.openFileInternal(id);await this.refresh();}};
     }
     private fileConversion(): ConvertFile | undefined {

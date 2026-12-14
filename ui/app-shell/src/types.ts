@@ -17,6 +17,7 @@ import type {
 import type { LLMUIEditors } from '@nestos/app-settings';
 
 export interface StudyCreationOptions extends Pick<StudyCreation, 'generation' | 'prompts' | 'sources' | 'recovery'> {
+    bindExplanation?:import('@nestos/mdxeditor').StudyHost['bindExplanation'];
     /** Resolve host presets only when the study workspace is opened. */
     loadPrompts?(): Promise<NonNullable<StudyCreation['prompts']>>;
     /** Host post-save policy, outside the independent editor contract. */

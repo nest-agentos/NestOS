@@ -13,6 +13,7 @@ import {studyDraftStore} from './persistence/study-draft-store';
 import {showFlowDependencies} from './configuration/flow-dependencies-dialog';
 import {ShellApplicationEvents, workspaceConsumesEvent} from './lifecycle/application-events';
 import {studySources} from './browser/study-sources';
+import {questionTutor} from './browser/question-tutor';
 import {studyGeneration} from './browser/study-generation';
 import {loadStudyPrompts} from './browser/study-prompts';
 import {beginNavigationTiming, type NavigationStage} from './navigation/navigation-timing';
@@ -263,6 +264,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             });
         };
     };
+    const bindExplanation=questionTutor(backend,{services,prepareCatalogs:options.prepareCatalogs,prepare:options.ui.prepareChatSubmission,editor:()=>createChatFactory()});
     const agentFactory = options.ui.createAgentEditor(agentService, { defaultToolIds: DEFAULT_HARNESS_TOOL_IDS,
         listFlows: () => commandBus.execute<import('@nestos/llm-flow/contracts').FlowDraft[]>(FlowCommand.DraftList),
         listFlowRevisions: id => commandBus.execute<import('@nestos/llm-flow/contracts').FlowRevision[]>(FlowCommand.RevisionList, {id}),
@@ -561,7 +563,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
                 uiState.port(scope), windowState.port(scope),
             ]));
-            const module = createProjectModule({ services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
+            const module = createProjectModule({ bindExplanation,services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
                 onUnavailableResource:services.kanban?unavailableConversationCleanup(services.kanban):undefined,
                 createLoopFromSession:services.kanban?.startRecordConversation?async source=>{
                     await handleNavigationRequest({target:'kanban',resourceId:LOOP_BOARD_PATH},true);
@@ -661,7 +663,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             editorContainer: editorEl,
             files,
             editorFactory: factory,
-            studyGeneration: {recovery: studyDraftStore(elementId), ...studyGeneration(backend, services.sessionRepository), sources: studySources(services, workspaces.filter(workspace => workspace.mentionAble || workspace.workspaceName === 'notes').map(workspace => ({id: workspace.workspaceName, label: workspace.title || workspace.workspaceName, files: async () => workspace.files?.fs ?? vfs.openFileSystem(workspaceRoot(workspace.workspaceName))}))), ...(plugins?.includes('cloze:cloze') && !options.studyGeneration?.prompts ? {loadPrompts: () => loadStudyPrompts(backend)} : {}), ...options.studyGeneration},
+            studyGeneration: {bindExplanation,recovery: studyDraftStore(elementId), ...studyGeneration(backend, services.sessionRepository), sources: studySources(services, workspaces.filter(workspace => workspace.mentionAble || workspace.workspaceName === 'notes').map(workspace => ({id: workspace.workspaceName, label: workspace.title || workspace.workspaceName, files: async () => workspace.files?.fs ?? vfs.openFileSystem(workspaceRoot(workspace.workspaceName))}))), ...(plugins?.includes('cloze:cloze') && !options.studyGeneration?.prompts ? {loadPrompts: () => loadStudyPrompts(backend)} : {}), ...options.studyGeneration},
             scopeId:       elementId, deferNavigation: !!initialResource,
             defaultWindowId: wsConfig.workspaceName === 'notes' ? 'notebook' : undefined,
             uiPersistence, workbenchState, windows: windowBinding,
