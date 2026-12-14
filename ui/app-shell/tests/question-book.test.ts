@@ -29,6 +29,7 @@ it('resumes after an attachment failure without an extra document or premature r
  const {manager}=await createVFS({rootBackend:new MemoryBackend()}),fs=await manager.openFileSystem('/');
  const source=await fs.driver.createFile({parentPath:'/',name:'a.md',content:'source'});
  const rows=splitSheets([{...sheet,content:'1. ![fig](@asset/x.png)\n2. text'}]);
+ rows.forEach(r=>r.selected=true);
  const writer=new BookWriter(fs,[source],async()=>new Blob(['image']),new AbortController().signal);
  const options={title:'study.md',each:false,cloze:false,path:source.path,rows};
  const put=fs.meta.assets.putAsset.bind(fs.meta.assets);
@@ -58,7 +59,7 @@ it('preserves question numbers in unclassified OCR and keeps only explicit handw
     expect(paperRole(name,[data])).toBe('question');
     expect(paperRole(name,[{...data,content:'1. A\n2. B'}])).toBe('answer');
     for(const input of [[data],readPaper('中间稿.md',paperMarkdown([data]))]){
-        const rows=splitSheets(input).filter(d=>d.selected);
+        const rows=splitSheets(input).filter(d=>d.number);
         expect(rows.map(d=>d.number)).toEqual(['1','2']);
         expect(rows[0]).toMatchObject({attempt:'2. handwritten',question:'First',uncertain:true});
         expect(rows[1]!.source).toContain('.pdf#page=3)');
@@ -84,4 +85,10 @@ it('does not resolve forged paper references outside the sibling directory or di
     for(const body of [content.replace('a.pdf','..%2Fa.pdf').replace('./a.pdf','./..%2Fa.pdf'),content+'\nextra']){
         expect(readPaper('a.md',body)).toEqual([{name:'a.md',page:1,content:body}]);
     }
+});
+
+it('starts with no questions selected, even with explicit error marks',()=>{
+    const rows=splitSheets([{...sheet,content:'1. marked ✗\n2. unmarked'}]);
+    expect(rows.map(r=>r.flag)).toEqual([true,false]);
+    expect(rows.map(r=>r.selected)).toEqual([false,false]);
 });

@@ -10,7 +10,7 @@ const marker=/^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:第\s*)?(\d{1,3})(?:\s*题|[、．:�
 const labels=/^\s*(?:#{1,6}\s*)?(?:\*\*)?[【\[]?(答案|正确答案|解析|解答(?!题)|分析|我的作答|提示|错因)[】\]]?[:：]?\s*(?:\*\*)?\s*/;
 const sections:Record<string,StudyField>={答案:'answer',正确答案:'answer',解析:'explanation',解答:'explanation',分析:'explanation',我的作答:'attempt',提示:'hint',错因:'cause'};
 export function fresh(sheet:Sheet,number:string):Draft{
-    return {...emptyCard(randomUUID(),number),pending:true,selected:true,failed:sheet.failed,flag:false,uncertain:false,page:sheet.page,
+    return {...emptyCard(randomUUID(),number),pending:true,selected:false,failed:sheet.failed,flag:false,uncertain:false,page:sheet.page,
         source:sourceLink(sheet)};
 }
 function append(d:Draft,key:StudyField,text:string){
@@ -52,7 +52,6 @@ export function splitSheets(sheets:Sheet[],role:Role='question'){
         const parts=parseSheet(sheet,role);
         if(/\.pdf$/i.test(sheet.name))guessNumber(rows.at(-1),parts,role);
         attachFigures(parts,role);
-        if(parts.length>1&&!parts[0]!.number)parts[0]!.selected=false;
         rows.push(...parts);
     }
     return rows;

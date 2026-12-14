@@ -44,7 +44,9 @@ class Book {
     private controls=el('fieldset');
     private info=el('small');
     private form=el('section');
-    private list=el('select');
+    private list=el('ul');
+    private include=el('input');
+    private confirmSelected=btn(t('convert.cards.checked'),()=>this.confirmRows());
     private title=el('input');
     private status=el('output');
     private save=btn(t('convert.saveFile'),()=>void this.run('save',()=>this.persist()));
@@ -105,9 +107,9 @@ class Book {
         this.title.setAttribute('aria-label',t('convert.cards.bookTitle'));
         top.append(el('strong',t('convert.cards.bookTitle')),this.title,btn(t('studyMeta.title'),()=>void this.properties()),check(t('convert.cards.each'),false,v=>this.each=v),
             check(t('convert.cards.cloze'),false,v=>this.cloze=v));
-        this.list.onchange=()=>this.select(this.list.selectedIndex);
+        this.list.className='book-questions';
         this.list.setAttribute('aria-label',t('convert.cards.select'));
-        this.list.size=12;
+
         panel.append(this.rolePicker(),this.list,this.info,this.scope(),this.pairing());
         area.className='book-area';area.append(panel,this.orig.panel,this.form);
         this.controls.append(top,area);
@@ -140,14 +142,17 @@ class Book {
         }));
         return button;
     }
+    private confirmRows(){
+        for(const row of this.rows){
+            if(row.selected&&!row.failed&&!row.inferred&&!missingFigure(row)&&row.question.trim())row.pending=false;
+        }
+        this.select(this.index);
+    }
     private scope(){
         const box=el('div');
-        const select=(fn:(r:Draft)=>boolean)=>{this.rows.forEach(r=>r.selected=fn(r));this.select(this.index);};
+        const select=(fn:(r:Draft)=>boolean)=>{this.rows.forEach(r=>r.selected=fn(r));this.refresh();};
         box.append(btn(t('convert.cards.all'),()=>select(()=>true)),btn(t('convert.cards.none'),()=>select(()=>false)),
-            btn(t('convert.cards.only'),()=>select(r=>r.flag)),btn(t('convert.cards.checked'),()=>{
-                for(const row of this.rows)if(row.selected&&!row.failed&&!row.inferred&&!missingFigure(row)&&row.question.trim())row.pending=false;
-                this.select(this.index);
-            }));
+            btn(t('convert.cards.only'),()=>select(r=>r.flag)),this.confirmSelected);
         return box;
     }
     private pairing(){
@@ -184,19 +189,42 @@ class Book {
     private refresh(){
         const {repeated,missing}=numbering(this.rows);
         this.info.textContent=missing.length||repeated.size?t('convert.cards.numbering',{missing:missing.join(', ')||'–',repeat:[...repeated].join(', ')||'–'}):'';
-        this.list.replaceChildren(...this.rows.map((row,i)=>{
-            const label=(row.selected?'✓ ':'')+(row.pending?'○ ':'')+(row.inferred||missingFigure(row)||repeated.has(Number(row.number))?'⚠ ':'')+(row.flag?'✗ ':'')+(row.number||'·')+'  '+(row.question||row.answer||row.attempt).slice(0,50);
-            return new Option(label,String(i));
-        }));
-        this.list.selectedIndex=this.index;
-        this.save.textContent=t('convert.saveFile')+' ('+this.rows.filter(r=>r.selected).length+')';
+        while(this.list.children.length>this.rows.length)this.list.lastElementChild!.remove();
+        this.rows.forEach((row,i)=>this.updateItem(row,i,repeated.has(Number(row.number))));
+        this.include.checked=this.row.selected;
+        const count=this.rows.filter(r=>r.selected).length;
+        this.save.textContent=t('convert.saveFile')+' ('+count+')';
+        this.save.disabled=this.busy||!count;
+        this.confirmSelected.disabled=!count;
+    }
+    private updateItem(row:Draft,i:number,repeated:boolean){
+        let item=this.list.children.item(i);
+        if(!item){
+            item=el('li');
+            const toggle=el('input');
+            toggle.type='checkbox';
+            toggle.onchange=()=>{this.rows[i]!.selected=toggle.checked;this.refresh();};
+            item.append(toggle,btn('',()=>this.select(i)));
+            this.list.append(item);
+        }
+        const toggle=item.querySelector('input')!,view=item.querySelector('button')!;
+        const warning=row.inferred||missingFigure(row)||repeated;
+        const preview=(row.question||row.answer||row.attempt).slice(0,50);
+        const label=(row.number||'·')+'  '+preview;
+        toggle.checked=row.selected;
+        toggle.setAttribute('aria-label',t('convert.cards.choose')+' '+label);
+        view.textContent=(warning?'⚠ ':'')+(row.flag?'✗ ':'')+(row.pending?'':'✓ ')+label;
+        view.title=label;
+        view.setAttribute('aria-current',String(i===this.index));
     }
     private select(index:number){
         this.index=index;this.active='question';this.refresh();
         const row=this.row,box=el('div');
         const number=el('input');number.value=row.number;number.size=5;
         number.oninput=()=>{row.inferred=false;row.number=number.value;this.refresh();};
-        box.append(field(t('convert.cards.number'),number),check(t('convert.cards.choose'),row.selected,v=>{row.selected=v;this.refresh();}),
+        this.include.type='checkbox';
+        this.include.onchange=()=>{row.selected=this.include.checked;this.refresh();};
+        box.append(field(t('convert.cards.number'),number),field(t('convert.cards.choose'),this.include),
             check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.refresh();}),
             check(t('convert.cards.review'),!row.pending,v=>{row.pending=!v;if(v)row.inferred=false;this.refresh();}));
         this.form.replaceChildren(box);
@@ -280,6 +308,6 @@ class Book {
             const label=stage==='original'?'convert.cards.originalError':code==='OCR_CARD_BLANK'?'convert.cards.blank':code==='OCR_CARD_CLOZE'?'convert.cards.clozeHint':code==='EEXIST'?'convert.conflict':'convert.error';
             this.status.textContent=(this.writer.created?t('convert.cards.index',{count:this.writer.created}):'')+t(label)+' ('+code+')';
             log.warn('book.create',{...meta,result:'failure',code,durationMs:Date.now()-started});
-        }finally{this.busy=this.save.disabled=false;this.controls.disabled=!!this.writer.created;}
+        }finally{this.busy=false;this.save.disabled=!this.rows.some(r=>r.selected);this.controls.disabled=!!this.writer.created;}
     }
 }
