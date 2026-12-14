@@ -41,3 +41,29 @@ it('refuses traversal, stale sources and cancelled writes',async()=>{
     await expect(output.save(fs,source,target,'A',signal)).rejects.toThrow('OCR_SOURCE_CHANGED');
     expect(await fs.driver.getNode(target)).toBeNull();
 });
+
+it('orders images naturally and excludes subfolders, unrelated files and occupied targets',async()=>{
+    const {planFolder,folderTarget}=await import('../src/browser/conversion/folder');
+    const {fs,signal}=await fixture();
+    for(const name of ['题10.png','题1.png','题2.jpg','题2.md','题1.jpg','notes.txt']){
+        await fs.driver.createFile({parentPath:'/中文',name,content:'img'});
+    }
+    await fs.driver.createDirectory({parentPath:'/中文',name:'sub'});
+    await fs.driver.createFile({parentPath:'/中文/sub',name:'hidden.png',content:'img'});
+    const plan=await planFolder(fs,'/中文',signal);
+    expect(plan.images.map(item=>item.name)).toEqual(['题1.jpg','题1.png','题2.jpg','题10.png']);
+    expect(plan.skipped).toEqual(['题2.jpg']);
+    expect([...plan.targets.values()]).toEqual(['/中文/题1.md','/中文/题1.png.md','/中文/题10.md']);
+    expect(folderTarget(plan,'中文.md')).toBe('/中文/中文.md');
+});
+it('continues remaining attachments after a partial save without recreating the document',async()=>{
+    const {fs,source,target,signal}=await fixture();
+    const result=new ConversionOutput(['body',new File(['data'],'a.png')],'id');
+    const create=vi.spyOn(fs.driver,'createFile');
+    const put=vi.spyOn(fs.meta.assets,'putAsset').mockRejectedValueOnce(new Error('EIO'));
+    await expect(result.save(fs,source,target,result.markdown,signal)).rejects.toThrow('EIO');
+    expect(result.created?.path).toBe(target);
+    expect(await result.save(fs,source,target,result.markdown,signal)).toBe(target);
+    expect(put).toHaveBeenCalledTimes(2);
+    expect(create).toHaveBeenCalledOnce();
+});
