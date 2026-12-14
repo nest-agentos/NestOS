@@ -19,6 +19,10 @@ export function meteredUsage(usage: HarnessUsage): MeteredUsage {
             modelId: entry.modelId, tokens: meter(entry.tokens)}))};
 }
 
+// Keep rate table identity local to the host, outside the serialized quote.
+const tables = new WeakMap<UsageCostEstimate, ModelPricingConfig['model_pricing']>();
+export const pricingTable = (quote: UsageCostEstimate) => tables.get(quote);
+
 /** Host-injected policy: no prices or provider names enter the conversation mechanism. */
 export function createUsageCostEstimator(pricing: () => ModelPricingConfig): (usage: HarnessUsage) => UsageCostEstimate {
     let previous: ModelPricingConfig | undefined;
@@ -29,6 +33,7 @@ export function createUsageCostEstimator(pricing: () => ModelPricingConfig): (us
         const cached = quotes.get(usage.sessionId);
         if (cached?.revision === usage.revision) return cached.value;
         const value = estimateUsageCost(meteredUsage(usage), config);
+        tables.set(value, config.model_pricing);
         if (quotes.size >= 128) quotes.delete(quotes.keys().next().value!);
         quotes.set(usage.sessionId, {revision: usage.revision, value});
         return value;

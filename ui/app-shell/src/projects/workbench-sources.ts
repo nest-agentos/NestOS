@@ -4,10 +4,23 @@ import type {ApplicationBackend, ApplicationServices, ApplicationViewEvent, Appl
 import type {IFileSystem} from '@nestos/vfs-core';
 import type {SessionOpenView} from '@nestos/app-contracts/services';
 
+type StatusRows = WorkbenchNavigationView['statuses'][string];
+type StatusIndex = Map<string, Map<string, StatusRows[number]>>;
+
+function indexStatuses(rows: StatusRows): StatusIndex {
+    const profiles: StatusIndex = new Map();
+    for (const row of rows) {
+        let sessions = profiles.get(row.profileId);
+        if (!sessions) profiles.set(row.profileId, sessions = new Map());
+        if (!sessions.has(row.sessionId)) sessions.set(row.sessionId, row);
+    }
+    return profiles;
+}
+
 /** Adapt one owned view observation to existing UI ports without extra remote listeners. */
 export class WorkbenchSources {
     private readonly listeners = new Map<keyof ApplicationViewSources, Set<(value: any) => void>>();
-    private readonly statuses = new Map<string, WorkbenchNavigationView['statuses'][string]>();
+    private readonly statuses = new Map<string, {rows: StatusRows; index?: StatusIndex}>();
     private stop?: () => void;
     private closed = false;
     private cursor: number;
@@ -45,7 +58,7 @@ export class WorkbenchSources {
         if (event.sequence > 0) {if (event.sequence <= this.cursor) return; this.cursor = event.sequence;}
         if (!(event.topic === 'repository' && event.value?.kind === 'ui-state' || event.topic === 'mounts' && event.value?.kind === 'status'))
             this.changes.set(event.topic, this.cursor);
-        if (event.topic === 'remoteStatus') this.statuses.set(event.value.projectId, event.value.rows);
+        if (event.topic === 'remoteStatus') this.statuses.set(event.value.projectId, {rows: event.value.rows});
         for (const listener of [...(this.listeners.get(event.topic) ?? [])]) listener(event.value);
     }
     private recover(code: string): void {
@@ -73,13 +86,19 @@ export class WorkbenchSources {
         return {...bound, projects: this.projects(bound.projects)};
     }
 
+    private statusRow(projectId: string, profileId: string, sessionId: string) {
+        const snapshot = this.statuses.get(projectId);
+        if (!snapshot) return;
+        snapshot.index ??= indexStatuses(snapshot.rows);
+        return snapshot.index.get(profileId)?.get(sessionId);
+    }
     private projects(source: ApplicationServices['projects']): ApplicationServices['projects'] {
         const remote = source.remoteMounts, status = remote?.sessionStatus;
         const sessionStatus = status && delegate(status, {
             subscribe: (projectId, listener) => this.on('remoteStatus', event => {if (event.projectId === projectId) listener();}),
-            records: projectId => this.statuses.get(projectId) ?? [],
-            record: (projectId, profileId, sessionId) => this.statuses.get(projectId)?.find(row => row.profileId === profileId && row.sessionId === sessionId),
-            get: (projectId, profileId, sessionId) => this.statuses.get(projectId)?.find(row => row.profileId === profileId && row.sessionId === sessionId)?.observation,
+            records: projectId => this.statuses.get(projectId)?.rows ?? [],
+            record: (projectId, profileId, sessionId) => this.statusRow(projectId, profileId, sessionId),
+            get: (projectId, profileId, sessionId) => this.statusRow(projectId, profileId, sessionId)?.observation,
         });
         return delegate(source, {remoteMounts: remote && delegate(remote, {sessionStatus})});
     }
@@ -126,7 +145,7 @@ export class WorkbenchSources {
         })};
     }
     navigation(view: WorkbenchNavigationView): WorkbenchNavigationView {
-        for (const [projectId, rows] of Object.entries(view.statuses)) this.statuses.set(projectId, rows);
+        for (const [projectId, rows] of Object.entries(view.statuses)) this.statuses.set(projectId, {rows});
         return view;
     }
     initialNavigation(path: string): WorkbenchNavigationView | undefined {
@@ -136,7 +155,7 @@ export class WorkbenchSources {
         if (this.recovering || (['navigation', 'repository', 'files', 'favorites', 'mounts'] as const)
             .some(topic => this.changes.has(topic))) return;
         const statuses = {...view.statuses};
-        for (const projectId of Object.keys(statuses)) statuses[projectId] = this.statuses.get(projectId) ?? statuses[projectId];
+        for (const projectId of Object.keys(statuses)) statuses[projectId] = this.statuses.get(projectId)?.rows ?? statuses[projectId];
         return {...view, statuses};
     }
 }

@@ -8,6 +8,7 @@ export function localDraftReferences(drafts:readonly AgentBoardDraft[],visible:M
     if (byId.size!==drafts.length) fail('DUPLICATE_ENTRY_ID');
     const issues=drafts.flatMap(draft=>{
         if (draft.kind!=='claim') return [];
+        if (!draft.citations.length) return fail('EVIDENCE_NOT_VERIFIED');
         const localIds=draft.citations.filter(id=>!visible.has(id) && byId.has(id));
         if (!localIds.length) return [];
         const upstreamEvidenceIds=[...new Set(localIds.flatMap(id=>byId.get(id)!.citations))].filter(id=>{

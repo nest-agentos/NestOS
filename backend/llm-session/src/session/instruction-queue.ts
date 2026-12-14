@@ -212,9 +212,14 @@ export class SessionInstructionQueues {
     settled(sessionId: string, status: SessionStatus, instructionId?: string): void {
         if (this.closed || !this.tracked.has(sessionId)) return;
         void this.serialize(sessionId, async () => {
+            const id = instructionId, owned = id !== undefined && this.active.get(sessionId) === id;
+            if (owned) this.active.delete(sessionId);
             await this.ports.assertWritable(sessionId);
-            const queue = await this.get(sessionId), id = instructionId;
-            if (id && this.active.get(sessionId) === id) this.active.delete(sessionId);
+            const queue = await this.get(sessionId).catch(error => {
+                // Reconcile the durable claim once through normal dispatch, never replay the submission.
+                if (owned) this.wake(sessionId);
+                throw error;
+            });
             if (id && !await this.completeInstruction(queue, id, status)) return;
             if (status !== 'completed' && queue.items.length) { queue.paused = true; queue.reason = status === 'aborted' ? 'aborted' : 'failed'; }
             if (!queue.items.length) { queue.paused = false; queue.reason = undefined; }

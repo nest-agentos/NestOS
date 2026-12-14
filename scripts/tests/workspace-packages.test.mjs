@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { checkWorkspace } from '../check-workspace.mjs';
@@ -69,4 +69,20 @@ test('a host that declares the peer satisfies every declaring package once', t =
     assert.match(checkWorkspace(root, { catalog: [] }).join('\n'), /@nestos\/ui-common-adapter: peer of @nestos\/app-settings, @nestos\/app-shell is provided by no app/);
     packageAt(root, 'apps', 'web-app', { name: 'nestos-web', dependencies: { '@nestos/ui-common-adapter': 'workspace:*' } });
     assert.deepEqual(checkWorkspace(root, { catalog: [] }), []);
+});
+
+test('conditional module entries must resolve to the linked library for both source and built consumers', t => {
+    const root = fixture(t), catalog = [{name:'@nestos/core',directory:'core'}];
+    const manifest = {name:'@nestos/core',exports:{'.':{import:'./src/index.ts',require:'./dist/index.cjs'}}};
+    packageAt(root, 'libraries', 'core', manifest);
+    packageAt(root, 'ui', 'host', {name:'@nestos/host',dependencies:{'@nestos/core':'workspace:*'}});
+    const core = join(root, 'libraries/core'), modules = join(root, 'ui/host/node_modules/@nestos');
+    mkdirSync(join(core, 'dist'));
+    writeFileSync(join(core, 'dist/index.cjs'), '');
+    mkdirSync(modules, {recursive:true});
+    symlinkSync(core, join(modules, 'core'), 'junction');
+    assert.deepEqual(checkWorkspace(root, {catalog,installed:true}), []);
+    rmSync(join(modules, 'core'));
+    packageAt(modules, '.', 'core', {name:manifest.name,exports:{'.':'./src/index.ts'}});
+    assert.match(checkWorkspace(root, {catalog,installed:true})[0], /outside its workspace source/);
 });

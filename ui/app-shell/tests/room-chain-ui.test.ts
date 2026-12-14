@@ -263,7 +263,10 @@ it('offers a retry only on the latest blocked attempt while keeping the earlier 
     rows.push({...blocked,invocationId:'two',attemptSeq:2,status:'completed',errorCode:undefined});
     await page.refresh();
     expect(retryButtons()).toHaveLength(0);
-    expect(page.element.textContent).toContain('历史记录（第 1 次）');
+    const history=page.element.querySelector<HTMLDetailsElement>('.swarm-attempt-history')!;
+    expect(history.querySelector('li')).toBeNull();
+    history.open=true;
+    await vi.waitFor(()=>expect(page.element.textContent).toContain('历史记录（第 1 次）'));
     expect(page.element.textContent).toContain('MISSING_HANDOFF');
 });
 
@@ -395,4 +398,107 @@ it('groups parallel DAG layers, collapses retried attempts in-place, mutes downs
     raiseBtn.click();
     await vi.waitFor(() => expect(change).toHaveBeenCalledTimes(1));
     expect(change.mock.calls[0]![0]).toMatchObject({kind: 'retry', invocationId: 'c2', tokenBudgetLimit: 600000});
+});
+
+it('limits rendered choices while searching all 10,000 rooms and retaining the selected identity', async () => {
+    const {RoomChainPlanForm}=await import('../src/rooms/chain-plan');
+    const rooms=Array.from({length:10_000},(_,i)=>({id:String(i),title:`Review ${i}`}));
+    rooms[0]!.title=rooms[1]!.title='Duplicate';
+    const listRooms=vi.fn(async()=>rooms),preview=vi.fn();
+    const form=await RoomChainPlanForm.open({listRooms,roomTargets:async()=>[]},'root',preview);
+    const field=form.element.querySelector('fieldset')!;
+    const select=field.querySelector('select')!,search=field.querySelector<HTMLInputElement>('[type=search]')!;
+    expect(select.options).toHaveLength(51);
+    expect(select.options[1]?.label).toBe('Duplicate · 0');
+    field.querySelector<HTMLButtonElement>('.swarm-stage-card__picker button')!.click();
+    expect(select.options).toHaveLength(101);
+    search.value='REVIEW 9999';search.dispatchEvent(new Event('input'));
+    expect(select.options).toHaveLength(2);
+    select.value='9999';select.dispatchEvent(new Event('change'));
+    search.value='';search.dispatchEvent(new Event('input'));
+    expect(select.value).toBe('9999');
+    expect(listRooms).toHaveBeenCalledOnce();
+});
+
+it('refreshes the run index once after an archive receipt and coalesces changes while writing',async()=>{
+    const run={runId:'run',branchId:'branch',title:'Review',createdAt:1};
+    const listRuns=vi.fn().mockResolvedValueOnce({runs:[run],legacyRuns:[]}).mockResolvedValue({runs:[],legacyRuns:[]});
+    const change=vi.fn(async()=>({operationId:'op',...run}));
+    const page=new RoomChainPage({projectId:'root',title(){},open:vi.fn(),backend:{
+        roomWorkflows:{listRuns,change} as unknown as import('@nestos/app-contracts/services').RoomWorkflowOperatorPort,
+        roomChains:vi.fn(),changeRoomChain:vi.fn(),listRooms:vi.fn(),readRoom:vi.fn(),roomTargets:vi.fn(),
+    }});
+    const panel=document.createElement('div');
+    try {
+        await page.mount(panel);
+        panel.querySelector<HTMLButtonElement>('[data-action=archive]')!.click();
+        for (let i=0;i<1000;i++) page.invalidate();
+        await vi.waitFor(()=>expect(listRuns).toHaveBeenCalledTimes(2));
+        expect(panel.textContent).not.toContain(run.title);
+        expect(change).toHaveBeenCalledOnce();
+    } finally {await page.destroy();}
+});
+
+it('coalesces a burst of workflow invalidations, respects the latest filter and stops when hidden', async()=>{
+    const {WorkflowFamilyList}=await import('../src/rooms/workflow-family');
+    type Api=import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
+    let release!:(value:{runs:[]})=>void;
+    const listRuns=vi.fn<Api['listRuns']>().mockImplementationOnce(()=>new Promise(resolve=>{release=resolve;}))
+        .mockResolvedValue({runs:[]});
+    const list=new WorkflowFamilyList({listRuns} as unknown as Api,vi.fn(),vi.fn());
+    list.show('root');
+    for (let i=0;i<10000;i++) list.invalidate('root');
+    const select=list.element.querySelector('select')!;
+    select.value='running';select.dispatchEvent(new Event('change'));
+    expect(listRuns).toHaveBeenCalledOnce();
+    release({runs:[]});
+    await vi.waitFor(()=>expect(listRuns).toHaveBeenCalledTimes(2));
+    expect(listRuns.mock.calls[1]![0]).toMatchObject({status:'running',projectId:'root'});
+    list.show();
+    list.invalidate('root');
+    expect(listRuns).toHaveBeenCalledTimes(2);
+});
+
+it('reuses a pending archive operation across refresh and releases it after the actual receipt',async()=>{
+    const run={runId:'run',branchId:'branch',title:'Review',createdAt:1};
+    const listRuns=vi.fn().mockResolvedValue({runs:[run],legacyRuns:[]});
+    const change=vi.fn().mockRejectedValueOnce({code:'ETIMEOUT',outcome:'unknown'}).mockImplementation(async request=>request);
+    const page=new RoomChainPage({projectId:'root',title(){},open:vi.fn(),backend:{
+        roomWorkflows:{listRuns,change} as unknown as import('@nestos/app-contracts/services').RoomWorkflowOperatorPort,
+        roomChains:vi.fn(),changeRoomChain:vi.fn(),listRooms:vi.fn(),readRoom:vi.fn(),roomTargets:vi.fn(),
+    }});
+    const panel=document.createElement('div');
+    const archive=()=>panel.querySelector<HTMLButtonElement>('[data-action=archive]')!.click();
+    try {
+        await page.mount(panel);
+        archive();
+        await vi.waitFor(()=>expect(panel.textContent).toContain('ETIMEOUT'));
+        expect(page.canAutoClose()).toBe(false);
+        await page.activate();
+        expect(change).toHaveBeenCalledOnce();
+        archive();
+        await vi.waitFor(()=>expect(page.canAutoClose()).toBe(true));
+        expect(change).toHaveBeenCalledTimes(2);
+        expect(change.mock.calls[1]![0]).toEqual(change.mock.calls[0]![0]);
+    } finally {await page.destroy();}
+});
+
+it('releases the legacy continue operation only after a successful receipt',async()=>{
+    const run={id:'run',title:'Review',updatedAt:1,admitted:false,stages:[]};
+    const changeRoomChain=vi.fn().mockRejectedValueOnce({code:'ETIMEOUT',outcome:'unknown'}).mockResolvedValue({...run,admitted:true});
+    const page=new RoomChainPage({projectId:'root',chainId:'run',title(){},open:vi.fn(),backend:{
+        roomChains:async()=>({kind:'read',run}),changeRoomChain,listRooms:vi.fn(),readRoom:vi.fn(),roomTargets:vi.fn(),
+    }});
+    const panel=document.createElement('div');
+    const resume=()=>[...panel.querySelectorAll('button')].find(button=>button.textContent==='继续此阶段')!.click();
+    try {
+        await page.mount(panel);
+        resume();
+        await vi.waitFor(()=>expect(panel.textContent).toContain('ETIMEOUT'));
+        expect(page.canAutoClose()).toBe(false);
+        resume();
+        await vi.waitFor(()=>expect(page.canAutoClose()).toBe(true));
+        expect(changeRoomChain).toHaveBeenCalledTimes(2);
+        expect(changeRoomChain.mock.calls[1]![0]).toEqual(changeRoomChain.mock.calls[0]![0]);
+    } finally {await page.destroy();}
 });

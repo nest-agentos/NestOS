@@ -435,12 +435,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         }
 
         if (strategyType === 'calendar') {
-            const {CalendarWorkbench} = await import('./calendar');
+            const {CalendarWorkbench, createCalendarAiHandler} = await import('./calendar');
             const toolbox = await backend.toolboxView(); own(() => toolbox.dispose());
             const files = await vfs.openFileSystem(workspaceRoot(wsConfig.workspaceName));
+            const askAI = createCalendarAiHandler(services, backend, options.ui.prepareChatSubmission, handleNavigationRequest);
             const module = createPageWindows({sidebar: sidebarEl, editor: editorEl, title: translate('calendar.title'), windows: windowBinding, initialResource,
                 titleFor: path => `${translate('calendar.title')}${path.split('/')[1] ? ' · ' + path.split('/')[1] : ''}`,
-                selected: path => selectionHistory(elementId, path, 'push'), create: host => new CalendarWorkbench({...host, files, showNavigationTitle: false,
+                selected: path => selectionHistory(elementId, path, 'push'), create: host => new CalendarWorkbench({...host, files, showNavigationTitle: false, askAI,
                 sourceNames: async () => Object.fromEntries((await toolbox.resources.toolPackages?.connections?.snapshot())?.connections.map(connection => [connection.id, connection.name]) ?? []),
                 scanners: () => handleNavigationRequest({target: 'twin', resourceId: '/sources'})})});
             own(module.dispose); await module.workbench.start(); managerCache.set(elementId, module.workbench);
@@ -595,7 +596,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return module.workbench;
         }
 
-        const { workspaceName: _workspaceName, plugins, mentionScope, supportedFileTypes, showFileExtensions, ...uiPassThrough } = wsConfig;
+        const { workspaceName: _workspaceName, plugins, mentionScope, supportedFileTypes, showFileExtensions, fileFavorites, ...uiPassThrough } = wsConfig;
 
         const fileTypes: FileTypeDefinition[] = (supportedFileTypes ?? [])
             .map(id => getFileTypeDef(id))
@@ -642,7 +643,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const preparedNavigation = wsConfig.slug === 'notes' ? startupNotesNavigation : undefined;
         if (wsConfig.slug === 'notes') startupNotesNavigation = undefined;
         const navigation = !initialResource && !wsConfig.files && ['standard', 'agent'].includes(strategyType)
-            ? preparedNavigation ?? await backend.navigationView({root: workspaceRoot(wsConfig.workspaceName), scope: elementId}) : undefined;
+            ? preparedNavigation ?? await backend.navigationView({root: workspaceRoot(wsConfig.workspaceName), scope: elementId, fileFavorites}) : undefined;
         if (navigation) uiDocs.seed(navigation.documents);
         const [files, uiPersistence, workbenchState] = await Promise.all([
             navigation ? {...navigation.files, fs: withInitialDirectory(navigation.files.fs, navigation.directory)} : filesForWorkspace(wsConfig),
@@ -652,6 +653,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services)
             : undefined;
         const manager = new Workbench({
+            favoriteDocuments: fileFavorites ? backend : undefined,
+            initialFavorites: navigation?.documents[elementId + '.favorites'],
             documentOcr: strategyType === 'standard' && !wsConfig.readOnly ? ocr : undefined,
             virtualViews: games?.virtualViews,
             sidebarContainer: sidebarEl,
@@ -992,6 +995,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         timestamp: Date.now(),
                     }));
                 }
+                if (!req.resourceId && isProjectWorkspace(targetWsId) && window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches)
+                    return showWorkspaceNavigation(targetWsId, true);
                 const resourceId = req.resourceId ?? (isProjectWorkspace(targetWsId) ? '/' : undefined);
                 updateHistory(targetWsId, resourceId ?? null, 'push');
                 await performNavigation(targetWsId, resourceId, req.target, undefined, req.options?.newTab?{newTab:true}:undefined, failOnError, source);
@@ -1019,6 +1024,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const retainedNavTypes = new Set<WorkspaceConfig['type']>(['kanban', 'calendar', 'mail', 'twin', 'toolbox', 'settings']);
     const navigateWorkspace = async (targetId: string): Promise<void> => {
         rememberCurrentPage();
+        if (isProjectWorkspace(targetId) && window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches)
+            return showWorkspaceNavigation(targetId, true);
         const lastId = entryResource(targetId);
         const type = workspaces.find(workspace => workspace.elementId === targetId)?.type;
         const retained = retainedNavTypes.has(type) && managerCache.has(targetId);
@@ -1028,12 +1035,12 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         updateHistory(targetId, lastId, 'push', mobileView);
         await performNavigation(targetId, retained ? undefined : lastId ?? undefined);
     };
-    const showWorkspaceNavigation = async (workspaceId: string): Promise<void> => {
+    const showWorkspaceNavigation = async (workspaceId: string, entry = false): Promise<void> => {
         rememberCurrentPage();
         if (visibleWorkspaceId !== workspaceId) await performNavigation(workspaceId);
         if (closed) return;
         const layout = document.getElementById(workspaceId)?.querySelector<HTMLElement>('.mm-layout');
-        const manager = managerCache.get(workspaceId); manager?.expandNavigation?.();
+        const manager = managerCache.get(workspaceId); manager?.expandNavigation?.(entry);
         revealWorkspaceNavigation(layout); updateHistory(workspaceId, null, 'push', 'list'); rememberCurrentPage();
         await manager?.setNavigationVisible?.(true);
     };
@@ -1086,7 +1093,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) cleanupFns.push(installStartPage(workspaces, navigationSignal, id => {void navigateWorkspace(id);}));
     const initialRoute = parseWorkspaceHash(location.hash, resolvedDefault);
     const initWs = resolveTarget(initialRoute.slug, initialRoute.resource);
-    const initialLoad = performNavigation(initWs, initialRoute.resource, initialRoute.slug);
+    const mobileRoot = initialMobile && isProjectWorkspace(initWs) && initialRoute.resource === '/';
+    const initialLoad = performNavigation(initWs, mobileRoot ? undefined : initialRoute.resource, initialRoute.slug);
     const initialRevision = navigationRevision;
     options.onShellReady?.();
     await initialLoad;
@@ -1112,9 +1120,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
             if (layout && ['list', 'detail'].includes(presentation.mobileView ?? '')) layout.dataset.mobileView = presentation.mobileView;
         }
-        const mobileList = initialMobile && (!initialRoute.resource
-            || initialRoute.slug === 'workbench' && initialRoute.resource === '/');
+        const mobileList = initialMobile && (!initialRoute.resource || mobileRoot);
         if (mobileList) {
+            if (isProjectWorkspace(initWs) && !options.recovery) managerCache.get(initWs)?.expandNavigation?.(true);
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
             if (layout) layout.dataset.mobileView = 'list';
         }

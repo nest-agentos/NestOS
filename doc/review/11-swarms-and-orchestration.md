@@ -21,7 +21,7 @@
 2. **编排调度。** `room.workflow` 通过持久 Effect 推进分支，应用的路由器依据依赖和信号计算可运行节点，Node 宿主仓库保存计划、调用和证据。定义存为确认后的 Playbook/计划，Run 表示一次执行，Branch 表示独立演化，Invocation 和 attemptSeq 区分节点的实际尝试。
 3. **阶段拓扑。** 基础依赖保持 DAG。`REVISE` 通过事先允许且有上限的回边产生新尝试。结构化列表可以动态扇出，扇入按全成功、阈值或带告警部分成功策略归约。有争议的证据进入审查。确定性节点可核对引用，子编排与外部绑定经过版本和授权确认。
 
-[讨论程序](../../backend/app-core/src/rooms/program.ts) · [编排程序](../../backend/app-core/src/rooms/workflow-program.ts) · [路由规则](../../backend/app-core/src/rooms/workflow-routing.ts) · [工作流仓库](../../apps/node-host/src/storage/room-workflow-store.ts)
+[讨论程序](../../backend/app-core/src/rooms/program.ts) · [编排程序](../../backend/app-core/src/rooms/workflow-program.ts) · [路由规则](../../libraries/llm-swarm/src/workflow-routing.ts) · [工作流仓库](../../apps/node-host/src/storage/room-workflow-store.ts)
 
 ## 一次阶段交接怎样完成
 
@@ -45,7 +45,7 @@ sequenceDiagram
     end
 ```
 
-黑板把论断、证据、待解问题、决定、已证伪路径和人工覆盖保存为带来源的条目，正文和原文可以按摘要与行号核对。收口角色先提交黑板，再通过独立命令发出 `PASS`、`REVISE`、`BLOCKED` 或 `PROPOSE_SUBPLAN`。控制信号绑定已发布快照和当前调用。正文、最后一条发言和缺少控制回执的快照均不足以推进下游。 [两阶段收口与故障窗口](../design/multi-swarm-m0-review.md#契约与所有权) · [上下文编译](../../backend/app-core/src/rooms/context-compiler.ts)
+黑板把论断、证据、待解问题、决定、已证伪路径和人工覆盖保存为带来源的条目，正文和原文可以按摘要与行号核对。收口角色先提交黑板，再通过独立命令发出 `PASS`、`REVISE`、`BLOCKED` 或 `PROPOSE_SUBPLAN`。控制信号绑定已发布快照和当前调用。正文、最后一条发言和缺少控制回执的快照均不足以推进下游。 [两阶段收口与故障窗口](../design/multi-swarm-m0-review.md#契约与所有权) · [上下文编译](../../libraries/llm-swarm/src/context-compiler.ts)
 
 ## 失败、人工纠偏与成本
 

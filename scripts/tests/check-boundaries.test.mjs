@@ -20,6 +20,17 @@ test('Kanban consumes Session observations and execution mechanisms reject busin
     assert.equal(dependencyError('@nestos/kanban','@nestos/vfs-core'),undefined);
 });
 
+test('app-core consumes only the portable OCR protocol', () => {
+    const ocr = pkg('ocr');
+    ocr.exports['./protocol'] = './src/protocol.ts';
+    const check = specifier => importError(core, core.dir + '/src/configuration/ocr-service.ts', specifier, [core, ocr]);
+    assert.equal(manifestDependencyError(core.name, ocr.name), undefined);
+    assert.equal(check('@nestos/ocr/protocol'), undefined);
+    assert.match(check('@nestos/ocr'), /portable OCR protocol/);
+    assert.match(check('@nestos/ocr/review'), /portable OCR protocol/);
+    assert.ok(dependencyError('@nestos/digital-twin', ocr.name));
+});
+
 test('digital twin uses separate application adapters and shared contracts', () => {
     const domain = pkg('digital-twin'), view = pkg('digital-twin-ui');
     assert.equal(dependencyError(core.name, domain.name), undefined);
@@ -135,6 +146,12 @@ test('image-parser keeps VFS optional and outside the root and UI entries', () =
     for (const entry of ['src/index.ts', 'src/ui.ts'])
         assert.match(importError(image, resolve(image.dir, entry), '@nestos/vfs-core', packages), /optional vfs entry/);
     assert.equal(importError(image, resolve(image.dir, 'src/vfs.ts'), '@nestos/vfs-core', packages), undefined);
+});
+
+test('workbench controls share ui-common without a reverse or host dependency', () => {
+    assert.equal(dependencyError('@nestos/workbench-ui', '@nestos/ui-common'), undefined);
+    assert.match(dependencyError('@nestos/ui-common', '@nestos/workbench-ui'), /dependency-free/);
+    assert.match(dependencyError('@nestos/workbench-ui', '@nestos/app-shell'), /accepts only/);
 });
 
 test('standalone vfs-ui shares the UI foundation without importing host packages', () => {
@@ -339,4 +356,13 @@ test('Git delivery owns repository rules without depending on application or exe
     for(const target of ['common','vfs-core','tools'])assert.equal(dependencyError('@nestos/git-delivery','@nestos/'+target),undefined);
     for(const target of ['app-core','app-shell','llm-session','llm-flow','durable-kernel','kernel-adapters','kanban'])assert.match(dependencyError('@nestos/git-delivery','@nestos/'+target),/Git rules|execution through ports/);
     assert.equal(dependencyError('@nestos/app-core','@nestos/git-delivery'),undefined);
+});
+
+test('swarm orchestration accepts only local policies and injected host capabilities', () => {
+    const swarm = pkg('llm-swarm');
+    for (const code of ["import 'node:fs'", "import 'some-driver'", "import '@nestos/app-core'", 'window.location', 'let current: Window'])
+        assert.equal(inspect(swarm, code).length, 1, code);
+    assert.deepEqual(inspect(swarm, "import './contracts'; type Window = {limit:number}; let part: Window"), []);
+    assert.equal(inspect(swarm, 'type Window = string; globalThis.Window').length, 1);
+    assert.equal(dependencyError(core.name, swarm.name), undefined);
 });

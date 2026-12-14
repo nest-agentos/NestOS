@@ -139,6 +139,10 @@
 	path = mcp/codemcp
 	url = https://github.com/nest-agentos/codemcp.git
 	branch = main
+[submodule "libraries/llm-swarm"]
+	path = libraries/llm-swarm
+	url = git@github.com:nest-agentos/llm-swarm.git
+	branch = main
 [submodule "libraries/ocr"]
 	path = libraries/ocr
 	url = git@github.com:nest-agentos/ocr.git

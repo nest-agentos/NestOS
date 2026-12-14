@@ -1,7 +1,7 @@
 import type {RunnableNode,SubPlanSpec} from '@nestos/app-contracts/services';
 import type {WorkflowTurn} from './workflow-tools';
 import {fail} from './rules';
-import {validateWorkflowGraph} from './workflow-routing';
+import {validateWorkflowGraph} from '@nestos/llm-swarm';
 
 export const coordinatorTools=['list_swarms','list_playbooks','propose_chain_plan'] as const;
 type Option={id:string;plan:SubPlanSpec};
@@ -32,6 +32,6 @@ export function proposeWorkflow(turn:WorkflowTurn,op:string,options:readonly Opt
     })}:option.plan;
     validateWorkflowGraph(plan);
     const receipt=turn.db.publishDrafts(op+'-proposal',turn.row,turn.author,[{entryId:'proposal-'+turn.row.invocationId,
-        kind:'decision',title:option.plan.title,body:reason,citations:[]}],[turn.transcriptSha]);
+        kind:'decision',title:option.plan.title,body:reason,citations:[]}],[]);
     return turn.db.submitControlSignal(op+'-hold',turn.row,{signal:'PROPOSE_SUBPLAN',blackboardCommitId:receipt.snapshotId,subPlanDraft:plan});
 }

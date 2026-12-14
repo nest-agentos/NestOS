@@ -1,9 +1,12 @@
+import {WorkflowEvents} from './room-workflow-events';
+import {WorkflowWakes} from './room-workflow-wakes';
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
-import {insertWorkflowSubplan,reduceWorkflowBoards,scatterItems,scatterOutcome,checkRevision, type RevisionApproval, allocateWorkflowNode, workflowDescendants, readyWorkflowNodes, routeWorkflowSignal, validateWorkflowGraph, type WorkflowAllocation, type WorkflowModelInput, type WorkflowExchange} from '@nestos/app-core';
-import {reviewWorkflowSnapshot} from './room-workflow-view';
+import {validateWorkflowAcceptance,insertWorkflowSubplan,reduceWorkflowBoards,scatterItems,scatterOutcome,checkRevision, type RevisionApproval, allocateWorkflowNode, workflowDescendants, readyWorkflowNodes, routeWorkflowSignal, validateWorkflowGraph, type WorkflowAllocation, type WorkflowModelInput, type WorkflowExchange} from '@nestos/app-core';
+import {mergePendingRevision,pendingRevision,retireAttempts} from './room-workflow-revisions';
+import {publicWorkflowEntry,sourceOwner} from './room-workflow-sources';
 import {inheritWorkflowCut} from './room-workflow-fork';
-import {workflowView} from './room-workflow-view';
+import {reviewWorkflowSnapshot,workflowView} from './room-workflow-view';
 import {WorkflowModelLimits} from './room-workflow-limits';
 import {privateDirectory} from '../runtime/paths';
 import type {WorkflowSeed,WorkflowSessionBinding,WorkflowSessionCard,WorkflowRunCursor, WorkflowRunSummary,WorkflowRunFilter,BlackboardEntry, NodeInvocation, NodeStatus, SubPlanSpec} from '@nestos/app-contracts/services';
@@ -42,9 +45,13 @@ export interface WorkflowAttempt {
 export class SqliteRoomWorkflowStore {
     readonly blobs: RoomWorkflowBlobs;
     readonly board: WorkflowBlackboard;
+    readonly wakes:WorkflowWakes;
+    readonly events:WorkflowEvents;
     readonly replay:WorkflowReplay;
     private constructor(private readonly db: WorkflowDatabase, directory: string, readonly audit:WorkflowAudit,private readonly projectId:string,readonly limits:WorkflowModelLimits,retentionMs:number) {
         this.board = new WorkflowBlackboard(db);
+        this.wakes=new WorkflowWakes(db);
+        this.events=new WorkflowEvents(db,this.board);
         this.blobs = new RoomWorkflowBlobs(db,directory);
         this.replay=new WorkflowReplay(db,this.blobs,audit,retentionMs);
     }
@@ -71,14 +78,30 @@ export class SqliteRoomWorkflowStore {
         } catch (error) {db.close(); throw error;}
     }
     close(): void {this.db.close();this.limits.close();}
-    admitModel(op:string,invocation:string,provider:string,model:string,amount:number) {
-        const exhausted=this.db.prepare(`SELECT 1 FROM node_invocations i JOIN chain_branches b USING(branch_id)
+    admitModel(op:string,invocation:string,provider:string,model:string,amount:number):boolean|'settled' {
+        const receipt=this.db.prepare(`SELECT assigned.invocation_id,assigned.amount,assigned.settled,assigned.root_run_id,
+            r.root_run_id AS expected,l.spent>=l.token_limit AS exhausted FROM node_invocations i JOIN chain_branches b USING(branch_id)
             JOIN chain_runs r USING(run_id) JOIN budget_ledger l USING(root_run_id)
-            WHERE i.invocation_id=? AND l.spent>=l.token_limit AND NOT EXISTS (SELECT 1 FROM budget_reservations WHERE op=?)`).get(invocation,op);
-        if (exhausted) {this.limits.withdraw(this.projectId,invocation);return fail('BUDGET_EXCEEDED');}
+            LEFT JOIN budget_reservations assigned ON assigned.op=? WHERE i.invocation_id=?`).get(op,invocation) as
+            {invocation_id:string|null;amount:number|null;settled:number|null;root_run_id:string|null;expected:string;exhausted:number}|undefined;
+        if (receipt && receipt.amount!==null) {
+            if (receipt.amount!==amount || receipt.root_run_id!==receipt.expected ||
+                receipt.invocation_id!==null && receipt.invocation_id!==invocation) return fail('WORKFLOW_RATE_IDENTITY_CHANGED');
+            if (receipt.settled) {
+                this.limits.verifyReceipt(this.projectId,op,invocation,provider,model);
+                return 'settled';
+            }
+        } else if (receipt?.exhausted) {
+            this.limits.withdraw(this.projectId,invocation);
+            return fail('BUDGET_EXCEEDED');
+        }
         return this.limits.admit(this.projectId,op,invocation,provider,model,amount);
     }
-    releaseModel(op:string,used?:number) {this.limits.release(this.projectId,op,used);}
+    releaseModel(op:string,used?:number|'undispatched') {
+        // A competing worker could already own the accepted reservation for this operation.
+        if (used==='undispatched' && this.db.prepare('SELECT 1 FROM budget_reservations WHERE op=?').get(op)) return;
+        this.limits.release(this.projectId,op,used);
+    }
     rateWaiting() {return this.limits.waiting(this.projectId);}
 
     /** Domain writes and the idempotency receipt share one immediate transaction. */
@@ -95,6 +118,14 @@ export class SqliteRoomWorkflowStore {
             const result = apply();
             this.db.prepare('UPDATE operation_intents SET receipt=? WHERE operation_id=?').run(JSON.stringify(result),operationId);
             return result;
+        });
+    }
+
+    private command<T>(branch:string,operationId:string,request:unknown,apply:()=>T) {
+        return this.mutate(operationId,request,()=>{
+            const receipt=apply();
+            this.wakes.enqueue(operationId,branch);
+            return receipt;
         });
     }
 
@@ -189,7 +220,7 @@ export class SqliteRoomWorkflowStore {
     }
 
     appendStage(command:AppendStage,plan:SubPlanSpec,actor:string) {
-        return this.mutate(command.operationId,['appendStage',command],()=>{
+        return this.command(command.branchId,command.operationId,['appendStage',command],()=>{
             const {runId,branchId,roomId,revision}=command,prior=workflowView(this.db,runId,branchId);
             const link=this.roomLink(roomId),document=this.roomDocument(roomId);
             if (link?.runId!==runId || link.branchId!==branchId || link.lifecycleMode!=='interactive' || !document)
@@ -230,7 +261,7 @@ export class SqliteRoomWorkflowStore {
                 return fail('ROOM_CUT_CHANGED');
             this.checkSnapshot(runId,branchId,snapshotId);
             const plan=interactivePlan(origin.room.settings);
-            this.db.prepare('INSERT INTO chain_branches VALUES(?,?,?,?)').run(newBranchId,runId,branchId,snapshotId);
+            this.db.prepare('INSERT INTO chain_branches(branch_id,run_id,parent_branch_id,fork_snapshot_id) VALUES(?,?,?,?)').run(newBranchId,runId,branchId,snapshotId);
             branchPlan(this.db,newBranchId,plan,digest(plan));
             inheritWorkflowCut(this.db,this.board,branchId,newBranchId,snapshotId,true);
             const cut=workflowView(this.db,runId,newBranchId).snapshots;
@@ -258,6 +289,7 @@ export class SqliteRoomWorkflowStore {
                 .run(branch,binding.sessionId,binding.branch,binding.epoch);
             if (evidenceIds.length || inputs.length) this.importEvidence(run,branch,evidenceIds,inputs);
             const view = workflowView(this.db,run,branch);
+            if (!discussion || discussion.room.active?.id===op) this.wakes.enqueue(op,branch,discussion?.room.id);
             if (discussion) this.startDiscussion(run,branch,view,discussion);
             else for (const node of readyWorkflowNodes(view)) this.schedule(run,branch,node);
             return {runId:run,branchId:branch};
@@ -281,9 +313,9 @@ export class SqliteRoomWorkflowStore {
                 JOIN node_invocations i USING(invocation_id) LEFT JOIN branch_validity v ON v.branch_id=i.branch_id AND v.entry_id=e.entry_id
                 WHERE e.entry_id=? AND i.node_id!='$input' AND json_extract(e.entry,'$.kind')='evidence' AND v.status IS NULL LIMIT 2`).all(id) as {entry:string;snapshot_id:string}[];
             if (rows.length!==1) return fail('EVIDENCE_NOT_UNIQUE_OR_VISIBLE');
-            const refs=this.db.prepare('SELECT digest FROM blob_refs WHERE owner_id=?').all(rows[0]!.snapshot_id) as {digest:string}[];
-            for (const ref of refs) blobs.add(ref.digest);
-            return JSON.parse(rows[0]!.entry) as BlackboardEntry;
+            const entry=publicWorkflowEntry(this.db,rows[0]!.entry);
+            for (const sha of entry.provenance.sourceBlobShas ?? []) blobs.add(sha);
+            return entry;
         });
         for (const input of inputs) {
             blobs.add(input.sha);
@@ -321,7 +353,7 @@ export class SqliteRoomWorkflowStore {
     }
 
     cancelWorkflow(op: string, run: string, branch: string, invocation?: string) {
-        return this.mutate(op,['cancel',run,branch,invocation], () => {
+        return this.command(branch,op,['cancel',run,branch,invocation], () => {
             const view=workflowView(this.db,run,branch);
             const sender=view.invocations.find(row=>row.invocationId===invocation);
             if (invocation && !sender) return fail('WORKFLOW_INVOCATION_NOT_FOUND');
@@ -337,7 +369,7 @@ export class SqliteRoomWorkflowStore {
     }
 
     retryWorkflow(op: string, run: string, branch: string, invocation: string, tokenBudgetLimit?: number) {
-        return this.mutate(op,['retry',run,branch,invocation,tokenBudgetLimit ?? null], () => {
+        return this.command(branch,op,['retry',run,branch,invocation,tokenBudgetLimit ?? null], () => {
             const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
             if (!row || row.inherited || row.scopeTag || row.errorCode==='EXTERNAL_RECEIPT_UNKNOWN' || row.status!=='blocked') return fail('INVOCATION_NOT_RETRYABLE');
             const current=this.db.prepare('SELECT allocated_seq FROM node_slots WHERE branch_id=? AND node_id=? AND scope_tag=?')
@@ -357,14 +389,15 @@ export class SqliteRoomWorkflowStore {
     }
 
     approveWorkflow(op: string, run: string, branch: string, invocation: string, snapshot: string, digest: string) {
-        return this.mutate(op,['approve',run,branch,invocation,snapshot,digest], () => {
+        return this.command(branch,op,['approve',run,branch,invocation,snapshot,digest], () => {
             const view = workflowView(this.db,run,branch);
             const row = view.invocations.find(item => item.invocationId===invocation);
             if (row?.errorCode==='REDUCER_CONFLICT') return fail('UNRESOLVED_REDUCER_CONFLICT');
             if (!row || row.proposedPlan || row.status!=='waiting_approval' || view.confirmDigest!==digest) return fail('CHECKPOINT_CHANGED');
             if (row.reviewSnapshotId!==snapshot) return fail('SNAPSHOT_CHANGED');
             this.approveRevisionIfHeld(invocation);
-            this.db.prepare("UPDATE node_invocations SET status='queued' WHERE invocation_id=?").run(invocation);
+            this.db.prepare(`UPDATE node_invocations SET status='queued',
+                error_code=CASE WHEN error_code='CRITICAL_BLOCKER' THEN NULL ELSE error_code END WHERE invocation_id=?`).run(invocation);
             return {invocationId:invocation};
         });
     }
@@ -397,11 +430,12 @@ export class SqliteRoomWorkflowStore {
     private schedule(runId: string, branchId: string, allocation: WorkflowAllocation) {
         if (this.db.prepare('SELECT 1 FROM canceled_nodes WHERE branch_id=? AND node_id=?').get(branchId,allocation.nodeId)) return;
         const seed=this.db.prepare("SELECT head FROM node_slots WHERE branch_id=? AND node_id='$input' AND scope_tag=''").get(branchId) as {head:string}|undefined;
-        if (seed && !allocation.pinnedSnapshotIds.includes(seed.head)) {
+        if (allocation.includeOriginal!==false && seed && !allocation.pinnedSnapshotIds.includes(seed.head)) {
             allocation.pinnedSnapshotIds.unshift(seed.head);
             const rows=this.db.prepare('SELECT entry_id FROM blackboard_entries WHERE snapshot_id=? ORDER BY entry_id').all(seed.head) as {entry_id:string}[];
             allocation.pinnedEntryIds.push(...rows.map(row=>row.entry_id));
         }
+        retireAttempts(this.db,branchId,allocation.nodeId,'');
         const row = this.allocate({...allocation, runId, branchId, scopeTag:''});
         const conflict=this.db.prepare(`SELECT 1 FROM chain_runs r JOIN chain_branches b USING(run_id) LEFT JOIN workflow_branch_plans p USING(branch_id),
             json_each(coalesce(p.plan,r.plan),'$.nodes') n JOIN visible_workflow_boards v ON v.branch_id=b.branch_id AND v.node_id=json_extract(n.value,'$.nodeId')
@@ -462,6 +496,7 @@ export class SqliteRoomWorkflowStore {
             return;
         }
         for (const item of items) {
+            retireAttempts(this.db,row.branchId,row.nodeId,item.scopeTag);
             const child=this.allocate({...row,scopeTag:item.scopeTag,pinnedSnapshotIds:[...row.pinnedSnapshotIds],pinnedEntryIds:[...row.pinnedEntryIds]});
             this.db.prepare('INSERT INTO workflow_scopes VALUES(?,?,?,?)').run(child.invocationId,row.invocationId,item.scopeTag,item.task);
             this.db.prepare("UPDATE node_invocations SET status='queued' WHERE invocation_id=?").run(child.invocationId);
@@ -473,8 +508,10 @@ export class SqliteRoomWorkflowStore {
         const ids=new Set(this.db.prepare('SELECT invocation_id FROM workflow_scopes WHERE owner_id=?').all(row.invocationId)
             .map(r=>(r as {invocation_id:string}).invocation_id));
         const children=all.filter(i=>ids.has(i.invocationId));
-        if (!children.length || children.some(i=>!['completed','blocked','canceled'].includes(i.status))) return;
-        const passed=children.filter(i=>i.status==='completed'),outcome=scatterOutcome(policy,children.length,passed.length);
+        if (!children.length || children.some(i=>!['completed','partial_completed','blocked','canceled'].includes(i.status))) return;
+        const passed=children.filter(i=>i.status==='completed' || i.status==='partial_completed');
+        const threshold=scatterOutcome(policy,children.length,passed.length);
+        const outcome=threshold==='completed' && passed.some(i=>i.status==='partial_completed')?'partial_completed':threshold;
         if (outcome==='blocked') {
             this.db.prepare("UPDATE node_invocations SET status='blocked',error_code='SCATTER_THRESHOLD_MISSED' WHERE invocation_id=?").run(row.invocationId);
             return;
@@ -519,7 +556,7 @@ export class SqliteRoomWorkflowStore {
             if (row?.status!=='running') return fail('STALE_INVOCATION');
             const route=routeWorkflowSignal(view,row,JSON.parse(record.signal),0,true);
             if (!route.allocation) return fail('INVALID_REVISION_EDGE');
-            this.schedule(run,branch,route.allocation);
+            this.revise(row,route.allocation);
             this.db.prepare("UPDATE node_invocations SET status='completed',error_code=NULL WHERE invocation_id=?").run(invocation);
             this.db.prepare('UPDATE revision_approvals SET applied=1 WHERE invocation_id=?').run(invocation);
             return true;
@@ -539,14 +576,14 @@ export class SqliteRoomWorkflowStore {
     }
 
     forkWorkflow(op:string,run:string,branch:string,snapshot:string,target:string,actor:string) {
-        return this.mutate(op,['fork',run,branch,snapshot,target],()=>{
+        return this.command(target,op,['fork',run,branch,snapshot,target],()=>{
             this.checkSnapshot(run,branch,snapshot);
             if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(target)) return fail('INVALID_BRANCH_ID');
             if (this.db.prepare('SELECT 1 FROM chain_branches WHERE branch_id=?').get(target)) return fail('BRANCH_ALREADY_EXISTS');
             const origin=workflowView(this.db,run,branch);
             const frozen=this.db.prepare(`SELECT plan,confirm_digest FROM snapshot_confirmations JOIN snapshot_plan_versions USING(confirm_digest)
                 WHERE snapshot_id=? AND run_id=?`).get(snapshot,run) as {plan:string;confirm_digest:string}|undefined;
-            this.db.prepare('INSERT INTO chain_branches VALUES(?,?,?,?)').run(target,run,branch,snapshot);
+            this.db.prepare('INSERT INTO chain_branches(branch_id,run_id,parent_branch_id,fork_snapshot_id) VALUES(?,?,?,?)').run(target,run,branch,snapshot);
             this.db.prepare('INSERT INTO workflow_branch_plans VALUES(?,?,?)').run(target,frozen?.plan ?? JSON.stringify(origin.plan),frozen?.confirm_digest ?? origin.confirmDigest);
             const point=inheritWorkflowCut(this.db,this.board,branch,target,snapshot);
             const view=workflowView(this.db,run,target),next=readyWorkflowNodes(view);
@@ -574,6 +611,9 @@ export class SqliteRoomWorkflowStore {
     readSource(run:string,branch:string,snapshot:string,sha:string,start:number,end:number) {
         this.checkSnapshot(run,branch,snapshot);
         if (end-start>=200) return fail('BLOB_LINE_RANGE');
+        const entries=this.db.prepare('SELECT entry FROM blackboard_entries WHERE snapshot_id=?').all(snapshot) as {entry:string}[];
+        if (!entries.some(r=>publicWorkflowEntry(this.db,r.entry).provenance.sourceBlobShas?.includes(sha)))
+            return fail('BLOB_NOT_REFERENCED');
         return this.blobs.fetchBlobLines(snapshot,sha,start,end,true);
     }
 
@@ -663,7 +703,8 @@ export class SqliteRoomWorkflowStore {
     }
     finishExternal(row:NodeInvocation,op:string,cap:number,result:{body?:string;sha?:string;code?:string}) {
         writeTransaction(this.db,()=>{
-            if (!this.db.prepare('UPDATE external_deliveries SET settled=1 WHERE op=? AND settled=0').run(op).changes) return;
+            if (!this.db.prepare('UPDATE external_deliveries SET settled=1 WHERE op=? AND invocation_id=? AND settled=0')
+                .run(op,row.invocationId).changes) return;
             this.settleBudget(op+'-usage',op,cap);
             this.audit.record(row,op+'-receipt','tool',{toolExchange:{name:'external_agent',input:{},output:result}});
             const current=this.turnState(row.roomId!);
@@ -672,14 +713,28 @@ export class SqliteRoomWorkflowStore {
                 return;
             }
             if (current.status!=='running' || current.phaseId!==row.phaseId) return;
-            const entry:BlackboardEntry={entryId:op,kind:result.code?'open_question':'evidence',status:'active',title:row.nodeId,
-                body:result.body ?? result.code!,citations:[],provenance:{nodeId:row.nodeId,invocationId:row.invocationId,
-                    runId:row.runId,branchId:row.branchId,attemptSeq:row.attemptSeq,authorId:'external_agent',authorType:'agent',
-                    createdAt:new Date().toISOString(),sourceBlobShas:result.sha?[result.sha]:[]}};
-            const {snapshotId}=this.publish(op,row,[entry],result.sha?[result.sha]:[]);
-            this.submitControlSignal(op+'-control',row,result.code?{signal:'BLOCKED',blackboardCommitId:snapshotId,blockerReasonCode:result.code}:
-                {signal:'PASS',blackboardCommitId:snapshotId});
+            // Roll back rejected publications to a savepoint while retaining the real remote receipt and charge.
+            try {writeTransaction(this.db,()=>this.publishExternal(row,op,result));}
+            catch (error) {this.rejectExternalPublication(row,error);}
         });
+    }
+
+    private rejectExternalPublication(row:NodeInvocation,error:unknown) {
+        const code=error instanceof Error && 'code' in error ? error.code : undefined;
+        if (code!=='WORKFLOW_INPUT_MISSING' && code!=='WORKFLOW_OUTPUT_INVALIDATED' &&
+            code!=='WORKFLOW_SLOT_UNSATISFIED' && code!=='WORKFLOW_SLOT_UNRESOLVED') throw error;
+        this.failTurn(row.invocationId,row.phaseId,code,false);
+    }
+
+    private publishExternal(row:NodeInvocation,op:string,result:{body?:string;sha?:string;code?:string}) {
+        const sourceBlobShas=result.sha?[result.sha]:[];
+        const entry:BlackboardEntry={entryId:op,kind:result.code?'open_question':'evidence',status:'active',title:row.nodeId,
+            body:result.body ?? result.code!,citations:[],provenance:{nodeId:row.nodeId,invocationId:row.invocationId,
+                runId:row.runId,branchId:row.branchId,attemptSeq:row.attemptSeq,authorId:'external_agent',authorType:'agent',
+                createdAt:new Date().toISOString(),sourceBlobShas}};
+        const {snapshotId}=this.publish(op,row,[entry],sourceBlobShas);
+        this.submitControlSignal(op+'-control',row,result.code?{signal:'BLOCKED',blackboardCommitId:snapshotId,blockerReasonCode:result.code}:
+            {signal:'PASS',blackboardCommitId:snapshotId});
     }
 
     confirmedPlan(revision:string) {
@@ -695,17 +750,19 @@ export class SqliteRoomWorkflowStore {
     }
     approveSubplan(command:Extract<import('@nestos/app-contracts/services').RoomWorkflowCommand,{kind:'approveSubplan'}>,child:SubPlanSpec,actorId:string) {
         const {runId,branchId,invocationId,snapshotId,operationId}=command;
-        return this.mutate(operationId,['subplan',command],()=>{
+        return this.command(branchId,operationId,['subplan',command],()=>{
             const view=workflowView(this.db,runId,branchId),row=view.invocations.find(i=>i.invocationId===invocationId);
             if (!row?.proposedPlan || row.status!=='waiting_approval' || row.reviewSnapshotId!==snapshotId ||
                 view.confirmDigest!==command.expectedConfirmDigest) return fail('CHECKPOINT_CHANGED');
             const parent=view.plan.nodes.find(n=>n.nodeId===row.nodeId)!;
+            const acceptance=this.acceptPublication(view.plan,row);
+            if (acceptance.outcome!=='accepted') return fail('WORKFLOW_SLOT_UNRESOLVED');
             const plan=insertWorkflowSubplan(view.plan,parent,child,invocationId),confirm=digest([view.confirmDigest,command.confirmDigest,invocationId]);
             this.db.prepare('INSERT INTO workflow_branch_plans VALUES(?,?,?) ON CONFLICT(branch_id) DO UPDATE SET plan=excluded.plan,confirm_digest=excluded.confirm_digest')
                 .run(branchId,JSON.stringify(plan),confirm);
             this.db.prepare("UPDATE node_invocations SET status='completed',error_code=NULL WHERE invocation_id=?").run(invocationId);
             for (const next of readyWorkflowNodes(workflowView(this.db,runId,branchId))) this.schedule(runId,branchId,next);
-            this.audit.record(row,operationId,'plan_revision',{actorId,confirmDigest:confirm});
+            this.audit.record(row,operationId,'plan_revision',{actorId,confirmDigest:confirm,acceptance});
             return {invocationId,confirmDigest:confirm};
         });
     }
@@ -718,7 +775,7 @@ export class SqliteRoomWorkflowStore {
     }
 
     approveRevision(command:RevisionApproval,plan:SubPlanSpec,actorId:string) {
-        return this.mutate(command.operationId,['revise-plan',command],()=>{
+        return this.command(command.branchId,command.operationId,['revise-plan',command],()=>{
             const {runId,branchId,invocationId,confirmDigest,snapshotId}=command,view=workflowView(this.db,runId,branchId);
             checkRevision(view,invocationId,command.planRevision!);
             const row=view.invocations.find(item=>item.invocationId===invocationId)!;
@@ -727,7 +784,8 @@ export class SqliteRoomWorkflowStore {
                 return fail('CHECKPOINT_CHANGED');
             this.db.prepare(`INSERT INTO workflow_branch_plans VALUES(?,?,?) ON CONFLICT(branch_id)
                 DO UPDATE SET plan=excluded.plan,confirm_digest=excluded.confirm_digest`).run(branchId,JSON.stringify(plan),confirmDigest);
-            this.db.prepare("UPDATE node_invocations SET status='queued' WHERE invocation_id=?").run(invocationId);
+            this.db.prepare(`UPDATE node_invocations SET status='queued',
+                error_code=CASE WHEN error_code='CRITICAL_BLOCKER' THEN NULL ELSE error_code END WHERE invocation_id=?`).run(invocationId);
             this.audit.record(row,command.operationId,'plan_revision',{actorId,planRevision:command.planRevision,confirmDigest});
             return {invocationId,confirmDigest};
         });
@@ -739,38 +797,76 @@ export class SqliteRoomWorkflowStore {
         finally {this.db.exec('ROLLBACK');}
     }
 
+    private revise(sender:NodeInvocation,next:WorkflowAllocation) {
+        if (!mergePendingRevision(this.db,sender,next)) this.schedule(sender.runId,sender.branchId,next);
+    }
+
+    private signalSender(view:ReturnType<typeof workflowView>,identity:InvocationIdentity,control:ControlPlaneSignal) {
+        const {branchId,invocationId,nodeId}=identity;
+        const sender=view.invocations.find(row=>row.invocationId===invocationId && row.nodeId===nodeId);
+        if (sender?.status!=='running' || sender.attemptSeq!==identity.attemptSeq || sender.phaseId!==identity.phaseId)
+            return fail('STALE_INVOCATION');
+        const slot=this.db.prepare(`SELECT 1 FROM node_slots WHERE branch_id=? AND node_id=? AND scope_tag=?
+            AND allocated_seq=? AND published_seq=? AND head=?`).get(branchId,nodeId,sender.scopeTag ?? '',
+            sender.attemptSeq,sender.attemptSeq,control.blackboardCommitId);
+        if (!slot || sender.publishedSnapshotId!==control.blackboardCommitId) return fail('CONTROL_SNAPSHOT_MISMATCH');
+        if (sender.scopeTag && !['PASS','BLOCKED'].includes(control.signal)) return fail('INVALID_SCOPED_SIGNAL');
+        return sender;
+    }
+
+    private acceptPublication(plan:SubPlanSpec,sender:NodeInvocation) {
+        const node=plan.nodes.find(n=>n.nodeId===sender.nodeId) ?? fail('INVALID_WORKFLOW_NODE');
+        const entries=reviewWorkflowSnapshot(this.db,sender.branchId,sender.publishedSnapshotId!).entries;
+        const visible=this.board.read(sender.invocationId).map(row=>row.entry);
+        const inputs=new Map(visible.map(entry=>[entry.entryId,entry]));
+        for (const entry of entries) inputs.set(entry.entryId,entry);
+        for (const entry of entries) {
+            if (entry.status!=='active') return fail('WORKFLOW_OUTPUT_INVALIDATED');
+            for (const id of entry.citations) {
+                const input=inputs.get(id) ?? fail('ENTRY_NOT_IN_VIEW');
+                if (input.status!=='active') return fail('WORKFLOW_OUTPUT_INVALIDATED');
+            }
+        }
+        return validateWorkflowAcceptance(node,sender,entries,visible);
+    }
+
+    private expandApproved(op:string,view:ReturnType<typeof workflowView>,sender:NodeInvocation,subplan:SubPlanSpec) {
+        const parent=view.plan.nodes.find(n=>n.nodeId===sender.nodeId)!;
+        const plan=insertWorkflowSubplan(view.plan,parent,subplan,sender.invocationId);
+        const confirm=digest([view.confirmDigest,op,plan]);
+        branchPlan(this.db,sender.branchId,plan,confirm);
+        this.audit.record(sender,op+'-expand','plan_revision',{confirmDigest:confirm});
+    }
+
     submitControlSignal(operationId: string, identity: InvocationIdentity, control: ControlPlaneSignal) {
         return this.mutate(operationId,['signal',identity,control], () => {
             const {runId,branchId,invocationId,nodeId} = identity;
             const view = workflowView(this.db,runId,branchId);
-            const sender = view.invocations.find(row => row.invocationId===invocationId && row.nodeId===nodeId);
-            if (!sender || sender.status!=='running' || sender.attemptSeq!==identity.attemptSeq || sender.phaseId!==identity.phaseId) return fail('STALE_INVOCATION');
-            const slot = this.db.prepare(`SELECT 1 FROM node_slots WHERE branch_id=? AND node_id=? AND scope_tag=?
-                AND allocated_seq=? AND published_seq=? AND head=?`).get(branchId,nodeId,sender.scopeTag ?? '',
-                sender.attemptSeq,sender.attemptSeq,control.blackboardCommitId);
-            if (!slot || sender.publishedSnapshotId!==control.blackboardCommitId) return fail('CONTROL_SNAPSHOT_MISMATCH');
-            if (sender.scopeTag && !['PASS','BLOCKED'].includes(control.signal)) return fail('INVALID_SCOPED_SIGNAL');
+            const sender=this.signalSender(view,identity,control);
+            const accepting=control.signal==='PASS' || control.signal==='PROPOSE_SUBPLAN';
+            const acceptance=accepting?this.acceptPublication(view.plan,sender):undefined;
             const target = control.signal==='REVISE' ? control.targetNodeId : '';
             const prior = this.db.prepare('SELECT count(*) AS total FROM workflow_controls WHERE branch_id=? AND node_id=? AND target_node=?')
                 .get(branchId,nodeId,target) as {total:number};
-            const route = routeWorkflowSignal(view,sender,control,prior.total);
+            const merging=!!target && !view.plan.nodes.find(n=>n.nodeId===target)?.checkpointBeforeStart
+                && !!pendingRevision(this.db,sender,target);
+            const route = routeWorkflowSignal(view,sender,control,prior.total,merging);
+            if (acceptance?.outcome==='partial') {
+                if (control.signal!=='PASS') return fail('WORKFLOW_SLOT_UNRESOLVED');
+                route.status='partial_completed';
+            }
             this.db.prepare('INSERT INTO workflow_controls VALUES (?,?,?,?,?)').run(invocationId,branchId,nodeId,target,JSON.stringify(control));
             this.db.prepare('UPDATE node_invocations SET status=?,error_code=? WHERE invocation_id=?').run(route.status,route.code==='SUBPLAN_PREAPPROVED'?null:route.code ?? null,invocationId);
-            if (route.code==='SUBPLAN_PREAPPROVED' && control.signal==='PROPOSE_SUBPLAN') {
-                const parent=view.plan.nodes.find(n=>n.nodeId===nodeId)!;
-                const plan=insertWorkflowSubplan(view.plan,parent,control.subPlanDraft,invocationId);
-                const confirm=digest([view.confirmDigest,operationId,plan]);
-                this.db.prepare(`INSERT INTO workflow_branch_plans VALUES(?,?,?) ON CONFLICT(branch_id)
-                    DO UPDATE SET plan=excluded.plan,confirm_digest=excluded.confirm_digest`).run(branchId,JSON.stringify(plan),confirm);
-                this.audit.record(sender,operationId+'-expand','plan_revision',{confirmDigest:confirm});
-            }
-            if (route.allocation) this.schedule(runId,branchId,route.allocation);
-            if (route.status==='completed' && !sender.scopeTag) {
+            if (route.code==='SUBPLAN_PREAPPROVED' && control.signal==='PROPOSE_SUBPLAN')
+                this.expandApproved(operationId,view,sender,control.subPlanDraft);
+            if (route.allocation) this.revise(sender,route.allocation);
+            if ((route.status==='completed' || route.status==='partial_completed') && !sender.scopeTag) {
                 const next = readyWorkflowNodes(workflowView(this.db,runId,branchId));
                 for (const node of next) this.schedule(runId,branchId,node);
                 if (!next.length) this.finishCard(branchId,control.blackboardCommitId);
             }
-            this.audit.record(sender,operationId,'control',{controlSignal:control});
+            const workflowEvent=this.events.blocker(operationId,view,sender,control);
+            this.audit.record(sender,operationId,'control',{controlSignal:control,acceptance,workflowEvent});
             return {operationId,snapshotId:control.blackboardCommitId};
         });
     }
@@ -847,16 +943,16 @@ export class SqliteRoomWorkflowStore {
                         .get(sender.invocationId,id)) return fail('EVIDENCE_NOT_VERIFIED');
                 }
             }
-            const provenance = {...sender,authorId:author,authorType:'agent' as const,createdAt:new Date().toISOString(),sourceBlobShas:blobs};
+            const provenance = {...sender,authorId:author,authorType:'agent' as const,createdAt:new Date().toISOString()};
             const scope=(this.db.prepare('SELECT scope_tag FROM node_invocations WHERE invocation_id=?').get(sender.invocationId) as {scope_tag:string}).scope_tag;
             const entries = drafts.map(row => ({...row,...(scope?{scopeTag:scope,entryId:digest([sender.nodeId,scope,row.entryId]),citations:row.citations.map(id=>!view.has(id) && local.has(id)?digest([sender.nodeId,scope,id]):id)}:{}),status:'active' as const,provenance}));
             const interactive=this.db.prepare(`SELECT 1 FROM workflow_room_documents d JOIN node_invocations i USING(room_id)
                 WHERE i.invocation_id=? AND json_extract(d.document,'$.room.lifecycleMode')='interactive'`).get(sender.invocationId);
-            return interactive?this.publishLiveBoard(op,sender,entries,blobs):this.publish(op,sender,entries,blobs);
+            return interactive?this.publishLiveBoard(op,sender,entries):this.publish(op,sender,entries,[]);
         });
     }
 
-    private publishLiveBoard(operationId:string,sender:InvocationIdentity,entries:BlackboardEntry[],blobs:readonly string[]) {
+    private publishLiveBoard(operationId:string,sender:InvocationIdentity,entries:BlackboardEntry[]) {
         const current=this.db.prepare(`SELECT pinned_snapshots,published_snapshot FROM node_invocations
             WHERE invocation_id=? AND status='running' AND phase IS ? AND attempt_seq=?`)
             .get(sender.invocationId,sender.phaseId ?? null,sender.attemptSeq) as {pinned_snapshots:string;published_snapshot:string|null}|undefined;
@@ -869,7 +965,6 @@ export class SqliteRoomWorkflowStore {
         this.db.prepare(`INSERT INTO workflow_supplements(snapshot_id,invocation_id,room_branch_id)
             SELECT ?,i.invocation_id,coalesce(json_extract(d.document,'$.room.activeBranchId'),'main')
             FROM node_invocations i JOIN workflow_room_documents d USING(room_id) WHERE i.invocation_id=?`).run(snapshotId,sender.invocationId);
-        for (const blob of blobs) this.blobs.attach(snapshotId,blob);
         const summary=entries.filter(entry=>entry.kind==='decision' || entry.kind==='claim').map(entry=>entry.title+' · '+entry.body).join('\n');
         this.updateDiscussionCard(sender.branchId,summary);
         return {operationId,snapshotId};
@@ -887,12 +982,9 @@ export class SqliteRoomWorkflowStore {
     }
 
     readLines(invocation: string, sha: string, start: number, end: number, shortPage=false) {
-        const owner = this.db.prepare(`SELECT r.owner_id FROM (SELECT p.value AS id FROM node_invocations i,json_each(i.pinned_snapshots) p WHERE i.invocation_id=? UNION ALL SELECT x.snapshot_id FROM workflow_supplements x JOIN node_invocations i USING(invocation_id)
-            LEFT JOIN workflow_room_documents d USING(room_id) WHERE x.invocation_id=? AND
-            (x.room_branch_id IS NULL OR x.room_branch_id=coalesce(json_extract(d.document,'$.room.activeBranchId'),'main'))) v JOIN blob_refs r ON r.owner_id=v.id WHERE r.digest=? LIMIT 1`)
-            .get(invocation,invocation,sha) as {owner_id:string} | undefined;
-        if (!owner) return fail('BLOB_NOT_REFERENCED');
-        return this.blobs.fetchBlobLines(owner.owner_id,sha,start,end,shortPage);
+        const visible=this.board.read(invocation).map(row=>row.entry);
+        const owner=sourceOwner(this.db,invocation,sha,visible) ?? fail('BLOB_NOT_REFERENCED');
+        return this.blobs.fetchBlobLines(owner,sha,start,end,shortPage);
     }
 
     async prepareExchange(round: string, input: WorkflowModelInput, invocation:string, allowRequote=false): Promise<WorkflowModelInput> {
@@ -999,25 +1091,31 @@ export class SqliteRoomWorkflowStore {
             {op:string;amount:number;phase:string;invocationId:string}[];
     }
 
-    availableBudget(op:string,run:string,peers:readonly string[] = []) {
-        const row=this.db.prepare(`SELECT token_limit-spent AS remaining,reserved,
+    availableBudget(op:string,run:string,peers:readonly string[] = [],purpose:'ordinary'|'handoff'='ordinary') {
+        const row=this.db.prepare(`SELECT token_limit-spent-
+            CASE WHEN ?='handoff' THEN 0 ELSE coalesce(json_extract(plan,'$.policy.handoffReserveTokens'),0) END AS remaining,reserved,
             (SELECT amount FROM budget_reservations WHERE root_run_id=? AND op=?) AS own
-            FROM budget_ledger WHERE root_run_id=?`).get(run,op,run) as {remaining:number;reserved:number;own:number|null};
+            FROM budget_ledger l JOIN chain_runs r ON r.run_id=l.root_run_id WHERE l.root_run_id=?`)
+            .get(purpose,run,op,run) as {remaining:number;reserved:number;own:number|null};
         const peersWaiting=row.own===null && peers.length ? this.db.prepare(`SELECT count(*) AS count FROM json_each(?) peer
             WHERE NOT EXISTS (SELECT 1 FROM budget_reservations WHERE root_run_id=? AND settled=0
                 AND op IN (peer.value,peer.value || '-reply'))`).get(JSON.stringify(peers),run) as {count:number} : undefined;
-        return {available:row.own ?? Math.max(0,row.remaining-row.reserved),waiting:row.own===null && row.reserved>0,
+        return {available:row.own ?? Math.max(0,row.remaining-row.reserved),waiting:row.own===null && row.reserved>0 && row.remaining>0,
             waitingPeers:peersWaiting?.count,reservation:row.own ?? undefined};
     }
 
-    reserveBudget(op: string, run: string, tokens: number, sender?:InvocationIdentity,waitForReservations=false) {
+    reserveBudget(op:string,run:string,tokens:number,sender?:InvocationIdentity,waitForReservations=false,purpose:'ordinary'|'handoff'='ordinary') {
         if (!Number.isSafeInteger(tokens) || tokens<=0) return fail('INVALID_BUDGET');
         return this.mutate(op,['reserve',run,tokens], () => {
+            // The root plan protects the same closing allowance across all forks and concurrent workers.
             const result=this.db.prepare(`UPDATE budget_ledger SET reserved=reserved+?
-                WHERE root_run_id=? AND token_limit-spent-reserved>=?`).run(tokens,run,tokens);
+                WHERE root_run_id=? AND token_limit-spent-reserved-
+                    CASE WHEN ?='handoff' THEN 0 ELSE coalesce(
+                        (SELECT json_extract(plan,'$.policy.handoffReserveTokens') FROM chain_runs WHERE run_id=?),0)
+                    END>=?`).run(tokens,run,purpose,run,tokens);
             if (!result.changes) {
-                const {remaining}=this.db.prepare('SELECT token_limit-spent AS remaining FROM budget_ledger WHERE root_run_id=?').get(run) as {remaining:number};
-                return fail(waitForReservations && remaining>0?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
+                const {available,waiting}=this.availableBudget(op,run,[],purpose);
+                return fail(waitForReservations && (available>0 || waiting)?'WORKFLOW_RATE_QUEUED':'BUDGET_EXCEEDED');
             }
             this.db.prepare('INSERT INTO budget_reservations(op,root_run_id,amount,invocation_id,phase) VALUES (?,?,?,?,?)')
                 .run(op,run,tokens,sender?.invocationId ?? null,sender?.phaseId ?? sender?.invocationId ?? null);
@@ -1046,7 +1144,7 @@ export class SqliteRoomWorkflowStore {
     }
 
     protect(op:string, run:string, branch:string, invocation:string, action:'pauseRunningNode'|'resumeAuth') {
-        return this.mutate(op,[action,run,branch,invocation],()=>{
+        return this.command(branch,op,[action,run,branch,invocation],()=>{
             const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
             if (!row) return fail('WORKFLOW_INVOCATION_NOT_FOUND');
             if (action==='pauseRunningNode' && row.status==='running' && view.plan.nodes.find(n=>n.nodeId===row.nodeId)?.executor.nodeKind==='swarm_room')
@@ -1072,11 +1170,13 @@ export class SqliteRoomWorkflowStore {
     }
 
     steer(op:string, run:string, branch:string, invocation:string, author:string, edits:readonly HumanBoardEdit[]) {
-        return this.mutate(op,['steer',run,branch,invocation,author,edits],()=>{
+        return this.command(branch,op,['steer',run,branch,invocation,author,edits],()=>{
             const view=workflowView(this.db,run,branch), row=view.invocations.find(item=>item.invocationId===invocation);
             if (row?.status!=='paused_human') return fail('WORKFLOW_NOT_PAUSED');
             const receipt=this.board.override(invocation,undefined,author,edits);
-            this.audit.record(row,op,'human_edit',{actorId:author,humanEdits:edits});
+            const affected=[...edits.flatMap(edit=>edit.supersedes),...receipt.disputedEntryIds];
+            const workflowEvent=this.events.override(op,row,receipt.snapshotId,affected);
+            this.audit.record(row,op,'human_edit',{actorId:author,humanEdits:edits,workflowEvent});
             this.db.prepare('UPDATE node_invocations SET phase=?,recovery_id=NULL,published_snapshot=NULL WHERE invocation_id=?').run(op,invocation);
             return receipt;
         });
@@ -1112,7 +1212,11 @@ export class SqliteRoomWorkflowStore {
             }
             this.approveRevisionIfHeld(invocationId);
             const {runId,branchId,nodeId}=this.subject(invocationId);
-            this.audit.record({runId,branchId,nodeId,invocationId},operationId,'human_edit',{actorId:authorId,humanEdits:edits});
+            this.wakes.enqueue(operationId,branchId);
+            const subject={runId,branchId,nodeId,invocationId};
+            const affected=[...edits.flatMap(edit=>edit.supersedes),...result.disputedEntryIds];
+            const workflowEvent=this.events.override(operationId,subject,result.snapshotId,affected);
+            this.audit.record(subject,operationId,'human_edit',{actorId:authorId,humanEdits:edits,workflowEvent});
             return result;
         });
     }

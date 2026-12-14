@@ -1,7 +1,7 @@
 import {t} from '@nestos/common';
 import {resolveBrowserTarget, roomRoute} from '@nestos/app-contracts';
 import type {VFSNodeUI} from '@nestos/vfs-ui';
-import {SegmentedControl} from '@nestos/workbench-ui';
+import {SegmentedControl} from '@nestos/ui-common';
 import {isProjectDreamResource} from './navigation-policy';
 
 export type ProjectResourceScope = 'sessions' | 'swarms' | 'files' | 'dream';
@@ -18,8 +18,6 @@ export class ProjectScopeFilter {
             label: t('project.workspace'),
             items: SCOPES.map(scope => ({id: scope, label: t(`workbench.projectScope.${scope}`)})),
             value: initial,
-            className: 'workbench-project-scopes',
-            itemClassName: 'workbench-project-scopes__tab',
             datasetKey: 'projectScope',
             onChange: scope => this.onChange(scope),
         });

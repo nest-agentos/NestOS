@@ -1,51 +1,8 @@
-export type RoomSpeakingMode = 'handoff' | 'round-robin' | 'moderator' | 'parallel';
-export type RoomConclusionPolicy = 'any' | 'moderator-only' | 'turn-limit-only';
-export type RoomMemberRole = 'participant' | 'moderator';
-export type RoomMemberTier = 'fast' | 'standard' | 'optimal';
+import type {RoomSettings} from '@nestos/llm-swarm/contracts';
+export type {RoomSpeakingMode, RoomConclusionPolicy, RoomMemberRole, RoomMemberTier, RoomTargetModel, RoomTarget, RoomMember, RoomSettings} from '@nestos/llm-swarm/contracts';
 /** Historical bound used when reproducing confirmation digests for linear runs. */
 export const ROOM_MAX_OUTPUT_TOKENS = 16_384;
 
-export interface RoomTargetModel {
-    id: string;
-    label: string;
-    reasoningEfforts: Array<{id: string; label: string}>;
-}
-export interface RoomTarget {
-    kind: 'connection' | 'harness';
-    id: string;
-    name: string;
-    providerId?: string;
-    isDefault?: boolean;
-    models?: RoomTargetModel[];
-    defaultModelId?: string;
-    defaultReasoningEffort?: string;
-    /** Effective model IDs including connection-tier fallbacks. */
-    tierModelIds?: Partial<Record<RoomMemberTier, string>>;
-    configuredTiers?: RoomMemberTier[];
-}
-export interface RoomMember {
-    alias: string;
-    displayName?: string;
-    target: Pick<RoomTarget, 'kind' | 'id'>;
-    instructions: string;
-    role?: RoomMemberRole;
-    avatar?: string;
-    modelId?: string;
-    reasoningEffort?: string;
-    tier?: RoomMemberTier;
-    /** @deprecated Serialized by legacy room clients. Execution uses the shared budget and model capabilities. */
-    maxOutputTokens?: number;
-    temperature?: number;
-}
-export interface RoomSettings {
-    title: string;
-    rules: string;
-    members: RoomMember[];
-    maxTurns: number;
-    tokenBudget: number;
-    speakingMode?: RoomSpeakingMode;
-    conclusionPolicy?: RoomConclusionPolicy;
-}
 export interface RoomSummary {id: string; title: string; createdAt?: number; updatedAt?: number; activityAt?: number; archivedAt?: number;
     archiveExpiresAt?: number;managed?:boolean;branches?: Array<Pick<RoomBranchSummary, 'id' | 'name' | 'createdAt' | 'updatedAt'>>}
 export interface RoomMessage {

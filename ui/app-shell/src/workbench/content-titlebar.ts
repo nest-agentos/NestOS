@@ -1,9 +1,8 @@
-import {mountTitleBar as mountSharedTitleBar, navigationButton,
+import {decorateButton, mountTitleBar as mountSharedTitleBar, navigationButton,
     type ContentTitleBarParts, type ContentTitleBarState} from '@nestos/ui-common';
 import {installNavigationButtonPresentation} from '@nestos/ui-common-adapter';
 import {ACTION_ICONS, FILE_ICONS, t} from '@nestos/common';
 import {navigateWorkspaceBack} from '../navigation/page-history';
-import {decorateButton} from '@nestos/workbench-ui';
 const mounted = new WeakMap<HTMLElement, () => void>();
 
 function mountPin(parts: ContentTitleBarParts, toggle?: () => void) {

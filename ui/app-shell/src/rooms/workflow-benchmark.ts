@@ -2,6 +2,7 @@ import {randomUUID,t} from '@nestos/common';
 import type {RoomWorkflowOperatorPort,RoomTarget,WorkflowBenchmark,RoomWorkflowConfirmation,WorkflowSessionRef} from '@nestos/app-contracts/services';
 import {chainButton,chainElement,label} from './chain-plan';
 import {SessionEvidencePicker} from './workflow-session';
+import {submitWorkflowStart} from './workflow-start';
 
 type Act=(work:()=>Promise<unknown>)=>Promise<void>;
 export async function benchmarkForm(api:RoomWorkflowOperatorPort,targets:()=>Promise<RoomTarget[]>,source:WorkflowSessionRef|undefined,act:Act,open:(id:string,branch:string)=>Promise<void>) {
@@ -20,10 +21,14 @@ export async function benchmarkForm(api:RoomWorkflowOperatorPort,targets:()=>Pro
             ...(picker?{sessionSource:{...picker.source,keys:[...picker.selected.keys()]}}:{})};
         const result=await api.preview({...request,operationId:randomUUID()});
         if (generation!==current) return;
-        const id=randomUUID(),op=randomUUID();
+        let id=randomUUID(),op=randomUUID();
         const start=chainButton(t('room.chain.confirm'),()=>void act(async()=>{
             start.disabled=true;
-            try {const receipt=await api.change({...request,kind:'start',runId:id,branchId:id,operationId:op,confirmDigest:result.confirmDigest});await open(receipt.runId,receipt.branchId);}
+            try {
+                const receipt=await submitWorkflowStart(api,{...request,kind:'start',runId:id,branchId:id,operationId:op,confirmDigest:result.confirmDigest});
+                id=receipt.runId;op=receipt.operationId;
+                await open(receipt.runId,receipt.branchId);
+            }
             finally {start.disabled=false;}
         }));
         review.replaceChildren(roster(result),start);

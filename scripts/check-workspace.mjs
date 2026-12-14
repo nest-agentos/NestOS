@@ -28,6 +28,20 @@ function snapshotError(directory, name, snapshot) {
     return [];
 }
 
+// CommonJS resolution may intentionally point to a built file while ESM exposes workspace sources.
+function linkedEntry(require, target) {
+    const name = target.name;
+    const source = sourceExports(target).find(([key]) => key === name)?.[1];
+    if (!source || !existsSync(resolve(target.directory, source))) return false;
+    const cjs = target.exports?.['.']?.require;
+    if (typeof cjs === 'string' && cjs !== source) {
+        const directory = require.resolve.paths(name)?.map(parent => resolve(parent, name))
+            .find(folder => existsSync(resolve(folder, 'package.json')));
+        return !!directory && realpathSync(directory) === realpathSync(target.directory);
+    }
+    return realpathSync(require.resolve(name)) === realpathSync(resolve(target.directory, source));
+}
+
 function dependencyErrors(pkg, packages, installed, snapshot) {
     const require = createRequire(resolve(pkg.directory, 'package.json'));
     return Object.entries({ ...pkg.dependencies, ...pkg.devDependencies, ...pkg.peerDependencies }).flatMap(([name, spec]) => {
@@ -44,8 +58,7 @@ function dependencyErrors(pkg, packages, installed, snapshot) {
         if (pkg.group !== 'libraries' && spec !== 'workspace:*') return [`${pkg.name}: ${name} must use workspace:*`];
         if (!installed) return [];
         try {
-            const actual = realpathSync(require.resolve(name)), expected = sourceExports(target).find(([key]) => key === name)?.[1];
-            return expected && actual === realpathSync(resolve(target.directory, expected)) ? [] : [`${pkg.name}: ${name} resolves outside its workspace source`];
+            return linkedEntry(require, target) ? [] : [`${pkg.name}: ${name} resolves outside its workspace source`];
         } catch (error) { return [`${pkg.name}: cannot resolve ${name} (${error.code})`]; }
     });
 }

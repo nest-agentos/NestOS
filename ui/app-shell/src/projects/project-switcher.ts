@@ -2,7 +2,7 @@ import {ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, t} from '@nestos/common';
 import type {ProjectFolder} from '@nestos/app-contracts/services';
 import {folderBrowserPath} from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID} from '@nestos/app-contracts/superadmin';
-import {decorateButton} from '@nestos/workbench-ui';
+import {decorateButton, MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 
 const PINS_KEY = 'nestos:project-switcher:pins';
 const RECENT_KEY = 'nestos:project-switcher:recent';
@@ -15,7 +15,10 @@ export interface ProjectSwitcherOptions {
     onError?(error: unknown): void;
     isOffline?(projectId: string): boolean;
     label(project: ProjectFolder): string;
+    cell?(project: ProjectFolder): {id: string; label: string} | undefined;
 }
+
+interface ProjectEntry {project: ProjectFolder; group: string; cell: string; text: string}
 
 export interface ProjectSelection {
     title: string;
@@ -43,10 +46,12 @@ export class ProjectQuickSwitcher {
     readonly trigger = document.createElement('button');
     private readonly triggerLabel = document.createElement('span');
     private projects: ProjectFolder[] = [];
-    private currentPath = '/';
     private defaultProjectId?: string;
+    private currentPath = '/';
     private dialog?: HTMLDialogElement;
     private selection?: ProjectSelection;
+    private readonly expanded = new Map<string, boolean>();
+    private entries: ProjectEntry[] = [];
     private query = '';
     private focusIndex = -1;
     private pinnedIds = new Set<string>(readIds(PINS_KEY));
@@ -76,15 +81,16 @@ export class ProjectQuickSwitcher {
 
     update(projects: readonly ProjectFolder[], currentPath: string, defaultProjectId?: string): void {
         this.projects = [...projects];
+        const changed = this.currentPath !== currentPath;
         this.currentPath = currentPath;
         this.defaultProjectId = defaultProjectId;
         const active = this.projects.find(item => folderBrowserPath(item.path) === currentPath);
-        if (active) this.recordRecent(active.project.id);
+        if (changed && active && active.project.id !== SUPERADMIN_PROJECT_ID) this.recordRecent(active.project.id);
         const label = active ? this.options.label(active) : t('workbench.allProjects');
         this.triggerLabel.textContent = label;
         this.trigger.title = label;
         this.trigger.setAttribute('aria-label', `${t('project.workspace')}: ${label}`);
-        if (this.dialog?.open) this.renderList();
+        if (this.dialog?.open && !this.selection) this.indexProjects();
     }
 
     private recordRecent(projectId: string): void {
@@ -98,6 +104,7 @@ export class ProjectQuickSwitcher {
         if (this.pinnedIds.has(projectId)) this.pinnedIds.delete(projectId);
         else this.pinnedIds.add(projectId);
         writeIds(PINS_KEY, [...this.pinnedIds]);
+        this.focusIndex = -1;
         this.renderList();
     }
 
@@ -108,22 +115,11 @@ export class ProjectQuickSwitcher {
         const dialog = document.createElement('dialog');
         dialog.className = 'workbench-project-switcher';
         dialog.setAttribute('aria-label', selection?.title ?? t('project.workspace'));
-        const search = document.createElement('input');
-        search.type = 'search';
-        search.className = 'workbench-project-switcher__search';
-        search.placeholder = selection?.title ?? t('workbench.projectSwitcher.placeholder');
-        search.setAttribute('aria-label', search.placeholder);
-        search.addEventListener('input', () => { this.query = search.value; this.focusIndex = -1; this.renderList(); });
-        const closeBtn = document.createElement('button');
-        closeBtn.type = 'button'; closeBtn.className = 'workbench-project-switcher__close';
-        decorateButton(closeBtn, FILE_BROWSER_ICONS.close, t('action.close'), true);
-        closeBtn.onclick = () => this.close();
-        const head = document.createElement('div');
-        head.className = 'workbench-project-switcher__header';
-        head.append(search, closeBtn);
+        const mobile = window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
+        const search = this.buildHeader(dialog, selection?.title, !!mobile);
         const list = document.createElement('div');
         list.className = 'workbench-project-switcher__list';
-        dialog.append(head, list);
+        dialog.append(list);
         if (!selection) dialog.append(this.buildFooter());
         dialog.addEventListener('click', e => { if (e.target === dialog) this.close(); });
         dialog.addEventListener('keydown', e => this.onDialogKeyDown(e));
@@ -133,10 +129,40 @@ export class ProjectQuickSwitcher {
         }, {once: true});
         document.body.append(dialog);
         this.dialog = dialog;
-        this.renderList();
+        this.expanded.clear();
+        this.indexProjects();
         dialog.showModal();
-        search.focus();
+        if (!mobile && !selection) search.focus();
         if (!selection && !this.projects.length && this.options.loadProjects) void this.ensureProjectsLoaded(dialog);
+    }
+
+    private buildHeader(dialog: HTMLDialogElement, title: string | undefined, mobile: boolean): HTMLInputElement {
+        const head = document.createElement('div'), close = document.createElement('button');
+        head.className = 'workbench-project-switcher__header';
+        close.type = 'button'; close.className = 'workbench-project-switcher__close';
+        decorateButton(close, FILE_BROWSER_ICONS.close, t('action.close'), true);
+        close.onclick = () => this.close();
+        close.autofocus = mobile;
+        const search = document.createElement('input');
+        search.type = 'search';
+        search.className = 'workbench-project-switcher__search';
+        search.placeholder = t('workbench.projectSwitcher.placeholder');
+        search.setAttribute('aria-label', search.placeholder);
+        search.oninput = () => {
+            this.query = search.value; this.focusIndex = -1;
+            this.renderList();
+            dialog.querySelector('.workbench-project-switcher__list')?.scrollTo?.(0, 0);
+        };
+        if (title) {
+            const heading = document.createElement('h2'), reveal = document.createElement('button');
+            heading.textContent = title;
+            reveal.type = 'button'; reveal.className = 'workbench-project-switcher__reveal';
+            decorateButton(reveal, ACTION_ICONS.search, search.placeholder, true);
+            reveal.onclick = () => { head.replaceChildren(search, close); search.focus(); };
+            head.append(heading, reveal);
+        } else head.append(search);
+        head.append(close); dialog.append(head);
+        return search;
     }
 
     private async ensureProjectsLoaded(dialog: HTMLDialogElement): Promise<void> {
@@ -144,7 +170,7 @@ export class ProjectQuickSwitcher {
             const loaded = await this.options.loadProjects!();
             if (this.dialog !== dialog || !dialog.open || this.projects.length) return;
             this.projects = [...loaded];
-            this.renderList();
+            this.indexProjects();
         } catch (error) {
             this.options.onError?.(error);
         }
@@ -164,14 +190,23 @@ export class ProjectQuickSwitcher {
         return footer;
     }
 
+    private indexProjects(): void {
+        this.entries = (this.selection?.projects ?? this.projects).map(project => {
+            const origin = this.options.cell?.(project);
+            const cell = origin?.label ?? t('project.defaultName');
+            const group = origin ? 'cell:' + origin.id : 'local';
+            const text = [project.name, project.displayName, project.project.id, cell].join(' ').toLocaleLowerCase();
+            return {project, cell, group, text};
+        });
+        this.renderList();
+    }
+
     private renderList(): void {
         const list = this.dialog?.querySelector<HTMLElement>('.workbench-project-switcher__list');
         if (!list) return;
+        const words = this.query.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+        const matched = this.entries.filter(entry => words.every(word => entry.text.includes(word)));
         list.replaceChildren();
-        const needle = this.query.trim().toLocaleLowerCase();
-        const matched = (this.selection?.projects ?? this.projects).filter(item => !needle
-            || (item.displayName ?? item.name).toLocaleLowerCase().includes(needle)
-            || item.project.id.toLocaleLowerCase().includes(needle));
         if (!matched.length) {
             const empty = document.createElement('p');
             empty.className = 'workbench-project-switcher__empty';
@@ -179,27 +214,57 @@ export class ProjectQuickSwitcher {
             list.append(empty);
             return;
         }
-        if (needle) {
-            const ordered = [...matched].sort((a, b) => Number(b.project.id === SUPERADMIN_PROJECT_ID) - Number(a.project.id === SUPERADMIN_PROJECT_ID));
-            this.appendGroup(list, t('workbench.projectSwitcher.all'), ordered);
-            return;
-        }
-        const superadmin = matched.filter(item => item.project.id === SUPERADMIN_PROJECT_ID);
-        const regular = matched.filter(item => item.project.id !== SUPERADMIN_PROJECT_ID);
-        const pinned = regular.filter(item => item.project.id === this.defaultProjectId || this.pinnedIds.has(item.project.id));
-        const pinnedSet = new Set(pinned.map(item => item.project.id));
-        const recent = this.recentIds
-            .map(id => regular.find(item => item.project.id === id && !pinnedSet.has(id)))
-            .filter((item): item is ProjectFolder => !!item);
-        const recentSet = new Set(recent.map(item => item.project.id));
-        const rest = regular.filter(item => !pinnedSet.has(item.project.id) && !recentSet.has(item.project.id));
-        if (superadmin.length) this.appendGroup(list, t('workbench.superadmin.systemGroup'), superadmin);
-        if (pinned.length) this.appendGroup(list, t('workbench.projectSwitcher.pinned'), pinned);
-        if (recent.length) this.appendGroup(list, t('workbench.projectSwitcher.recent'), recent);
-        if (rest.length) this.appendGroup(list, t('workbench.projectSwitcher.all'), rest);
+        const system = matched.filter(item => item.project.project.id === SUPERADMIN_PROJECT_ID);
+        const regular = matched.filter(item => item.project.project.id !== SUPERADMIN_PROJECT_ID);
+        this.appendGroup(list, t('workbench.superadmin.systemGroup'), system);
+        if (words.length) return this.appendGroup(list, t('workbench.projectSwitcher.all'), regular);
+        this.appendShortcuts(list, regular);
+        this.appendCells(list, regular);
     }
 
-    private appendGroup(container: HTMLElement, title: string, items: readonly ProjectFolder[]): void {
+    private appendShortcuts(list: HTMLElement, entries: ProjectEntry[]): void {
+        const byId = new Map(entries.map(item => [item.project.project.id, item]));
+        const pinned = entries.filter(({project}) => this.pinnedIds.has(project.project.id));
+        const recent = this.recentIds.flatMap(id => {
+            const entry = byId.get(id);
+            return entry && !this.pinnedIds.has(id) ? [entry] : [];
+        }).slice(0, MAX_RECENT);
+        this.appendGroup(list, t('workbench.projectSwitcher.pinned'), pinned);
+        this.appendGroup(list, t('workbench.projectSwitcher.recent'), recent);
+    }
+
+    private appendCells(list: HTMLElement, entries: ProjectEntry[]): void {
+        const groups = new Map<string, ProjectEntry[]>();
+        for (const entry of entries) {
+            const group = groups.get(entry.group) ?? [];
+            group.push(entry);
+            groups.set(entry.group, group);
+        }
+        const ordered = [...groups.values()].sort(([a], [b]) =>
+            Number(b.group === 'local') - Number(a.group === 'local') || a.cell.localeCompare(b.cell));
+        for (const group of ordered) {
+            const {cell, group: key} = group[0];
+            const details = document.createElement('details'), summary = document.createElement('summary');
+            details.className = 'workbench-project-switcher__cell';
+            summary.textContent = cell + ' (' + group.length + ')';
+            details.append(summary);
+            const fill = () => {
+                if (details.open && details.childElementCount === 1)
+                    for (const entry of group) details.append(this.buildRow(entry));
+            };
+            details.open = this.expanded.get(key) ?? (groups.size === 1 || entries.length <= 10
+                || group.some(entry => entry.project.project.id === this.defaultProjectId));
+            details.ontoggle = () => {
+                if (!list.contains(details)) return;
+                this.expanded.set(key, details.open); this.focusIndex = -1; fill();
+            };
+            fill();
+            list.append(details);
+        }
+    }
+
+    private appendGroup(container: HTMLElement, title: string, items: ProjectEntry[]): void {
+        if (!items.length) return;
         const heading = document.createElement('div');
         heading.className = 'workbench-project-switcher__group';
         heading.textContent = title;
@@ -207,49 +272,52 @@ export class ProjectQuickSwitcher {
         for (const item of items) container.append(this.buildRow(item));
     }
 
-    private buildRow(project: ProjectFolder): HTMLElement {
-        const path = folderBrowserPath(project.path);
-        const isSuperadmin = project.project.id === SUPERADMIN_PROJECT_ID;
+    private buildRow({project, cell}: ProjectEntry): HTMLElement {
+        const path = folderBrowserPath(project.path), id = project.project.id;
+        const system = id === SUPERADMIN_PROJECT_ID, offline = !!this.options.isOffline?.(id);
         const row = document.createElement('div');
         row.className = 'workbench-project-switcher__row';
-        row.classList.toggle('is-superadmin', isSuperadmin);
+        row.classList.toggle('is-superadmin', system);
         row.classList.toggle('is-active', path === this.currentPath);
-        row.classList.toggle('is-offline', !!this.options.isOffline?.(project.project.id));
-        const selectBtn = document.createElement('button');
-        selectBtn.type = 'button';
-        selectBtn.className = 'workbench-project-switcher__item';
-        selectBtn.dataset.projectPath = path;
-        const name = document.createElement('span');
-        name.textContent = this.options.label(project);
-        const idHint = document.createElement('small');
-        idHint.textContent = isSuperadmin ? t('workbench.superadmin.systemGroup') : project.project.id;
-        selectBtn.append(name, idHint);
-        const selection = this.selection, disabled = selection?.disabled?.(project);
-        selectBtn.disabled = !!disabled;
-        if (disabled) selectBtn.title = disabled;
-        selectBtn.onclick = () => {
+        row.classList.toggle('is-offline', offline);
+        const select = document.createElement('button');
+        select.type = 'button'; select.className = 'workbench-project-switcher__item';
+        select.dataset.projectPath = path;
+        const name = document.createElement('span'), hint = document.createElement('small');
+        const label = this.options.label(project);
+        name.textContent = label.startsWith(cell + ':') ? label.slice(cell.length + 1) : label;
+        const selection = this.selection, reason = selection?.disabled?.(project);
+        const status = reason || (offline ? t('remote.projectOffline') : '');
+        hint.textContent = [system ? t('workbench.superadmin.systemGroup') : cell, id, status].filter(Boolean).join(' · ');
+        select.append(name, hint);
+        select.disabled = !!reason;
+        if (reason) select.title = reason;
+        select.onclick = () => {
             this.close();
-            if (selection) void selection.select(project).catch(selection.report);
-            else void this.options.select(path);
+            const result = selection ? selection.select(project) : this.options.select(path);
+            void result.then(() => { if (!system) this.recordRecent(id); })
+                .catch(error => (selection?.report ?? this.options.onError)?.(error));
         };
-        if (isSuperadmin) {
-            row.append(selectBtn);
-            return row;
-        }
-        const pinned = this.pinnedIds.has(project.project.id);
-        const pinBtn = document.createElement('button');
-        pinBtn.type = 'button';
-        pinBtn.className = 'workbench-project-switcher__pin';
-        decorateButton(pinBtn, pinned ? ACTION_ICONS.favorite : FILE_ICONS.pin,
-            t(pinned ? 'workbench.projectSwitcher.unpin' : 'workbench.projectSwitcher.pin'), true);
-        pinBtn.setAttribute('aria-pressed', String(pinned));
-        pinBtn.onclick = () => this.togglePin(project.project.id);
-        row.append(selectBtn, pinBtn);
+        row.append(select);
+        if (!system) row.append(this.pinButton(id));
         return row;
     }
 
+    private pinButton(id: string): HTMLButtonElement {
+        const pinned = this.pinnedIds.has(id);
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'workbench-project-switcher__pin';
+        decorateButton(button, pinned ? ACTION_ICONS.favorite : FILE_ICONS.pin,
+            t(pinned ? 'workbench.projectSwitcher.unpin' : 'workbench.projectSwitcher.pin'), true);
+        button.setAttribute('aria-pressed', String(pinned));
+        button.onclick = () => this.togglePin(id);
+        return button;
+    }
+
     private onDialogKeyDown(event: KeyboardEvent): void {
-        const items = [...(this.dialog?.querySelectorAll<HTMLButtonElement>('.workbench-project-switcher__item:not(:disabled)') ?? [])];
+        const items = [...(this.dialog?.querySelectorAll<HTMLButtonElement>('.workbench-project-switcher__item:not(:disabled)') ?? [])]
+            .filter(item => !item.closest('details:not([open])'));
         if (event.key === 'ArrowDown') {
             event.preventDefault();
             this.markFocus(items, this.focusIndex + 1);

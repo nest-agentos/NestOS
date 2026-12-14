@@ -8,7 +8,7 @@ type Blueprint=typeof blueprint;
 const investigations: readonly Group[]=['Swarm_Fin_Audit','Swarm_Legal_DD','Swarm_Tech_DD'];
 const compactDiscussion='讨论成员依据当前黑板直接发言，简述本角色的新发现和待核验事项。核验引用由交接主持人统一完成。';
 const compactHandoff='主持人仅用一次 read_entries 批量核验必须引用的 ID，黑板每项只写结论、必要数字或条款和引用。';
-const sourceAnchors='取证 claim 必须同时提供 citations 和原始文件 citationLines。行号锚点的 entryId 取原始材料 ID，blobSha 取同一条目的来源哈希。';
+const sourceAnchors='取证 claim 填写 slotId 为 finding，必须同时提供 citations 和原始文件 citationLines。行号锚点的 entryId 取原始材料 ID，blobSha 取同一条目的来源哈希。';
 const upstreamReferences='下游方案、评审和总结用 citations 引用上游黑板条目，沿用已有溯源。下游省略 citationLines；该字段只用于取证组直接锚定原始材料。';
 export function readIcDemo(request:WorkflowBenchmark) {
     const materials=Object.entries(files).map(([title,content])=>({key:'ic-demo:'+title,title,
@@ -24,7 +24,9 @@ function room(spec:Blueprint,request:WorkflowBenchmark,nodeId:Group,dependsOn:st
     const members:RoomMember[]=group.roles.map((displayName,index)=>({alias:index?'specialist-'+index:'lead',displayName,
         role:index?'participant':'moderator',instructions:group.instructions,target:{kind:'connection',id:request.connectionId},
         tier:'fast',modelId:request.modelId,reasoningEffort:'off',temperature:0.2}));
-    return {nodeId,dependsOn,onSignal:[],executor:{nodeKind:'swarm_room',fallbackModels:[],participantReads:investigate,
+    const outputContract:RunnableNode['outputContract']=investigate?{contractId:'investigation',version:1,
+        slots:[{slotId:'finding',kind:'claim',minimumCount:1,evidence:'original_lines'}]}:undefined;
+    return {nodeId,dependsOn,onSignal:[],outputContract,executor:{nodeKind:'swarm_room',fallbackModels:[],participantReads:investigate,
         allowedTools:[...tools,'read_entries','commit_blackboard_snapshot','submit_control_signal'],
         settings:{title:group.roles[0]!,members,speakingMode:'parallel',conclusionPolicy:'moderator-only',
             maxTurns:Math.max(1,members.length-1),tokenBudget:32000,

@@ -1,6 +1,6 @@
 import {prepareBranchSubmission} from './branch-submission';
 import { snapshotDirectAgentPolicy, type ResolvedDirectAgentPolicy } from '../contracts/direct-agent-policy';
-import { restoreFlowHistory } from '../persistence/restore-flow-history';
+import { createFlowHistoryRestorer } from '../persistence/restore-flow-history';
 import {assertSubmissionBinding, submissionInstruction} from './submission-input';
 import {readSubmissionReceipt} from './submission-receipt';
 import {assertContextBindingQuery, type ContextBindingReader, type ContextBindingQuery} from '../contracts/context-bindings';
@@ -134,7 +134,7 @@ export class SessionManager implements ISession, SessionQuery {
         this.directAgentPolicy = snapshotDirectAgentPolicy(options.directAgentPolicy);
         this.promptHistory = options.promptHistory;
         this.canWriteSession = options.canWriteSession;
-        this.registry = new SessionRegistry(engine, round => restoreFlowHistory(options.kernel, round, this.host), this.host);
+        this.registry = new SessionRegistry(engine, createFlowHistoryRestorer(options.kernel, this.host), this.host);
         this.agentResolver = new AgentResolver(agentService, options.resolveSessionSkills, options.resolveMCPToolIds, this.host, options.agentResolution);
         this.callTargets = new RootTargetDirectory(agentService, this.agentResolver, new FlowDefinitionStore(options.flowStore, options.dagPlugins), this.host, options.dagPlugins);
         const attachments = new AttachmentProcessor(engine, this.host.logger);

@@ -1,6 +1,6 @@
 import {createModuleLogger} from '@nestos/common';
-import {KernelError, KernelErrorCode, type EffectAdapter, type EffectExecutionContext, type Kernel, type SessionHandle} from '@nestos/durable-kernel';
-import {sessionDirectoryStorage} from '@nestos/llm-session';
+import type {EffectAdapter, EffectExecutionContext, Kernel, SessionHandle} from '@nestos/durable-kernel';
+import {openExecutionSession} from './open-execution-session';
 import type {LocalApplicationServices, RoomScope} from '@nestos/app-contracts/services';
 import {roomExecutionSession} from './execution-session';
 import type {RoomTurnGuard} from './workflow-turn';
@@ -37,7 +37,7 @@ export class RoomExecution {
         try {
             if (!await this.lease.acquireMetadataLease(id)) fail('ROOM_EXECUTION_OWNED');
             stage = 'session';
-            const session = await this.session(id);
+            const session = await openExecutionSession(this.kernel, id);
             if (!await this.lease.acquireLater(id)) fail('ROOM_EXECUTION_OWNED');
             stage = 'submit';
             await this.arm(session, scope);
@@ -71,16 +71,6 @@ export class RoomExecution {
             log.warn('room.discussion.step', {operationId: request.operationId, stage: request.turn === undefined ? 'read' : 'turn',
                 result: 'failure', code: roomErrorCode(error), durationMs: Math.round(performance.now() - started)});
             throw error;
-        }
-    }
-
-    private async session(id: string) {
-        const storage = sessionDirectoryStorage(id);
-        try {return await this.kernel.openSession(id, storage);}
-        catch (error) {
-            if (!(error instanceof KernelError) || error.code !== KernelErrorCode.SESSION_NOT_FOUND) throw error;
-            try {return await this.kernel.createSession({id, storage});}
-            catch {return this.kernel.openSession(id, storage);}
         }
     }
 

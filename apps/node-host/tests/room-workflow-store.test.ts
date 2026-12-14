@@ -193,7 +193,7 @@ it('upgrades a version-one checkpoint and reconciles its existing Room reservati
         raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
         raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
         const db=await openStore();
-        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:9});
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:10});
         expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
         expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
         expect(db.hasLegacyRoomBudget('inv')).toBe(true);
@@ -272,9 +272,10 @@ it.each([[10,8],[3,2]])('restores %i scopes, requires quorum %i and holds confli
     for (const [i,scope] of scopes.entries()) {
         expect(db.claimInvocation(scope.invocationId)).toBe(true);
         if (i>=quorum) {db.failTurn(scope.invocationId,undefined,'SCOPED_TIMEOUT',false);continue;}
+        db.verifyEntries(scope.invocationId,['items']);
         const {snapshotId}=db.publishDrafts('s'+i,scope,'worker',[
             {entryId:'fact',kind:'evidence',title:'Source',body:'Same evidence',citations:[]},
-            {entryId:'rec',kind:'claim',title:'Storage',body:i%2?'异步支付回调':'同步支付',assertion:{subject:'payment completion',value:i%2?'async':'sync'},citations:[]}
+            {entryId:'rec',kind:'claim',title:'Storage',body:i%2?'异步支付回调':'同步支付',assertion:{subject:'payment completion',value:i%2?'async':'sync'},citations:['items']}
         ],[]);
         db.submitControlSignal('p'+i,scope,{signal:'PASS',blackboardCommitId:snapshotId});
     }
@@ -502,4 +503,258 @@ it('raises the root token budget atomically when retrying a budget-blocked invoc
     const view=db.readWorkflow('run','main');
     expect(view.budget.limit).toBe(200);
     expect(view.invocations.at(-1)).toMatchObject({nodeId:row.nodeId,attemptSeq:2,status:'queued'});
+});
+
+function knowledgePlan(db:SqliteRoomWorkflowStore,revise=false) {
+    const executor={nodeKind:'single_agent' as const,agentId:'test',fallbackModels:[]};
+    const node=(nodeId:string,...dependsOn:string[])=>({nodeId,dependsOn,executor,onSignal:[]});
+    const onSignal=revise?[{signal:'REVISE' as const,targetNodeId:'source',maxIterations:2,iterationBasis:'attempts' as const}]:[];
+    const nodes=[node('source'),{...node('analysis','source'),onSignal},
+        {...node('check','source'),onSignal,checkpointBeforeStart:!revise},node('consumer','analysis')];
+    db.startWorkflow('init','run','main',{...plan,nodes},'ok');
+    const find=(id:string)=>db.readWorkflow('run','main').invocations.filter(r=>r.nodeId===id).at(-1)!;
+    const claim=(id:string)=>{
+        const row=find(id);
+        expect(db.claimInvocation(row.invocationId)).toBe(true);
+        return row;
+    };
+    const source=claim('source');
+    const draft={entryId:'ev',kind:'evidence' as const,title:'source',body:'test',citations:[]};
+    const {snapshotId}=db.publishDrafts('commit',source,'lead',[draft],[]);
+    db.submitControlSignal('control',source,{signal:'PASS',blackboardCommitId:snapshotId});
+    return {find,claim,draft,snapshotId};
+}
+
+it('hides historical stage transcripts from snapshot reads, model tools and cross-run imports',async()=>{
+    const db=await openStore();
+    db.createRun('init','run','main',plan,'ok');
+    const row=db.beginAttempt('start',attempt);
+    db.transition('q',row.invocationId,'pending','queued');
+    db.claimInvocation(row.invocationId);
+    const sha=await db.blobs.write(new TextEncoder().encode('private transcript'));
+    const provenance={...row,createdAt:new Date().toISOString(),authorType:'agent' as const,authorId:'lead',sourceBlobShas:[sha]};
+    const entry={entryId:'ev',kind:'evidence' as const,status:'active' as const,title:'export',body:'fact',citations:[],provenance};
+    const {snapshotId}=db.commitBlackboardSnapshot('archive',row,[entry],[sha]);
+    const read=db.beginAttempt('read',{...attempt,nodeId:'other',pinnedSnapshotIds:[snapshotId],pinnedEntryIds:['ev']});
+    expect(db.readSnapshot('run','main',snapshotId).entries[0]!.provenance.sourceBlobShas).toEqual([]);
+    expect(()=>db.readSource('run','main',snapshotId,sha,1,1)).toThrow('BLOB_NOT_REFERENCED');
+    expect(db.verifyEntries(read.invocationId,['ev'])[0]!.entry.provenance.sourceBlobShas).toEqual([]);
+    expect(()=>db.readLines(read.invocationId,sha,1,1)).toThrow('BLOB_NOT_REFERENCED');
+    const node={nodeId:'check',dependsOn:[],onSignal:[],executor:{nodeKind:'deterministic_gate' as const,registeredGateId:'no-disputes'}};
+    db.startWorkflow('reuse','run2','branch2',{...plan,nodes:[node]},'ok',['ev']);
+    const consumer=db.readWorkflow('run2','branch2').invocations.at(-1)!;
+    expect(db.board.read(consumer.invocationId)[0]!.entry.body).toBe('fact');
+    expect(()=>db.readLines(consumer.invocationId,sha,1,1)).toThrow('BLOB_NOT_REFERENCED');
+});
+
+it('exposes only the cited clarification after a publication and restart',async()=>{
+    const db=await openStore(),{claim,draft,snapshotId}=knowledgePlan(db);
+    const row=claim('analysis');
+    async function supplement(key:string) {
+        const sha=await db.blobs.write(new TextEncoder().encode(key));
+        const answer=db.addSupplement(key,row,'which?',key,sha,[snapshotId],['ev'],'lead','evidence',[]);
+        return {sha,id:answer.entryId};
+    }
+    const selected=await supplement('selected'),unrelated=await supplement('unrelated');
+    db.verifyEntries(row.invocationId,[selected.id]);
+    const claimDraft={...draft,kind:'claim' as const,entryId:'derived',citations:[selected.id]};
+    const result=db.publishDrafts('derive',row,'lead',[claimDraft],[]);
+    db.submitControlSignal('pass',row,{signal:'PASS',blackboardCommitId:result.snapshotId});
+    const reopened=await openStore(),next=reopened.readWorkflow('run','main').invocations.at(-1)!;
+    expect(next.nodeId).toEqual('consumer');
+    expect(reopened.verifyEntries(next.invocationId,[selected.id])[0]!.entry.body).toEqual('selected');
+    expect(reopened.readLines(next.invocationId,selected.sha,1,1).lines).toEqual(['selected']);
+    expect(()=>reopened.verifyEntries(next.invocationId,[unrelated.id])).toThrow('ENTRY_NOT_IN_VIEW');
+    expect(()=>reopened.readLines(next.invocationId,unrelated.sha,1,1)).toThrow('BLOB_NOT_REFERENCED');
+});
+
+it('rejects an ungrounded claim and a PASS invalidated after commit by a sibling checkpoint',async()=>{
+    const db=await openStore(),{claim,find,draft,snapshotId}=knowledgePlan(db);
+    const row=claim('analysis'),entry={...draft,kind:'claim' as const,entryId:'derived'};
+    expect(()=>db.publishDrafts('invalid',row,'lead',[entry],[])).toThrow('EVIDENCE_NOT_VERIFIED');
+    db.verifyEntries(row.invocationId,['ev']);
+    const result=db.publishDrafts('derive',row,'lead',[{...entry,citations:['ev']}],[]);
+    const check=find('check'),edit={title:'Correction',body:'updated',supersedes:['ev'],citations:[]};
+    const other=await openStore();
+    expect(other.applyHumanOverride('review',check.invocationId,snapshotId,'operator',[edit]).disputedEntryIds).toEqual(['derived']);
+    expect(()=>db.submitControlSignal('pass',row,{signal:'PASS',blackboardCommitId:result.snapshotId})).toThrow('WORKFLOW_OUTPUT_INVALIDATED');
+    expect(find('analysis').status).toBe('running');
+    expect(find('consumer')).toBeUndefined();
+});
+
+it('merges simultaneous revisions of the same baseline before either attempt is admitted',async()=>{
+    const db=await openStore(),{claim,find,draft}=knowledgePlan(db,true);
+    const publications=['analysis','check'].map(id=>{
+        const row=claim(id);
+        const {snapshotId}=db.publishDrafts(id+'-commit',row,'lead',[{...draft,entryId:id}],[]);
+        db.submitControlSignal(id+'-control',row,{signal:'REVISE',targetNodeId:'source',revisionFocusIds:[id],blackboardCommitId:snapshotId});
+        return snapshotId;
+    });
+    const next=find('source');
+    expect(next).toMatchObject({attemptSeq:2,status:'queued',revisionFocusIds:['analysis','check']});
+    expect(next.pinnedSnapshotIds).toEqual(expect.arrayContaining(publications));
+    expect(db.readWorkflow('run','main').invocations.filter(r=>r.status==='queued')).toEqual([next]);
+    expect(db.claimInvocation(next.invocationId)).toBe(true);
+});
+
+it('records a slot acceptance against the exact snapshot and excludes unrelated original input from the reader',async()=>{
+    const db=await openStore(),executor={nodeKind:'single_agent' as const,agentId:'review',fallbackModels:[]};
+    const slots=[{slotId:'approved',kind:'decision' as const,minimumCount:1}];
+    const producer={nodeId:'source',dependsOn:[],onSignal:[],executor,outputContract:{contractId:'demo',version:1,slots}};
+    const inputContract={includeOriginal:false,requirements:[{sourceNodeId:'source',slotIds:['approved']}]};
+    const consumer={nodeId:'consumer',dependsOn:['source'],onSignal:[],executor,inputContract};
+    const sha=await db.blobs.write(new TextEncoder().encode('original'));
+    db.startWorkflow('start','run','main',{...plan,nodes:[producer,consumer]},'ok',[],undefined,[{sha,body:'test',actor:'user'}]);
+    const source=db.readWorkflow('run','main').invocations.at(-1)!;
+    db.claimInvocation(source.invocationId);
+    const decision={kind:'decision' as const,entryId:'published',slotId:'approved',title:'Decision',body:'approved',citations:[]};
+    const {snapshotId}=db.publishDrafts('commit',source,'lead',[decision],[]);
+    db.submitControlSignal('pass',source,{signal:'PASS',blackboardCommitId:snapshotId});
+    const [span]=db.audit.list('run','',5,{kind:'control',invocationId:source.invocationId});
+    expect(db.audit.read('run',span!.spanId).payload.acceptance).toMatchObject({
+        snapshotId,invocationId:source.invocationId,acceptedSlots:['approved'],outcome:'accepted'});
+    const next=db.readWorkflow('run','main').invocations.at(-1)!;
+    expect(db.board.read(next.invocationId).map(r=>r.entry.entryId)).toEqual(['published']);
+    expect(()=>db.readLines(next.invocationId,sha,1,1)).toThrow('BLOB_NOT_REFERENCED');
+});
+
+async function blockerPlan(optIn=true,anchored=true) {
+    const db=await openStore(),executor={nodeKind:'swarm_room' as const,
+        settings:{title:'Research',rules:'',maxTurns:1,tokenBudget:4000,members:[]},fallbackModels:[]};
+    const nodes=['legal','finance','tech','normal'].map(nodeId=>({nodeId,dependsOn:[],onSignal:[],executor}));
+    const policy=optIn?{...plan.policy,criticalBlockers:[{sourceNodeId:'legal',targetNodeIds:['finance','tech']}]}:plan.policy;
+    const sha=await db.blobs.write(new TextEncoder().encode('original'));
+    db.startWorkflow('init','run','main',{...plan,nodes,policy},'ok',[],undefined,[{sha,body:'test',actor:'user'}]);
+    const find=(node:string)=>db.readWorkflow('run','main').invocations.find(i=>i.nodeId===node)!;
+    const legal=find('legal'),finance=find('finance');
+    expect(db.claimInvocation(legal.invocationId)).toBe(true);
+    expect(db.claimInvocation(finance.invocationId)).toBe(true);
+    const {entryId}=db.board.read(legal.invocationId)[0]!.entry;
+    db.verifyEntries(legal.invocationId,[entryId]);
+    const citationLines=anchored?[{entryId,blobSha:sha,startLine:1,endLine:1}]:[];
+    const draft={entryId:'risk',kind:'claim' as const,title:'Risk',body:'Material finding',citations:[entryId],citationLines};
+    const {snapshotId}=db.publishDrafts('commit',legal,'lead',[draft],[]);
+    const signal={signal:'BLOCKED' as const,blockerReasonCode:'CRITICAL_BLOCKER',blackboardCommitId:snapshotId};
+    return {db,find,legal,finance,signal};
+}
+
+it('journals authorized interruptions with the control receipt and replays only that branch after reopening',async()=>{
+    const {db,find,legal,finance,signal}=await blockerPlan();
+    const receipt=db.submitControlSignal('hold',legal,signal),other=await openStore();
+    expect(other.submitControlSignal('hold',legal,signal)).toEqual(receipt);
+    expect(find('finance')).toMatchObject({status:'paused_human',errorCode:'CRITICAL_BLOCKER'});
+    expect(find('tech')).toMatchObject({status:'waiting_approval',errorCode:'CRITICAL_BLOCKER'});
+    expect(find('normal').status).toBe('queued');
+    const events=other.events.list('run','main');
+    expect(events).toMatchObject([{operationId:'hold',sequence:1,type:'critical_blocker',affectedEntryIds:['risk'],
+        interruptions:[{nodeId:'finance',status:'paused_human'},{nodeId:'tech',status:'waiting_approval'}]}]);
+    expect(JSON.stringify(events)).not.toContain('Material finding');
+    const [span]=other.audit.list('run','',10,{kind:'control',invocationId:legal.invocationId});
+    expect(other.audit.read('run',span!.spanId).payload.workflowEvent).toEqual(events[0]);
+    const edits=[{supersedes:[],citations:[],title:'Checked',body:'Proceed with caution'}];
+    other.steer('resume','run','main',finance.invocationId,'operator',edits);
+    const tech=find('tech');
+    db.applyHumanOverride('correct',tech.invocationId,tech.reviewSnapshotId!,'operator',edits);
+    expect(other.events.list('run','main',1,1)).toMatchObject([{sequence:2,type:'human_override',interruptions:[]}]);
+    expect(other.events.list('run','main',2)).toMatchObject([{sequence:3,type:'human_override',interruptions:[]}]);
+    expect(other.events.list('run','other')).toEqual([]);
+    expect(other.events.list('other','main')).toEqual([]);
+    for (const id of ['finance','tech']) {
+        expect(find(id).status).toBe('queued');
+        expect(find(id).errorCode).toBeUndefined();
+    }
+});
+
+it.each([[false,true],[true,false]])('requires both opt-in (%s) and original lines (%s) for cross-room holds',async(optIn,anchored)=>{
+    const {db,find,legal,signal}=await blockerPlan(optIn,anchored);
+    db.submitControlSignal('hold',legal,signal);
+    expect(find('legal').status).toBe('blocked');
+    expect(find('finance').status).toBe('running');
+    expect(find('tech').status).toBe('queued');
+    expect(db.events.list('run','main')).toEqual([]);
+});
+
+it('rolls back the control, journal and all holds on an interruption failure and retries under the same ID',async()=>{
+    const {db,find,legal,signal}=await blockerPlan();
+    const raw=await rawDatabase();
+    try {
+        raw.exec(`CREATE TRIGGER fail_hold BEFORE UPDATE OF status ON node_invocations
+            WHEN NEW.error_code='CRITICAL_BLOCKER' AND NEW.status='waiting_approval'
+            BEGIN SELECT RAISE(ABORT,'HOLD_FAILED'); END`);
+        expect(()=>db.submitControlSignal('hold',legal,signal)).toThrow('HOLD_FAILED');
+        expect(find('legal').status).toBe('running');
+        expect(find('finance').status).toBe('running');
+        expect(db.events.list('run','main')).toEqual([]);
+        raw.exec('DROP TRIGGER fail_hold');
+        db.submitControlSignal('hold',legal,signal);
+        const tech=find('tech');
+        db.approveWorkflow('approve','run','main',tech.invocationId,tech.reviewSnapshotId!,'ok');
+        expect(find('tech').status).toBe('queued');
+        expect(find('tech').errorCode).toBeUndefined();
+        expect(db.events.list('run','main')).toHaveLength(1);
+    } finally {raw.close();}
+});
+
+async function pendingExternalDelivery() {
+    const db=await openStore(),cap=7;
+    const executor={nodeKind:'single_agent' as const,agentId:'review',fallbackModels:[]};
+    const source={nodeId:'source',dependsOn:[],onSignal:[],executor};
+    const remote={nodeId:'remote',dependsOn:['source'],onSignal:[],
+        inputContract:{requirements:[{sourceNodeId:'source',slotIds:['approved']}]},
+        executor:{nodeKind:'external_agent' as const,protocol:'A2A' as const,bindingId:'bound',budgetCap:cap}};
+    const review={...source,nodeId:'review',dependsOn:['source'],checkpointBeforeStart:true};
+    const sink={...source,nodeId:'sink',dependsOn:['remote']};
+    db.startWorkflow('start','run','main',{...plan,nodes:[source,remote,review,sink]},'ok');
+    const find=(id:string)=>db.readWorkflow('run','main').invocations.find(i=>i.nodeId===id)!;
+    const first=find('source');
+    expect(db.claimInvocation(first.invocationId)).toBe(true);
+    const draft={entryId:'decision',slotId:'approved',kind:'decision' as const,title:'Approval',body:'Approved',citations:[]};
+    const {snapshotId}=db.publishDrafts('commit',first,'lead',[draft],[]);
+    db.submitControlSignal('pass',first,{signal:'PASS',blackboardCommitId:snapshotId});
+    const row=find('remote'),op=row.invocationId+'-external';
+    expect(db.claimInvocation(row.invocationId)).toBe(true);
+    expect(db.externalIntent(row,op,cap,false)).toEqual({fresh:true});
+    db.trackExternal(op,'remote-task');
+    const body=JSON.stringify({result:'completed'}),sha=await db.blobs.write(new TextEncoder().encode(body));
+    return {db,op,cap,row,checkpoint:find('review'),result:{body,sha}};
+}
+
+it('retains the remote receipt and charge once when a human invalidates the required input in flight',async()=>{
+    const {db,op,cap,row,checkpoint,result}=await pendingExternalDelivery(),other=await openStore();
+    const edit={supersedes:['decision'],citations:[],title:'Correction',body:'Approval withdrawn'};
+    other.applyHumanOverride('override',checkpoint.invocationId,checkpoint.reviewSnapshotId!,'operator',[edit]);
+    db.stageExternal(op,result.sha,result.body);
+    db.finishExternal(row,op,cap,result);
+    const restored=await openStore();
+    restored.finishExternal(row,op,cap,result);
+    expect(restored.externalReceipt(op)).toEqual({...result,taskId:'remote-task',settled:1});
+    const view=restored.readWorkflow('run','main');
+    expect(view.budget).toMatchObject({spent:cap,reserved:0});
+    expect(view.invocations.find(i=>i.nodeId==='remote')).toMatchObject({
+        status:'blocked',errorCode:'WORKFLOW_INPUT_MISSING',publishedSnapshotId:undefined});
+    expect(view.snapshots.some(s=>s.producer.nodeId==='remote')).toBe(false);
+    expect(view.invocations.some(i=>i.nodeId==='sink')).toBe(false);
+    const spans=restored.audit.list('run','',10,{invocationId:row.invocationId,kind:'tool'}).filter(s=>s.operationId===op+'-receipt');
+    expect(spans).toHaveLength(1);
+    expect(restored.audit.read('run',spans[0]!.spanId).payload.toolExchange?.output).toEqual(result);
+    expect(restored.audit.list('run','',10,{invocationId:row.invocationId,kind:'control'})).toEqual([]);
+});
+
+it('keeps a staged remote result retryable on storage faults and releases downstream work after recovery',async()=>{
+    const {db,op,cap,row,result}=await pendingExternalDelivery(),raw=await rawDatabase();
+    db.stageExternal(op,result.sha,result.body);
+    try {
+        raw.exec(`CREATE TRIGGER fail_remote BEFORE INSERT ON workflow_controls WHEN NEW.node_id='remote'
+            BEGIN SELECT RAISE(ABORT,'REMOTE_WRITE_FAILED'); END`);
+        expect(()=>db.finishExternal(row,op,cap,result)).toThrow('REMOTE_WRITE_FAILED');
+        expect(db.externalReceipt(op)).toMatchObject({...result,settled:0});
+        expect(db.readWorkflow('run','main').budget).toMatchObject({spent:0,reserved:cap});
+        raw.exec('DROP TRIGGER fail_remote');
+    } finally {raw.close();}
+    const restored=await openStore();
+    restored.finishExternal(row,op,cap,result);
+    const view=restored.readWorkflow('run','main');
+    expect(view.budget).toMatchObject({spent:cap,reserved:0});
+    expect(view.snapshots.filter(s=>s.producer.nodeId==='remote')).toHaveLength(1);
+    expect(view.invocations.find(i=>i.nodeId==='sink')?.status).toBe('queued');
 });

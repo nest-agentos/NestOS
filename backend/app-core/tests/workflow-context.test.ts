@@ -1,6 +1,6 @@
 import {expect,it} from 'vitest';
 import type {BlackboardEntry} from '@nestos/app-contracts/services';
-import {compileBoardContext,diffBlackboard,queryBlackboard} from '../src/rooms/context-compiler';
+import {compileBoardContext,diffBlackboard,queryBlackboard} from '@nestos/llm-swarm';
 
 const entry=(entryId:string,kind:BlackboardEntry['kind'],body:string,status:BlackboardEntry['status']='active'):BlackboardEntry=>({
     entryId,kind,body,status,title:entryId,citations:[],provenance:{runId:'r',branchId:'b',nodeId:'n',invocationId:'i',
@@ -13,7 +13,7 @@ it('retains every mandatory item and evidence index when token pressure folds ev
     const render=(items:BlackboardEntry[],budget:number)=>compileBoardContext(items,budget,text=>text.length);
     const short=render(rows,1200);
     expect(short).toBe(render([...rows].reverse(),1200));
-    expect(JSON.parse(short).entries.map((row:BlackboardEntry)=>row.entryId)).toEqual(['override','question','failure','dispute','reference']);
+    expect(JSON.parse(short).entries.map((row:BlackboardEntry)=>row.entryId)).toEqual(['override','dispute','question','failure','reference']);
     expect(short).toContain('disputed body');
     expect(short).not.toContain('xxxxx');
     expect(()=>render(rows,12)).toThrow('CONTEXT_BUDGET_EXCEEDED');

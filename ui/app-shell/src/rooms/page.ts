@@ -6,6 +6,8 @@ import '@nestos/llm-ui/rooms.css';
 import '@nestos/mdxeditor/style.css';
 import {presentChatMention} from '@nestos/llm-ui-adapter/independent';
 import {roomPresentation} from './presentation';
+import {roomOperation,roomErrorCode} from './operations';
+import {submitWorkflowStart} from './workflow-start';
 import {mergeDiscussionTemplates} from './catalog';
 import {DiscussionControls,type DiscussionNavigation} from './workflow-discussion';
 import {chainButton,chainElement,RoomChainPlanForm} from './chain-plan';
@@ -42,16 +44,16 @@ export class RoomPage extends RoomViewPage {
         let first=initial;
         super({...options, roomId, presentation,
             targets: async () => {
-                const targets = readRoomData('targets', randomUUID(), () => backend.roomTargets(projectId));
+                const targets = roomOperation('room.read','targets', randomUUID(), () => backend.roomTargets(projectId));
                 if (roomId || !backend.discussionGroups) return targets;
                 const operationId = randomUUID();
-                const [resolved, catalog] = await Promise.all([targets, readRoomData('discussion-groups', operationId,
+                const [resolved, catalog] = await Promise.all([targets, roomOperation('room.read','discussion-groups', operationId,
                     () => backend.discussionGroups!({kind: 'catalog', operationId}))]);
                 if (catalog.kind === 'catalog') presentation.templates = mergeDiscussionTemplates(defaults, catalog.entries);
                 return resolved;
             },
             read: async (operationId,candidateId,branchId)=>{
-                const room=first ?? await readRoomData('detail',operationId,()=>backend.readRoom({
+                const room=first ?? await roomOperation('room.read','detail',operationId,()=>backend.readRoom({
                     ...scope(operationId),...(candidateId?{roomId:candidateId}:{}),...(branchId?{branchId}:{}),
                 }));
                 first=undefined;
@@ -95,7 +97,7 @@ export class RoomPage extends RoomViewPage {
         if (this.simple) return;
         return super.activate();
     }
-    override canAutoClose(): boolean {return super.canAutoClose() && !this.controls?.hasPendingInput();}
+    override canAutoClose(): boolean {return super.canAutoClose() && !this.simple?.hasPendingInput() && !this.controls?.hasPendingInput();}
     async destroy() {
         this.simple?.destroy();
         this.container.remove();
@@ -153,6 +155,7 @@ export class SimpleDiscussion {
         if (!this.closed) this.element.replaceChildren(form.element,this.status);
     }
     destroy(){this.closed=true;}
+    hasPendingInput(): boolean {return this.busy || !!this.pending;}
     private async start(plan:RoomChainPlan,rootTokenBudget=32000) {
         if (this.busy || this.closed) return;
         this.busy=true;this.status.textContent='';
@@ -165,18 +168,17 @@ export class SimpleDiscussion {
             if (!this.pending) this.pending={key,command:await this.preview(plan,rootTokenBudget,operationId,source)};
             if (this.closed) return;
             stage='start';
-            const receipt=await this.api.change(this.pending.command);
+            const receipt=await submitWorkflowStart(this.api,this.pending.command);
+            this.pending.command={...this.pending.command,operationId:receipt.operationId,runId:receipt.runId,branchId:receipt.branchId};
             log.info('room.discussionStart',{...metadata(),runId:receipt.runId,result:'success'});
             stage='open';
             if (!this.closed) await this.open(receipt.runId);
             this.pending=undefined;
         } catch(error) {
-            const failure=error as {code?:string;outcome?:string;details?:{workflowCode?:string}};
-            const raw=failure.details?.workflowCode ?? failure.code;
-            const code=typeof raw==='string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(raw) ? raw : 'ROOM_FAILED';
+            const code=roomErrorCode(error,'ROOM_FAILED');
             log.warn('room.discussionStart',{...metadata(),runId:this.pending?.command.runId,result:'failure',code});
             this.status.textContent=t('room.chain.error',{code});
-            if (stage!=='open' && code!=='ROOM_CONFIRM_PENDING' && failure.outcome!=='unknown') this.pending=undefined;
+            if (stage!=='open' && code!=='ROOM_CONFIRM_PENDING' && (error as {outcome?:string})?.outcome!=='unknown') this.pending=undefined;
         } finally {this.busy=false;}
     }
     private async preview(plan:RoomChainPlan,rootTokenBudget:number,operationId:string,source?:WorkflowSessionSelection):Promise<Extract<RoomWorkflowCommand,{kind:'start'}>> {
@@ -187,20 +189,6 @@ export class SimpleDiscussion {
         const preview=await this.api.preview(input);
         const id=randomUUID();
         return {...input,kind:'start',runId:id,branchId:id,confirmDigest:preview.confirmDigest};
-    }
-}
-
-async function readRoomData<T>(stage: 'targets' | 'detail' | 'discussion-groups', operationId: string, read: () => Promise<T>): Promise<T> {
-    const started = performance.now();
-    try {
-        const data = await read();
-        log.debug('room.read', {operationId, stage, result: 'success', durationMs: Math.round(performance.now() - started)});
-        return data;
-    } catch (error) {
-        const raw = (error as {code?: unknown})?.code;
-        const code = typeof raw === 'string' && /^[A-Z][A-Z_0-9]{0,79}$/.test(raw) ? raw : 'ROOM_READ_FAILED';
-        log.warn('room.read', {operationId, stage, result: 'failure', code, durationMs: Math.round(performance.now() - started)});
-        throw error;
     }
 }
 

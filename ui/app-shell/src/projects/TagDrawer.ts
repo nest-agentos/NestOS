@@ -1,7 +1,6 @@
 import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
-import {PagedListViewport, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
+import {decorateButton, PagedListViewport, SegmentedControl, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
 import {createNavigationRow, createSelectionLead, formatDisplayLabel, navigationTimeDetails, visibleSelectionRange} from '@nestos/vfs-ui';
-import {decorateButton, SegmentedControl} from '@nestos/workbench-ui';
 import {archiveButton} from '../workbench/archive-button';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
 import {roomRoute, tagAttention} from '@nestos/app-contracts';
@@ -117,6 +116,7 @@ export class TagDrawer {
     private loadGeneration = 0;
     private nextCursor?: string;
     private facets?: WorkbenchTagPage['facets'];
+    private facetChips?: {users: TagChipItem[]; projects: TagChipItem[]};
     private searchTimer?: ReturnType<typeof setTimeout>;
     private partial = false;
     private retryPage = false;
@@ -133,8 +133,6 @@ export class TagDrawer {
                 {id: 'file', label: t('workbench.projectScope.files'), hidden: !options.files},
             ],
             value: 'all',
-            className: 'workbench-project-scopes workbench-tags-drawer__kinds',
-            itemClassName: 'workbench-project-scopes__tab',
             datasetKey: 'tagKind',
             onChange: kind => {
                 this.state.kind = kind;
@@ -797,7 +795,7 @@ export class TagDrawer {
     private applyPage(page: WorkbenchTagPage, cursor?: string): void {
         this.partial = (cursor !== undefined && this.partial) || page.failures.length > 0 || !!cursor && page.cursor === cursor;
         this.retryPage = false;
-        if (page.facets) this.facets = page.facets;
+        if (page.facets) {this.facets = page.facets; this.facetChips = undefined;}
         this.nextCursor = page.cursor !== cursor ? page.cursor : undefined;
         const previous = new Set(cursor ? this.entries.map(entry => entry.key) : []);
         const rows = page.rows.filter(row => !previous.has(row.key)).map(row => this.pagedRow(row));
@@ -836,15 +834,20 @@ export class TagDrawer {
     }
 
     private renderPagedChips(): void {
+        const {users, projects} = this.facetChips ??= this.buildFacetChips();
+        this.userChipBar.update([{id: TAG_ID_ALL, label: t('workbench.tags.all')}, ...users,
+            {id: TAG_ID_UNTAGGED, label: t('workbench.tags.untagged')}], this.userChipSelection());
+        this.updateProjectChips(projects);
+    }
+
+    private buildFacetChips(): {users: TagChipItem[]; projects: TagChipItem[]} {
         const pinned = new Set(this.facets?.pinned.map(tag => tag.toLowerCase()));
         const tags = [...(this.facets?.tags ?? [])];
         tags.sort((a, b) => Number(pinned.has(b.toLowerCase())) - Number(pinned.has(a.toLowerCase())) || a.localeCompare(b));
         const users = tags.map(tag => ({id: userTagId(tag), label: pinned.has(tag.toLowerCase()) ? '★ ' + tag : tag,
             title: tag, pinned: pinned.has(tag.toLowerCase())}));
-        this.userChipBar.update([{id: TAG_ID_ALL, label: t('workbench.tags.all')}, ...users,
-            {id: TAG_ID_UNTAGGED, label: t('workbench.tags.untagged')}], this.userChipSelection());
         const projects = this.facets?.projects.map(project => ({id: projectTagId(project.id), label: '#' + project.name, system: true})) ?? [];
-        this.updateProjectChips(projects);
+        return {users, projects};
     }
 
     private renderPageControls(): void {

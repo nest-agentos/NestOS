@@ -2,6 +2,8 @@
 
 本目录的独立库通过 submodule 固定提交，统一参与主仓库的 pnpm workspace。业务包位于 `ui/`、`backend/`、`shared/`，应用宿主位于 `apps/`。工作台的两个库维护在 [workbench](workbench/README.md) 和 [workbench-ui](workbench-ui/README.md) 的独立仓库。
 
+[蜂群编排](../doc/design/llm-swarm.md)位于 `libraries/llm-swarm/`。`app-contracts` 通过 `@nestos/llm-swarm/contracts` 复用编排类型，`app-core` 从 `@nestos/llm-swarm` 主入口调用调度和验收策略。库通过参数接收时钟、摘要函数、Schema 编译器和执行端口。项目授权、模型调用和持久化由宿主提供。可单独运行 `pnpm --filter @nestos/llm-swarm test`。
+
 `kanban` 与 `mail` 已拆分为独立子模块。GitHub 上传与 npm 发布分别进行；源码、构建、类型声明及 tarball 可独立验证，不将上传仓库视为 npm 已发布。`tools/temporary-process` 保留在 NestOS 主仓库，作为通用进程管理工具。
 
 ```bash

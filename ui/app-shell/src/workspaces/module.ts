@@ -14,7 +14,7 @@ export type WorkspaceHandle = WorkspaceController & Partial<WorkspaceCreation> &
     openInitialResource?(id: string): Promise<void>;
     getNavigationScope?(): string;
     restoreNavigationScope?(scope: string): Promise<void>;
-    expandNavigation?(): void;
+    expandNavigation?(entry?: boolean): void;
 };
 export interface WorkspaceModule {
     workbench: WorkspaceHandle;
@@ -34,7 +34,7 @@ export function createWorkspaceModule(controller: WorkspaceHandle, dispose: () =
         ...(controller.assertRecovery ? {assertRecovery: () => controller.assertRecovery!()} : {}),
         ...(controller.setVisible ? { setVisible: (visible: boolean) => controller.setVisible!(visible) } : {}),
         ...(controller.setNavigationVisible ? { setNavigationVisible: (visible: boolean) => controller.setNavigationVisible!(visible) } : {}),
-        ...(controller.expandNavigation ? { expandNavigation: () => controller.expandNavigation!() } : {}),
+        ...(controller.expandNavigation ? { expandNavigation: (entry?: boolean) => controller.expandNavigation!(entry) } : {}),
         openResource: (id, options) => options ? controller.openResource(id, options) : controller.openResource(id),
         getActiveResourceId: () => controller.getActiveResourceId(),
         ...(controller.projectIdForResource ? { projectIdForResource: resource => controller.projectIdForResource!(resource) } : {}),

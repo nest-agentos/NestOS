@@ -1,8 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {folderBrowserPath, roomChainPath, roomPath} from '@nestos/app-contracts';
-import {TagChipBar, TagEditorPopover} from '@nestos/ui-common';
-import {CollapsibleSection} from '@nestos/workbench-ui';
+import {CollapsibleSection, TagChipBar, TagEditorPopover} from '@nestos/ui-common';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery} from '@nestos/app-contracts/services';
 import {ResourceTagStore, resourceTagKey} from '../src/projects/resource-tags';
 import {
@@ -19,7 +18,7 @@ import {
 } from '../src/projects/tag-workbench-index';
 import {TagDrawer} from '../src/projects/TagDrawer';
 import {WorkflowFamilyList} from '../src/rooms/workflow-family';
-import {openBulkResourceTagEditor} from '../src/projects/tag-editor-dialog';
+import {openBulkResourceTagEditor, openResourceTagEditor} from '../src/projects/tag-editor-dialog';
 import {WorkbenchSidebar} from '../src/workbench/sidebar';
 import {FavoritesDrawer} from '../src/projects/FavoritesDrawer';
 import {ProjectQuickSwitcher} from '../src/projects/project-switcher';
@@ -122,7 +121,7 @@ it('loads each family level only when expanded and keeps the root count', async 
     } finally {drawer.destroy();}
 });
 
-describe('workbench-ui tag primitives', () => {
+describe('ui-common tag primitives', () => {
     it('renders TagChipBar with overflow toggle, attention dots, and selection', () => {
         const selected: string[] = [];
         const bar = new TagChipBar({
@@ -350,6 +349,20 @@ describe('ResourceTagStore and tag workbench index', () => {
         const labels = [...container.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(btn => btn.dataset.sidebarView);
         expect(labels).toEqual(['tags', 'navigation', 'agents']);
         sidebar.destroy();
+    });
+
+    it('does not rewrite a resource when saving an existing tag again', async () => {
+        const store = new ResourceTagStore(createMemoryBackend());
+        const resourceKey = resourceTagKey(`${folderBrowserPath('/p1')}/s1`)!.key;
+        await store.setTags(resourceKey, ['Sprint']);
+        const write = vi.spyOn(store, 'setTags');
+        await openResourceTagEditor({store, resourceKey, resourceTitle: 'S1'});
+        const input = document.querySelector<HTMLInputElement>('.workbench-tag-editor__input')!;
+        input.value = '#sprint';
+        input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', ctrlKey: true, bubbles: true}));
+        await vi.waitFor(() => expect(input.isConnected).toBe(false));
+        expect(write).not.toHaveBeenCalled();
+        expect(store.getTags(resourceKey)).toEqual(['Sprint']);
     });
 
     it('bulk-edits tags with tri-state semantics: untouched partial kept, clicked once added to all, clicked twice removed from all', async () => {

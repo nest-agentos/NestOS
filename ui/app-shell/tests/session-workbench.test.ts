@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FSError } from '@nestos/vfs-core';
 import { RemoteConnectionUnavailableError } from '@nestos/app-core';
 import { t } from '@nestos/common';
+import {projectConversationEntryPath, projectConversationsPath} from '@nestos/app-contracts';
 import { createVFSUI } from '@nestos/vfs-ui';
 vi.mock('@nestos/vfs-ui', async (importOriginal) => ({ ...(await importOriginal<typeof import('@nestos/vfs-ui')>()),
     filterGitignoredFiles: async (_fs: unknown, _path: string, nodes: unknown[]) => nodes,
@@ -20,12 +21,56 @@ function setup() {
     const destroy = vi.fn(async () => {}), factory = vi.fn(async (...args: any[]) => { manifest.currentBranch = args[1].target.branch ?? 'main'; return { destroy, commands: { rerunSession } }; });
     const onSelect = vi.fn();
     const sidebar = element();
-    const kernel = { onChanged: () => () => {}, cancel: vi.fn(async () => {}), task: vi.fn(async () => ({ effects: {} })),
+    const kernel = { onChanged: vi.fn((_changed: (event: {sessionId: string; reason: string}) => void) => () => {}),
+        cancel: vi.fn(async () => {}), task: vi.fn(async () => ({ effects: {} })),
         closeSession: vi.fn(async () => {}), sessionStat: vi.fn(async () => ({ phase: 'closed' })) };
     const workbench = createTestWorkbench({  sidebar: sidebar as any, container: element() as any, repository: repository as any, files: files as any, factory: factory as any, onSelect: onSelect, hostContext: undefined, kernel: kernel as any, fileFactory: factory as any });
     return { rerunSession, kernel, sidebar, workbench, repository, files, factory, release, dispose, destroy, onSelect, manifest, changed: () => listeners.forEach(listener => listener()) };
 }
 afterEach(() => vi.unstubAllGlobals());
+it('projects pending input from local events without loading hidden or unrelated Sessions', async () => {
+    const f = setup(); await f.workbench.start();
+    const w = f.workbench as any, refresh = w.sidebarUI.refreshList = vi.fn();
+    const id = projectConversationEntryPath(projectConversationsPath('/p'), '/folder:p/s');
+    const row = {id, metadata: {custom: {}}, presentation: {attention: 'approval', unread: true}};
+    const presentation = () => w.remoteStatus.items([row])[0].presentation;
+    f.repository.getManifest.mockClear();
+    try {
+        for (let index = 0; index < 1000; index++) f.workbench.setWaitingInput('other' + index, false);
+        expect(w.viewRefresh.dirty).toBe(false);
+        await f.workbench.setNavigationVisible(false);
+        f.workbench.setWaitingInput('s', true);
+        expect(refresh).not.toHaveBeenCalled();
+        await f.workbench.setNavigationVisible(true);
+        expect(refresh).toHaveBeenCalledOnce();
+        expect(presentation()).toMatchObject({attention: t('project.waitingInput'), unread: true});
+        f.workbench.setWaitingInput('s', false);
+        await w.viewRefresh.flush();
+        expect(presentation()).toMatchObject({attention: 'approval', unread: true});
+        expect(f.repository.getManifest).not.toHaveBeenCalled();
+    } finally {await f.workbench.destroy();}
+});
+it('coalesces activity bursts and keeps all loaded Sessions on the bounded refresh port', async () => {
+    const f = setup(); await f.workbench.start();
+    const workbench = f.workbench as any, roots = vi.fn(() => ['/']);
+    const ids = Array.from({length: 100}, (_, index) => 's' + index);
+    const children = ids.map(id => ({id: '/' + id, metadata: {custom: {}}}));
+    const sessionActivity = vi.fn(), refresh = vi.fn(async ({activity}: {activity: string[]}) =>
+        ({activity: Object.fromEntries(activity.map(id => [id, null]))}));
+    workbench.sidebarUI.getNode = () => ({id: '/', metadata: {custom: {}}, children});
+    workbench.localActivity.navigationRoots = roots;
+    workbench.opening = {readRefresh: refresh};
+    Object.assign(f.kernel, {sessionActivity});
+    const changed = f.kernel.onChanged.mock.lastCall![0];
+    try {
+        for (let n = 0; n < 10; n++) for (const sessionId of [...ids, 'other']) changed({sessionId, reason: 'structural'});
+        await workbench.viewRefresh.flush();
+        expect(refresh.mock.calls.map(([request]) => request.activity.length)).toEqual([32, 32, 32, 4]);
+        expect(refresh.mock.calls.flatMap(([request]) => request.activity)).toEqual(ids);
+        expect(sessionActivity).not.toHaveBeenCalled();
+        expect(roots.mock.calls.length).toBeLessThanOrEqual(3);
+    } finally {await f.workbench.destroy();}
+});
 it('shows a directory failure and a retry action without exposing the file contents', async () => {
     const f = setup(); await f.workbench.start(); const w = f.workbench as any;
     w.projects = {remoteMounts: {projectStatus: async () => ({mounts: []})}};

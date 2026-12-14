@@ -565,7 +565,13 @@ it('opens files from the root details, filters ignored files and returns to the 
         expect(main.querySelector('[data-resource-id="/完整文件名称.md"] .file-type-icon [data-file-icon="code"]')).not.toBeNull();
         main.querySelector<HTMLButtonElement>('[data-resource-id="/完整文件名称.md"] .workbench-directory__name')!.click();
         await vi.waitFor(() => expect(factory).toHaveBeenCalledOnce());
-        expect(sidebar.querySelector('[data-opened-id="/完整文件名称.md"] .file-type-icon [data-file-icon="code"]')).not.toBeNull();
+        expect(sidebar.querySelector('[data-opened-id]')).toBeNull();
+        HTMLDialogElement.prototype.showModal ??= function () {this.open = true;};
+        HTMLDialogElement.prototype.close ??= function () {this.open = false; this.dispatchEvent(new Event('close'));};
+        main.querySelector<HTMLButtonElement>('.workbench-tabs__bar-windows')!.click();
+        const dialog = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+        expect(dialog.querySelector('[data-opened-id="/完整文件名称.md"] .file-type-icon [data-file-icon="code"]')).not.toBeNull();
+        dialog.close();
         main.querySelector<HTMLButtonElement>('[data-tab-id="/"] .workbench-tabs__label')!.click();
         await vi.waitFor(() => expect(main.querySelector('.workbench-tabs__panel:not([hidden]) .workbench-directory')).not.toBeNull());
         expect(sidebar.querySelector('[data-item-type="file"] [data-row-create]')).toBeNull();
@@ -781,6 +787,28 @@ it('retains recent notebook files and preserves pinned resources and failed save
         expect(active().dataset.tabId).toBe('notebook-a/notes/same.md');
         expect(factory).toHaveBeenCalledTimes(6);
     } finally { await workbench.destroy(); await manager.dispose(); }
+});
+
+it('protects unresolved workflow commands during default replacement and close-saved', async () => {
+    const registry = new WorkbenchWindows(), host = document.createElement('main');
+    let pending = true;
+    const tabs = new WorkbenchTabs(host, {defaultWindow: {id: 'workbench', title: 'Workbench', placeholder: false},
+        canEvict: tab => tab.id !== 'chains' || !pending, retention: tab => tab.id === 'room' ? 'conversation' : undefined,
+        activate: async id => tabs.activate(id), dispose: vi.fn(), empty() {}, error: vi.fn()},
+    undefined, {registry, id: 'chat', isActive: () => true, navigate: vi.fn()});
+    try {
+        const index = await tabs.open('chains', 'Workflows', false, true);
+        await tabs.commitDefault(index, 'workflows');
+        const room = await tabs.open('room', 'Room', false, true);
+        await tabs.commitDefault(room, 'discussion');
+        expect(tabs.get('chains')).toBe(index);
+        await registry.closeSaved();
+        expect(tabs.get('chains')).toBe(index);
+        expect(tabs.get('room')).toBeUndefined();
+        pending = false;
+        await registry.closeSaved();
+        expect(tabs.get('chains')).toBeUndefined();
+    } finally {await tabs.destroy();}
 });
 
 it('evicts least recently accessed clean files and caps sessions and swarms independently of files', async () => {

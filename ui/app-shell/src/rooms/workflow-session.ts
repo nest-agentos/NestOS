@@ -1,12 +1,8 @@
 import {randomUUID,t} from '@nestos/common';
-import {createSwarmStatusBadge, type SwarmTone} from '@nestos/workbench-ui';
+import {createSwarmStatusBadge} from '@nestos/workbench-ui';
 import type {RoomWorkflowOperatorPort,WorkflowSessionRef,WorkflowSessionCard} from '@nestos/app-contracts/services';
 import {chainButton,chainElement,label} from './chain-plan';
-
-const cardTone = (status: WorkflowSessionCard['status']): SwarmTone =>
-    status === 'completed' ? 'success' : status === 'blocked' ? 'danger'
-    : status === 'waiting_approval' || status === 'paused_human' || status === 'paused_auth' ? 'warning'
-    : status === 'running' || status === 'queued' ? 'info' : 'neutral';
+import {displayStatusTone} from './workflow-stages';
 
 export class SessionEvidencePicker {
     readonly element=chainElement('fieldset');
@@ -38,7 +34,7 @@ export function renderSessionCards(host:HTMLElement,cards:WorkflowSessionCard[],
         const row=chainElement('article'); row.className='swarm-session-card';
         const head=chainElement('div'); head.className='swarm-session-card__head';
         head.append(chainButton(card.title,()=>open(card.runId,card.branchId),'ghost'),
-            createSwarmStatusBadge(t(`room.workflow.state.${card.status}`), cardTone(card.status)));
+            createSwarmStatusBadge(t(`room.workflow.state.${card.status}`), displayStatusTone(card.status)));
         row.append(head);
         if (card.summary) {
             const summary=chainElement('p',card.summary); summary.className='swarm-session-card__summary';

@@ -1,6 +1,6 @@
 import type {WorkflowSeed,WorkflowSessionBinding,WorkflowSessionCard,WorkflowSnapshotReview,AuditSpan, AuditPayload, AgentBoardDraft, ControlPlaneSignal, GuardedBoardEntry, HumanBoardEdit, InvocationIdentity,
     NodeStatus, SubPlanSpec,RoomWorkflowCommand,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
-import type {RoutingView} from './workflow-routing';
+import type {RoutingView} from '@nestos/llm-swarm';
 import type {RoomDocument} from './store';
 import type {RoomSummary,RoomWorkflowLink} from '@nestos/app-contracts/services';
 
@@ -13,6 +13,10 @@ export type RevisionApproval=Extract<RoomWorkflowCommand,{kind:'approve'}>;
 export type AppendStage=Extract<RoomWorkflowCommand,{kind:'appendStage'}>;
 export type ForkDiscussion=Extract<RoomWorkflowCommand,{kind:'forkDiscussion'}>;
 export interface WorkflowRepository {
+    wakes?: {
+        pending(): {operationId:string;runId:string;branchId:string;discussionId:string|null}[];
+        acknowledge(op:string): void;
+    };
     roomDocument(roomId:string):RoomDocument|undefined;
     roomLink(roomId:string):RoomWorkflowLink|undefined;
     roomSummaries():RoomSummary[];
@@ -32,8 +36,8 @@ export interface WorkflowRepository {
     acceptedSubplan(command:Extract<RoomWorkflowCommand,{kind:'approveSubplan'}>):boolean;
     approveSubplan(command:Extract<RoomWorkflowCommand,{kind:'approveSubplan'}>,child:SubPlanSpec,actor:string):unknown;
     addSupplement(op:string,row:InvocationIdentity,question:string,answer:string,sha:string,parents:string[],citations:string[],author:string,kind:'evidence'|'open_question',citationLines:import('@nestos/app-contracts/services').WorkflowCitationLines[]):{entryId:string;snapshotId:string};
-    admitModel(op:string,invocation:string,provider:string,model:string,amount:number):boolean;
-    releaseModel(op:string,used?:number):void;
+    admitModel(op:string,invocation:string,provider:string,model:string,amount:number):boolean|'settled';
+    releaseModel(op:string,used?:number|'undispatched'):void;
     rateWaiting():Set<string>;
     finishGate(row:InvocationIdentity,passed:boolean,revisionTarget?:string):void;
     reconcileScatter(run:string,branch:string):void;
@@ -79,11 +83,11 @@ export interface WorkflowRepository {
     exchanges(invocation: string, phase?:string): WorkflowExchange[];
     appendExchange(invocation:string,phase:string,index:number,apply:()=>WorkflowExchange): Promise<unknown>;
     pendingHandoffs(branch:string):{op:string;amount:number;phase:string;invocationId:string}[];
-    availableBudget(op:string,run:string,peers?:readonly string[]):{available:number;waiting:boolean;waitingPeers?:number;reservation?:number};
-    reserveBudget(op: string, run: string, tokens: number,sender?:InvocationIdentity,waitForReservations?:boolean): unknown;
+    availableBudget(op:string,run:string,peers?:readonly string[],purpose?:'ordinary'|'handoff'):{available:number;waiting:boolean;waitingPeers?:number;reservation?:number};
+    reserveBudget(op: string, run: string, tokens: number,sender?:InvocationIdentity,waitForReservations?:boolean,purpose?:'ordinary'|'handoff'): unknown;
     settleBudget(op: string, reservation: string, used: number): unknown;
 }
-export type WorkflowRepositoryFactory = ((projectId: string) => Promise<WorkflowRepository>) & {exists?(projectId:string):Promise<boolean>};
+export type WorkflowRepositoryFactory = ((projectId: string) => Promise<WorkflowRepository>) & {pendingProjects?():Promise<string[]>;exists?(projectId:string):Promise<boolean>};
 
 export interface WorkflowExchange {
     message: import('@nestos/llm-context').ChatMessage;

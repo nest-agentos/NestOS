@@ -86,6 +86,32 @@ it('promotes a local UUID in place and leaves later typing, focus and sibling ta
     expect(shell.tabs.current).not.toBe(tab); expect(shell.tabs.get(tab.id)).toBe(tab);
 });
 
+it('creates a session in the project selected from Tags over RPC, preserving the previous draft', async () => {
+    const f = await setup(true), shell = f.workbench as any;
+    vi.stubGlobal('matchMedia', () => ({matches: true, addEventListener() {}, removeEventListener() {}}));
+    const previous = shell.tabs.current.conversationId;
+    const other = await f.runtime.projects.create('Mobile project');
+    const folder = await f.runtime.projects.sessionFolder(other);
+    const before = await f.runtime.sessionRepository.list();
+    f.workbench.expandNavigation(true);
+    const menu = document.querySelector<HTMLDetailsElement>('.workbench-tags-drawer__menu')!;
+    menu.querySelector('summary')!.click();
+    menu.querySelector<HTMLButtonElement>('[data-action="create-session"]')!.click();
+    const row = () => document.querySelector<HTMLButtonElement>(`dialog [data-project-path="${folderBrowserPath(other.path)}"]`);
+    await vi.waitFor(() => expect(row()).toBeTruthy());
+    expect(row()!.closest('dialog')!.querySelector('input')).toBeNull();
+    row()!.click();
+    await vi.waitFor(() => expect(f.workbench.getActiveResourceId()).toBe('draft:' + other.project.id));
+    const id = (await f.runtime.projects.drafts.open(other.project.id, folder)).id;
+    expect(shell.tabs.current.conversationId).toBe(id);
+    expect(await f.runtime.sessionRepository.list()).toEqual(before);
+    acceptSubmission({...f, project: other});
+    await shell.editor.commands.sendMessage({text: 'First message', files: [], agentId: 'default'});
+    await vi.waitFor(() => expect(f.workbench.getActiveResourceId()).toContain(id));
+    expect((await f.runtime.sessionRepository.getManifest(id)).folder).toBe(folder);
+    expect((await f.runtime.projects.drafts.open(f.project.project.id, await f.runtime.projects.sessionFolder(f.project))).id).toBe(previous);
+});
+
 it('shows actual kernel replies through the host observation and RPC after creating a draft, without reopening', async () => {
     const f = await setup(true), shell = f.workbench as any, editor = shell.editor;
     await configureModel(f.runtime);

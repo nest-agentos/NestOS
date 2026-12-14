@@ -42,8 +42,8 @@ export class FlowRunProjection {
         }
         if (this.finished) return;
         const session = await this.kernel.inspectSession(options.sessionId);
-        const all = tasks ?? await session.listTasks();
-        const root = all.find(task => task.id === options.rootTaskId);
+        const all = indexFlowTasks(tasks ?? await session.listTasks());
+        const root = all.byId.get(options.rootTaskId);
         if (!root) return;
         const identities = await readFlowRunMembers({getShared: session.getShared}, root);
         const members = runTasks(root, all, identities.map(item => item.taskId));
@@ -98,22 +98,45 @@ export class FlowRunProjection {
     }
 }
 
-export function runTasks(root: TaskRecord, tasks: TaskRecord[], members: string[]): TaskRecord[] {
+function appendTask(index: Map<string, string[]>, owner: string, taskId: string): void {
+    const list = index.get(owner);
+    if (list) list.push(taskId);
+    else index.set(owner, [taskId]);
+}
+
+/** One immutable task listing can contain many independent runs. */
+export function indexFlowTasks(tasks: readonly TaskRecord[]) {
+    const byId = new Map<string, TaskRecord>();
+    const roots = new Map<string, string[]>(), children = new Map<string, string[]>();
+    for (const task of tasks) {
+        byId.set(task.id, task);
+        if (task.rootTaskId) appendTask(roots, task.rootTaskId, task.id);
+        if (task.parentTaskId) appendTask(children, task.parentTaskId, task.id);
+    }
+    return {byId, roots, children};
+}
+
+function runMemberIds(root: TaskRecord, members: readonly string[]): Set<string> {
     const input = record(root.input);
-    const ids = new Set<string>([root.id, ...members, ...(input.runTasks ?? []).map((item: any) => item.taskId)]);
+    const ids = new Set([root.id, ...members]);
+    for (const member of input.runTasks ?? []) ids.add(member.taskId);
     // Scheduled nodes need not use the aggregate as parent; dependencies are the durable join membership.
     for (const dependency of record(root.state).dependencies ?? input.dependencies ?? []) if (dependency.taskId) ids.add(dependency.taskId);
-    const children = new Map<string, string[]>();
-    for (const task of tasks) {
-        if (task.rootTaskId === root.id) ids.add(task.id);
-        if (!task.parentTaskId) continue;
-        let list = children.get(task.parentTaskId);
-        if (!list) children.set(task.parentTaskId, list = []);
-        list.push(task.id);
-    }
+    return ids;
+}
+
+export function runTasks(root: TaskRecord, tasks: TaskRecord[] | ReturnType<typeof indexFlowTasks>, members: string[]): TaskRecord[] {
+    const {byId, roots, children} = Array.isArray(tasks) ? indexFlowTasks(tasks) : tasks;
+    const ids = runMemberIds(root, members);
+    for (const taskId of roots.get(root.id) ?? []) ids.add(taskId);
+    const result: TaskRecord[] = [];
     // Set iteration includes newly discovered descendants and visits each identity once.
-    for (const id of ids) for (const child of children.get(id) ?? []) ids.add(child);
-    return tasks.filter(task => ids.has(task.id)).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
+    for (const id of ids) {
+        const task = byId.get(id);
+        if (task) result.push(task);
+        for (const child of children.get(id) ?? []) ids.add(child);
+    }
+    return result.sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 }
 
 export function projectTaskInteractions(task: TaskRecord, events: EventEnvelope[] = [], translate: (key: SessionTextKey) => string = t): FlowInteraction[] {

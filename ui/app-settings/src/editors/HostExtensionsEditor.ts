@@ -50,7 +50,6 @@ export class HostExtensionsEditor extends BaseSettingsEditor<HostExtensionAdmin>
     private async openHostAudit() {
         this.closeFrame();
         this.auditSource = new AbortController();
-        this.content.classList.add('host-audit');
         if (this.service.audit) showHostAudit(this.content, this.service.audit, this.auditSource.signal);
     }
     private async install(input: HTMLInputElement) {

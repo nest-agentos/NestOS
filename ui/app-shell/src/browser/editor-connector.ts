@@ -13,6 +13,7 @@ import {
     type VFSUIShell, type VFSNodeUI,
 } from '@nestos/vfs-ui';
 import { SubscriptionScope } from '../lifecycle/subscription-scope';
+import type {FileFavorites} from './file-favorites';
 import { EditorLease } from './editor-lease';
 import {decodeEditorFileText, encodeEditorFileText} from './file-text';
 import { fileContentFormat } from './file-format';
@@ -25,6 +26,7 @@ import { createDirectoryView } from '../workbench/directory-list';
 import { fileWindowLabel, type WorkbenchStatePort } from '@nestos/workbench';
 
 export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
+    favorites?: FileFavorites;
     convert?: ConvertFile;
     directoryActions?: Array<{id: string; label: string; icon?: string; run(path: string): void | Promise<void>}>;
     virtualViews?: readonly VirtualView[];
@@ -99,7 +101,7 @@ interface EditorLifecycle {
 /** Each open file owns its editor and save coordinator independently of navigation. */
 export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, container: HTMLElement,
     factory?: EditorFactory, options: ConnectOptions = {}): EditorLifecycle {
-    const { convert, resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, onFilesChanged, onSidebarToggle, ...extra } = options;
+    const { favorites, convert, resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, onFilesChanged, onSidebarToggle, ...extra } = options;
     if (files.fs !== engine) throw new Error('Editor file context differs from its file tree');
     const fileVersions = new Map<string, {revision?: string; encoding?: FileTextEncoding}>();
     const loads = new LatestViewLoad(), pending = new Set<Promise<void>>();
@@ -216,13 +218,14 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         const [directory, caps] = await Promise.all([
             prepareFileDirectory(engine, item.id, {signal: load.signal, locale: getLocale(), icon: node => vfs.getResourceIcon(node)}),
             canCreate ? engine.capabilitiesAt(item.id) : undefined,
+            favorites?.load(),
         ]);
         load.check();
         const readOnly = !caps || caps.readonly;
         const view = createDirectoryView({ title: item.metadata.title, path: item.id,
             breadcrumbs: fileDirectoryBreadcrumbs(item.id, t('project.files')),
             openDirectory: id => { void (id === '/' ? openDirectory(id).then(() => vfs.setSelection([])) : openResource(id)).catch(report); },
-            ...directory,
+            ...directory, favorite: favorites?.directory,
             contextMenu: (event, id) => { void vfs.showItemMenu(event, id).catch(report); },
             selection: vfs.selectionPort(),
             observation: directoryObservation(engine, () => visible && !closed && tabs.current === tab, report),
@@ -400,8 +403,12 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         if (onSidebarToggle) subscriptions.add(vfs.on('sidebarStateChanged', ({isCollapsed}) => onSidebarToggle(isCollapsed)));
         if (typeof engine.on === 'function' || engine.onAny) subscriptions.add(observeFileChanges(engine, {
             changed: onFilesChanged,
-            relocated: nodes => { for (const {oldPath, newPath} of nodes) relocate(oldPath, newPath); },
-            deleted: paths => {
+            relocated: (nodes, type) => {
+                favorites?.changes.relocated?.(nodes, type);
+                for (const {oldPath, newPath} of nodes) relocate(oldPath, newPath);
+            },
+            deleted: (paths, all) => {
+                favorites?.changes.deleted?.(paths, all);
                 for (const tab of tabs.values()) if (paths.some(path => tab.id === path || tab.id.startsWith(path + '/')))
                     void tabs.close(tab.id, false).catch(report);
             },

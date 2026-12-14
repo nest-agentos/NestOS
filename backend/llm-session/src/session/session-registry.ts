@@ -1,8 +1,10 @@
+import {ulid} from '../persistence/ulid';
 import { AgentEventStream } from './agent-event-stream';
-import type { PersistedRound } from '../persistence/round-types';
+import type { PersistedRound, RoundProjection } from '../persistence/round-types';
 // @file: llm-conversation/session/session-registry.ts
 
 import {
+    SessionEvent,
     SessionGroup,
     SessionStatus,
     SessionRuntime,
@@ -43,6 +45,7 @@ export class SessionRegistry {
     // === 当前视图绑定 ===
     private _boundSessionId: string | null = null;
     private historyVersion = 0;
+    private readonly reloads = new WeakMap<SessionState, symbol>();
     private readonly loadedBranches = new WeakMap<SessionState, string>();
     /** Projection loaded with the head chain, reused by the editor while the binding stands. */
     private readonly views = new Map<string, SessionLoadState>();
@@ -56,7 +59,7 @@ export class SessionRegistry {
     private _eventBus: SessionEventBus;
     private _engine: ISessionRepository;
 
-    constructor(engine: ISessionRepository, private readonly restoreRound: (round: PersistedRound) => Promise<PersistedRound> = async round => round, readonly host: SessionHost = createSessionHost()) {
+    constructor(engine: ISessionRepository, private readonly restoreRound: (round: PersistedRound, scope: object) => Promise<PersistedRound> = async round => round, readonly host: SessionHost = createSessionHost()) {
         this._engine = engine;
         this._eventBus = new SessionEventBus(host);
     }
@@ -309,28 +312,62 @@ export class SessionRegistry {
     // 会话加载
     // ================================================================
 
-    async reloadSessionData(
-        sessionId: string,
-        state: SessionState
-    ): Promise<void> {
-        await this.diffAndApply(sessionId, state);
+    loadedBranch(state: SessionState): string | undefined {
+        return this.states.get(state.sessionId) === state ? this.loadedBranches.get(state) : undefined;
+    }
+
+    async reloadSessionData(sessionId: string, state: SessionState): Promise<void> {
+        if (this.states.get(sessionId) !== state) return;
+        const token = Symbol(), operationId = ulid(), started = Date.now();
+        this.reloads.set(state, token);
+        if (this.boundSessionId === sessionId) this.historyVersion++;
+        this.views.delete(sessionId);
+        const current = () => this.states.get(sessionId) === state && this.reloads.get(state) === token;
+        const fields = () => ({operation: 'session.history.reload', sessionId, operationId, durationMs: Date.now() - started});
+        try {
+            await this.reloadCurrent(sessionId, state, current);
+            this.host.logger.debug('Session history reload', {...fields(), stage: 'publish', result: current() ? 'success' : 'superseded'});
+        } catch (error) {
+            const code = (error as {code?: unknown})?.code;
+            this.host.logger.warn('Session history reload', {...fields(), stage: 'project', result: 'failure',
+                code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'SESSION_HISTORY_RELOAD_FAILED'});
+            throw error;
+        }
+    }
+
+    private async reloadCurrent(sessionId: string, state: SessionState, current: () => boolean): Promise<void> {
+        const {chain, view} = await this.collectHeadChain(sessionId);
+        if (!current()) return;
+        // Only shared logical IDs can refer to different branch-owned documents.
+        const replace = this.loadedBranch(state) !== chain.branch && chain.chain.some(id => state.hasRound(id));
+        const projections = await this.projectRounds(chain.rounds, replace ? undefined : state, current);
+        if (!current()) return;
+        // No observable deletes or branch changes until every required projection is ready.
+        const events = this.applyHistory(state, chain, projections, replace);
+        this.loadedBranches.set(state, chain.branch);
+        if (view) this.views.set(sessionId, view);
+        for (const event of events) this.eventBus.emitSession(sessionId, event);
     }
 
     async refreshHistory(sessionId: string, branch: string, canApply: () => boolean): Promise<void> {
-        const binding = this.bindingVersion, history = this.historyVersion;
+        const binding = this.bindingVersion;
         const assertBound = () => {
             if (this.boundSessionId !== sessionId || binding !== this.bindingVersion)
                 throw new ConversationError(ConversationErrorCode.ABORTED, 'Session binding changed during history refresh');
         };
         assertBound();
         if (!canApply()) return;
-        const chain = await this.collectHeadChain(sessionId, false);
+        const history = ++this.historyVersion;
+        const {chain} = await this.collectHeadChain(sessionId);
+        assertBound();
+        if (history !== this.historyVersion) return;
         if (chain.branch !== branch)
             throw new ConversationError(ConversationErrorCode.ABORTED, 'Session branch changed during history refresh');
         const replacement = new SessionState(sessionId);
         await this.loadRounds(replacement, chain.rounds);
         assertBound();
         if (this.historyVersion !== history || !canApply()) return;
+        this.views.delete(sessionId);
         this.loadedBranches.set(replacement, branch);
         this.states.set(sessionId, replacement);
         this._eventBus.emitSession(sessionId, {type: 'history:refreshed', payload: {}});
@@ -367,9 +404,12 @@ export class SessionRegistry {
 
         const runtime: SessionRuntime = { sessionId, status: 'idle', lastActiveTime: Date.now(), unreadCount: 0 };
         const state = new SessionState(sessionId);
-        await this.populateState(state, sessionId);
+        const {chain, view} = await this.collectHeadChain(sessionId);
+        await this.loadRounds(state, chain.rounds);
         if (!active()) throw new ConversationError(ConversationErrorCode.ABORTED, 'Registration cancelled');
 
+        this.loadedBranches.set(state, chain.branch);
+        if (view) this.views.set(sessionId, view);
         this.sessions.set(sessionId, runtime);
         this.states.set(sessionId, state);
         this._eventBus.ensureSession(sessionId);
@@ -446,83 +486,49 @@ export class SessionRegistry {
     // 内部：状态填充
     // ================================================================
 
-    private async populateState(
-        state: SessionState,
-        sessionId: string
-    ): Promise<void> {
-        await this.populateFromRoundLog(state, sessionId);
-    }
-
-    private async collectHeadChain(sessionId: string, cacheView = true): Promise<SessionHistoryChain> {
-        // One snapshot for the projection and the chain when the host can read both together;
-        // the editor reuses this projection instead of reading the Session record again.
+    private async collectHeadChain(sessionId: string): Promise<{chain: SessionHistoryChain; view?: SessionLoadState}> {
         if (this._engine.loadView) {
-            const view = await this._engine.loadView(sessionId);
-            if (cacheView) this.views.set(sessionId, { manifest: view.manifest, settings: view.settings });
-            return view.chain;
+            const {chain, manifest, settings} = await this._engine.loadView(sessionId);
+            return {chain, view: {manifest, settings}};
         }
-        if (this._engine.readHistoryChain) return this._engine.readHistoryChain(sessionId);
+        if (this._engine.readHistoryChain) return {chain: await this._engine.readHistoryChain(sessionId)};
         const log = new RoundLog(this._engine, sessionId);
         const manifest = await log.loadManifest();
-        return collectHistoryChain(manifest, id => log.readRound(id, manifest.currentBranch, manifest));
+        return {chain: await collectHistoryChain(manifest, id => log.readRound(id, manifest.currentBranch, manifest))};
     }
 
-    private async populateFromRoundLog(
-        state: SessionState,
-        sessionId: string,
-    ): Promise<void> {
-        const { rounds, branch } = await this.collectHeadChain(sessionId);
-        await this.loadRounds(state, rounds);
-        this.loadedBranches.set(state, branch);
-    }
-
-    private async loadRounds(state: SessionState, rounds: SessionHistoryChain['rounds']): Promise<void> {
-        for (const t of rounds) {
-            if (!t || t._deleted) continue;
-            state.loadFromProjection(roundToProjection(await this.restoreRound(t), t.id));
+    private async projectRounds(rounds: PersistedRound[], existing?: SessionState, current?: () => boolean): Promise<RoundProjection[]> {
+        // Only this pass owns the task listing. Do not retain it on the registered Session.
+        const scope = {};
+        const projections: RoundProjection[] = [];
+        for (const round of rounds) {
+            if (current && !current()) break;
+            if (!round || round._deleted || existing?.hasRound(round.id)) continue;
+            projections.push(roundToProjection(await this.restoreRound(round, scope), round.id));
         }
+        return projections;
     }
 
-    private detachRemoved(state: SessionState, sessionId: string, head: Set<string>) {
+    private async loadRounds(state: SessionState, rounds: PersistedRound[]): Promise<void> {
+        for (const projection of await this.projectRounds(rounds)) state.loadFromProjection(projection);
+    }
+
+    private applyHistory(state: SessionState, history: SessionHistoryChain, projections: RoundProjection[], replace: boolean): SessionEvent[] {
+        const head = new Set(history.chain);
         const removed = state.getRounds().filter(round => !head.has(round.roundId)).map(round => round.roundId);
-        if (removed.length) {
-            const events = state.apply({type: 'round:deleted', roundId: removed[0], cascadeIds: removed});
-            for (const event of events) this._eventBus.emitSession(sessionId, event);
-        }
+        const events = removed.length ? state.apply({type: 'round:deleted', roundId: removed[0], cascadeIds: removed}) : [];
         const deletedIds = state.retainTransientForRounds(head);
-        if (deletedIds.length) this.eventBus.emitSession(sessionId, {type: 'messages:deleted', payload: {deletedIds}});
-    }
-
-    private async diffAndApply(
-        sessionId: string,
-        state: SessionState,
-    ): Promise<void> {
-        const { chain, rounds, branch } = await this.collectHeadChain(sessionId);
-        const headSet = new Set(chain);
-        this.detachRemoved(state, sessionId, headSet);
-        const previous = this.loadedBranches.get(state);
-        this.loadedBranches.set(state, branch);
-        // Shared logical ids may resolve to distinct branch-owned documents.
-        if (previous !== undefined && previous !== branch && state.getRounds().length) {
-            const replacement = new SessionState(sessionId);
-            await this.loadRounds(replacement, rounds);
+        if (deletedIds.length) events.push({type: 'messages:deleted', payload: {deletedIds}});
+        if (replace) {
+            const replacement = new SessionState(state.sessionId);
+            for (const projection of projections) replacement.loadFromProjection(projection);
             state.replaceHistory(replacement);
-            this._eventBus.emitSession(sessionId, {type: 'history:refreshed', payload: {}});
-            return;
-        }
-        for (const t of rounds) {
-            if (!t || t._deleted || state.hasRound(t.id)) continue;
-
-            const projection = roundToProjection(await this.restoreRound(t), t.id);
-            const events = state.apply({
-                type: 'round:appended',
-                ref: branch,
-                roundId: t.id,
-                projection,
-            });
-            for (const e of events) {
-                this._eventBus.emitSession(sessionId, e);
+            events.push({type: 'history:refreshed', payload: {}});
+        } else {
+            for (const projection of projections) {
+                events.push(...state.apply({type: 'round:appended', ref: history.branch, roundId: projection.roundId, projection}));
             }
         }
+        return events;
     }
 }

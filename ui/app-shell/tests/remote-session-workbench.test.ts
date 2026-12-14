@@ -12,6 +12,32 @@ import type {EditorOptions} from '@nestos/ui-common-adapter';
 import type { VFSUIShell } from '@nestos/vfs-ui';
 import { projectConversationEntryPath, projectConversationsPath } from '@nestos/app-contracts';
 import type {CellsDraftPromotion, CellsDraftRecord} from '@nestos/cells-driver';
+import type {ApplicationViewEvent} from '@nestos/app-contracts/services';
+
+it('indexes remote status once per project snapshot and drops stale rows on replacement', async () => {
+    let notify!: (event: ApplicationViewEvent) => void;
+    const sources = new WorkbenchSources({cursor: 0, eventSnapshot: () => ({firstSequence: 1, events: []}),
+        subscribe: async (listener: typeof notify) => {notify = listener; return () => {};}} as never);
+    const status = sources.services({sessionManager: {}, sessionRepository: {}, sessionFiles: {}, kernel: {kernel: {}},
+        projects: {favorites: {}, drafts: {}, remoteMounts: {sessionStatus: {}}}} as never).projects.remoteMounts!.sessionStatus;
+    let visits = 0;
+    const rows = Array.from({length: 1000}, (_, index) => ({get profileId() {visits++; return 'a';},
+        sessionId: String(index), observation: {index}}));
+    await sources.start();
+    try {
+        sources.navigation({statuses: {p: [...rows, {profileId: 'b', sessionId: '999', title: 'B'}], q: []}} as never);
+        for (let index = 0; index < rows.length; index++) {
+            expect(status.record('p', 'a', String(index))).toBe(rows[index]);
+            expect(status.get('p', 'a', String(index))).toBe(rows[index]!.observation);
+        }
+        expect(visits).toBeLessThanOrEqual(2 * rows.length);
+        expect(status.record('p', 'b', '999')?.title).toBe('B');
+        expect(status.record('q', 'a', '999')).toBeUndefined();
+        notify({topic: 'remoteStatus', sequence: 1, value: {projectId: 'p', rows: []}});
+        expect(status.get('p', 'a', '999')).toBeUndefined();
+        expect(status.records?.('p')).toEqual([]);
+    } finally {sources.close();}
+});
 
 function nodeDrafts(peer: HarnessClient, workspaceId: string) {
     const blank = (): CellsDraftRecord => ({version: 1, id: randomUUID(), state: 'draft', data: ''});
@@ -46,7 +72,10 @@ beforeEach(() => {
     Object.defineProperties(Range.prototype,{getClientRects:{configurable:true,value:()=>[]},getBoundingClientRect:{configurable:true,value:()=>new DOMRect()}});
     for (const method of ['showModal', 'close']) {
         dialogMethods.set(method, Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype, method));
-        Object.defineProperty(HTMLDialogElement.prototype, method, {configurable: true, value: vi.fn()});
+        Object.defineProperty(HTMLDialogElement.prototype, method, {configurable: true, value: vi.fn(function (this: HTMLDialogElement) {
+            if (method === "showModal") this.open = true;
+            else if (this.open) { this.open = false; this.dispatchEvent(new Event("close")); }
+        })});
     }
 });
 afterEach(() => {
@@ -58,6 +87,7 @@ afterEach(() => {
 });
 
 it.each([
+    ['opens a remote draft from Tags after choosing a project and executor', 'tags'],
     ['opens a cold native conversation once with no local chat configuration', 'cold'],
     ['browses mounted native history pages, opens their conversations and routes a project draft remotely', 'history'],
     ['renders Codex spawn lineage in the sidebar and the complete conversation table', 'tree'],
@@ -182,6 +212,30 @@ it.each([
         }
         const preview = (resource: string) => projectConversationEntryPath(projectConversationsPath(project.path, {recent: true}), resource);
         await workbench.start();
+        if (mode === 'tags') {
+            workbench.expandNavigation(true);
+            expect(sidebar.querySelector('[role=tab][aria-selected=true]')?.textContent).toBe(t('workbench.tags.tab'));
+            const menu = sidebar.querySelector<HTMLDetailsElement>('.workbench-tags-drawer__menu')!;
+            menu.querySelector('summary')!.click();
+            expect(menu.open).toBe(true);
+            const createSession = menu.querySelector<HTMLButtonElement>('[data-action="create-session"]')!;
+            expect(createSession.textContent).toContain(t('workbench.tags.createProjectSession'));
+            createSession.click();
+            expect(menu.open).toBe(false);
+            const row = () => document.querySelector<HTMLButtonElement>(`dialog [data-project-path="${folderBrowserPath(project.path)}"]`);
+            await vi.waitFor(() => expect(row()).toBeTruthy());
+            const picker = row()!.closest('dialog')!;
+            expect(picker.querySelector('h2')?.textContent).toBe(t('workbench.tags.createProjectSession'));
+            expect(picker.querySelector('input')).toBeNull();
+            row()!.click();
+            const executor = () => document.querySelector<HTMLSelectElement>('dialog.project-dialog select');
+            expect(executor()).toBeNull();
+            await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe('draft:' + project.project.id), {timeout: 3000});
+            await vi.waitFor(() => expect(executor()).toBeNull());
+            expect(peer.create).not.toHaveBeenCalled();
+            expect(peer.turn).not.toHaveBeenCalled();
+            return;
+        }
         const selector = sidebar.querySelector<HTMLSelectElement>(`select[aria-label="${t('project.workspace')}"]`)!;
         const initialScope = selector.value;
         const localPath = folderBrowserPath((await runtime.projects.current())!.path), remotePath = folderBrowserPath(project.path);
@@ -275,10 +329,13 @@ it.each([
             const parentRow = () => row(parentSessionPath)!;
             const childRow = () => row(spawnedPath);
             const tableToggle = () => parentRow().querySelector<HTMLButtonElement>('.workbench-directory__tree-toggle')!;
+            const listCalls = vi.mocked(peer.list).mock.calls.length;
+            expect(tableToggle().getAttribute('aria-expanded')).toBe('false');
+            expect(childRow()).toBeNull();
+            tableToggle().click();
             expect(parentRow().nextElementSibling).toBe(childRow());
             expect(childRow()?.querySelector('.workbench-directory__name')?.textContent).toContain('Euler');
             expect(tableToggle().getAttribute('aria-expanded')).toBe('true');
-            const listCalls = vi.mocked(peer.list).mock.calls.length;
             tableToggle().click();
             expect(childRow()).toBeNull();
             tableToggle().click();

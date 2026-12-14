@@ -132,6 +132,12 @@
     "workspace": true
   },
   {
+    "directory": "llm-swarm",
+    "name": "@nestos/llm-swarm",
+    "version": "0.1.0",
+    "workspace": true
+  },
+  {
     "directory": "workbench",
     "name": "@nestos/workbench",
     "version": "0.1.1",

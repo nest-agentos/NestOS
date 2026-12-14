@@ -13,7 +13,7 @@ const MODES = [
 export async function toolPermissionConfiguration(resources: ToolboxResources, id: string): Promise<HTMLElement> {
     let value = await resources.getToolPermission(id);
     const section = document.createElement('section');
-    section.className = 'toolbox-configuration toolbox-permission';
+    section.className = 'toolbox-configuration';
     section.append(headerElement(value));
     if (value.exempt) {
         const hint = document.createElement('p');

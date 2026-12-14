@@ -32,3 +32,38 @@ it('keeps native operations usable when an optional pricing policy fails', async
     expect(sent).toBe(true); expect(result.usageEstimate).toBeUndefined(); expect(result.usage?.sessionId).toBe('s');
     await view.close();
 });
+
+it('pairs cache-aware cost deltas with independent subscription windows and discards reset samples', async () => {
+    let pricing: ModelPricingConfig = {model_pricing: [{id:'default', price:[10,20,5,2], providers:{}}]};
+    const sample = (at: number, factor: number, used: number, reset = 100) => {
+        const buckets = {...tokens, inputTokens: factor * 1e6, cacheReadTokens: factor * 1e6};
+        return {sessionId:'s', messages:[], metrics:{observedAt:at, quota:{windows:[
+            {id:'primary', resetsAt:reset, usedPercent:used}, {id:'secondary', resetsAt:200, usedPercent:factor * 2}]}},
+            usage:{...usage, revision:String(factor), totals:buckets, entries:[{...usage.entries[0], tokens:buckets}]}};
+    };
+    let state = sample(1, 1, 20);
+    const source = {snapshot:()=>state, refresh:async()=>state, close:async()=>{}};
+    const view = observeConversation(source as never, createUsageCostEstimator(()=>pricing));
+    const values = async () => (await view.refresh()).metrics?.quotaValues;
+    expect(await values()).toBeUndefined();
+    state = sample(2, 2, 30);
+    expect(await values()).toEqual([{id:'primary',totalUsd:120,remainingUsd:84,observedPercent:10},
+        {id:'secondary',totalUsd:600,remainingUsd:576,observedPercent:2}]);
+    state = sample(2, 3, 30);
+    expect((await values())?.[0].totalUsd).toBe(120);
+    state = sample(3, 4, 60);
+    expect((await values())?.[0]).toMatchObject({totalUsd:90,remainingUsd:36,observedPercent:40});
+    state = sample(4, 5, 10, 150);
+    expect((await values())?.map(v=>v.id)).toEqual(['secondary']);
+    state = sample(5, 5, 20, 150);
+    expect((await values())?.map(v=>v.id)).toEqual(['secondary']);
+    state = sample(6, 6, 30, 150);
+    pricing = {model_pricing: [{id:'default', price:[20,20,5,2], providers:{}}]};
+    expect(await values()).toBeUndefined();
+    state = sample(7, 7, 40, 150);
+    expect((await values())?.[0].totalUsd).toBe(220);
+    state = sample(8, 8, 50, 150);
+    state.usage.complete = false;
+    expect(await values()).toBeUndefined();
+    await view.close();
+});

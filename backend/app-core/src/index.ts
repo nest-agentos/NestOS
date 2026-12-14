@@ -156,8 +156,8 @@ export type {RuntimeServiceControl,RuntimeServiceDescriptor,ServiceSwitchRequest
 export type {ManagedCellsAccess} from './projects/managed-cells-access';
 export {projectFileReadingPositions} from './host/file-reading-positions';
 
-export {allocateWorkflowNode, readyWorkflowNodes, routeWorkflowSignal, workflowDescendants, validateWorkflowGraph} from './rooms/workflow-routing';
-export type {RoutingView, WorkflowAllocation} from './rooms/workflow-routing';
+export {allocateWorkflowNode, readyWorkflowNodes, routeWorkflowSignal, workflowDescendants, validateWorkflowGraph} from '@nestos/llm-swarm';
+export type {RoutingView, WorkflowAllocation} from '@nestos/llm-swarm';
 export type {WorkflowModelInput, WorkflowExchange, WorkflowRepository, WorkflowRepositoryFactory} from './rooms/workflow-repository';
 
 export {checkRevision} from './rooms/workflow-plan';
@@ -166,6 +166,10 @@ export type {RoomDocument} from './rooms/store';
 export {discussionEntries,interactivePlan} from './rooms/workflow-discussion';
 
 export type {ExternalRequest,ExternalResult,ExternalNode,WorkflowExternalPort} from './rooms/workflow-external';
-export {insertWorkflowSubplan} from './rooms/workflow-subplan';
-export {scatterItems,scatterOutcome,reduceWorkflowBoards} from './rooms/workflow-reducer';
-export {diffBlackboard} from './rooms/context-compiler';
+export {insertWorkflowSubplan} from './rooms/swarm-policy';
+export {scatterItems,scatterOutcome,reduceWorkflowBoards} from './rooms/swarm-policy';
+export {diffBlackboard} from '@nestos/llm-swarm';
+export {validateWorkflowAcceptance} from './rooms/swarm-policy';
+export {projectWorkflowInputs} from '@nestos/llm-swarm';
+
+export {criticalBlockerActions} from '@nestos/llm-swarm';

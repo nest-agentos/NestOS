@@ -1,3 +1,4 @@
+import {pendingWorkflowProjects} from './room-workflow-wakes';
 import {stat} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createModuleLogger} from '@nestos/common';
@@ -19,7 +20,7 @@ export class WorkflowProjects {
         void pending.catch(()=>this.stores.delete(project));
         this.timer ??= setInterval(()=>this.collect(),300_000).unref();
         return pending;
-    },{exists:async(project:string)=>{
+    },{pendingProjects:()=>pendingWorkflowProjects(join(this.directory,'room-workflows')),exists:async(project:string)=>{
         if(this.stores.has(project)) return true;
         try {return (await stat(join(this.directory,'room-workflows',project,'workflows.sqlite'))).isFile();}
         catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT') return false;throw error;}

@@ -1,13 +1,14 @@
 import type {LocalApplicationServices,PendingPlanRevision,RoomWorkflowOperatorPort,RunnableNode,RoomTarget,SubPlanSpec} from '@nestos/app-contracts/services';
-import {expandSavedSubplans} from './workflow-subplan';
+import {expandSavedSubplans} from './swarm-policy';
 import {validateCoordinator} from './workflow-coordinator';
 import {validateWorkflowTools} from './workflow-tools';
-import {validateWorkflowGate} from './workflow-gate';
+import {validateWorkflowGate} from './swarm-policy';
 import {pinRoomChainMember,resolveChainStages} from './chain-plan';
 import {digestText} from './chain-store';
 import {listTargets} from './targets';
 import {normalizeSettings,fail} from './rules';
-import {validateWorkflowGraph} from './workflow-routing';
+import {compileToolInput} from '@nestos/tools/contracts';
+import {validateWorkflowGraph} from '@nestos/llm-swarm';
 import type {WorkflowRepository,WorkflowRepositoryFactory} from './workflow-repository';
 import {RoomStore} from './store';
 
@@ -15,7 +16,7 @@ type Services=Pick<LocalApplicationServices,'vfs'|'projects'|'agentService'>;
 type Preview=Parameters<RoomWorkflowOperatorPort['preview']>[0];
 type Revision=Parameters<RoomWorkflowOperatorPort['previewRevision']>[0];
 
-export async function previewWorkflowPlan(services:Services,request:Preview,db?:WorkflowRepository,external?:import('./workflow-external').WorkflowExternalPort,rooms?:WorkflowRepositoryFactory) {
+export async function previewWorkflowPlan(services:Services,request:Preview,db?:WorkflowRepository,external?:import('./workflow-external').WorkflowExternalPort,rooms?:WorkflowRepositoryFactory,sealed?:RunnableNode) {
     if (!Array.isArray(request.evidenceEntryIds) || request.initialInput!==undefined &&
         (typeof request.initialInput!=='string' || !request.initialInput.trim() || request.initialInput.length>120000)) fail('INVALID_WORKFLOW_INPUT');
     const expanded=request.plan?.nodes?.some(n=>n?.executor?.nodeKind==='sub_chain')
@@ -24,12 +25,13 @@ export async function previewWorkflowPlan(services:Services,request:Preview,db?:
     const targets=needsCatalog?await listTargets(services,request.projectId,true):[];
     const plan=request.playbook ? await expandPlaybook(services,request,targets,rooms) : expanded;
     if (!Array.isArray(plan?.nodes) || !plan.nodes.length || typeof plan.title!=='string' || !plan.title.trim() || plan.title.length>160 || !plan.policy) return fail('INVALID_WORKFLOW_PLAN');
-    for (const key of ['maxDepth','maxConcurrency','rootTokenBudget','wallClockTimeoutMs','approvalTimeoutMs'] as const)
-        if (!Number.isSafeInteger(plan.policy[key]) || plan.policy[key]<(key==='maxDepth'?0:1)) fail('INVALID_WORKFLOW_POLICY');
     if (plan.nodes.some(n=>n.nestingDepth!==undefined && (!Number.isSafeInteger(n.nestingDepth) || n.nestingDepth<0 || n.nestingDepth>plan.policy.maxDepth))) return fail('SUBPLAN_DEPTH_EXCEEDED');
-    validateWorkflowGraph(plan);
+    validateWorkflowGraph(sealed?{...plan,nodes:[sealed,...plan.nodes]}:plan);
     if (plan.nodes.some(node=>node.lifecycleMode==='interactive') && plan.nodes.length!==1) return fail('INVALID_INTERACTIVE_NODE');
     const resolved=plan.nodes.map(node=>{
+        for (const slot of node.outputContract?.slots ?? []) {
+            try {if (slot.schema) compileToolInput(slot.schema);} catch {fail('INVALID_SLOT_SCHEMA');}
+        }
         if (node.executor?.nodeKind!=='external_agent') return resolveNode(node,targets);
         const bound=external?.describe(request.projectId,node.executor) ?? fail('EXTERNAL_BINDING_NOT_FOUND');
         return {node:{...node,executor:{...node.executor,bindingRevision:bound.revision,budgetCap:bound.budgetCap}},providers:[]};
@@ -48,7 +50,8 @@ async function expandPlaybook(services:Services,request:Preview,targets:RoomTarg
     const stages=await resolveChainStages(services,request,playbook.stages,targets,store);
     if (playbook.lifecycleMode==='interactive' && stages.length!==1) return fail('INVALID_INTERACTIVE_NODE');
     return {title:playbook.title,policy:playbook.policy,nodes:stages.map((stage,index)=>({
-        nodeId:'stage-'+(index+1),dependsOn:index?['stage-'+index]:[],checkpointBeforeStart:stage.checkpoint,onSignal:[],
+        inputContract:playbook.stages[index]!.inputContract,outputContract:playbook.stages[index]!.outputContract,
+        priority:playbook.stages[index]!.priority,nodeId:'stage-'+(index+1),dependsOn:index?['stage-'+index]:[],checkpointBeforeStart:stage.checkpoint,onSignal:[],
         ...(playbook.lifecycleMode?{lifecycleMode:playbook.lifecycleMode}:{}),
         executor:{nodeKind:'swarm_room',settings:playbook.lifecycleMode==='interactive'?{...stage.settings,title:playbook.title,tokenBudget:playbook.policy.rootTokenBudget}:stage.settings,fallbackModels:playbook.stages[index]!.fallbackModels ?? []},
     }))};

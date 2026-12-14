@@ -1,5 +1,5 @@
 import { createModuleLogger, escapeHTML, t } from '@nestos/common';
-import {renderDetailList} from '@nestos/workbench-ui';
+import {renderDetailList} from '@nestos/ui-common';
 import {mailConfirmationMatch} from '@nestos/app-contracts/superadmin';
 import type {
     PendingConfirmationRecord,

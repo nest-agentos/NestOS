@@ -12,6 +12,7 @@ const coreDependencies = new Set(['app-contracts', 'common', 'llm-context', 'vfs
     'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'git-delivery', 'digital-twin', 'dream', 'superadmin'].map(name => '@nestos/' + name));
 // Portable codecs are allowed explicitly; native I/O still requires host ports.
 coreDependencies.add('js-yaml');
+coreDependencies.add('@nestos/llm-swarm');
 const portableBackends = new Set(['@nestos/app-core', '@nestos/digital-twin']);
 const applicationViews = new Set(['@nestos/app-shell', '@nestos/app-settings', '@nestos/digital-twin-ui']);
 const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionStorage', 'navigator',
@@ -19,9 +20,10 @@ const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionSt
 
 export function dependencyError(source, target) {
     if (source === target) return;
+    if (source === '@nestos/llm-swarm') return 'llm-swarm receives all host capabilities through ports';
     if (source === '@nestos/workbench') return 'workbench must receive host capabilities through its ports';
-    if (source === '@nestos/workbench-ui' && !['@nestos/workbench', '@nestos/llm-ui', '@nestos/vfs-core', '@nestos/vfs-ui'].includes(target))
-        return 'workbench-ui accepts only workbench, llm-ui, vfs-core and vfs-ui';
+    if (source === '@nestos/workbench-ui' && !['@nestos/ui-common', '@nestos/workbench', '@nestos/llm-ui', '@nestos/vfs-core', '@nestos/vfs-ui'].includes(target))
+        return 'workbench-ui accepts only ui-common, workbench, llm-ui, vfs-core and vfs-ui';
     if (source === '@nestos/dream-ui') return 'dream-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/usermanagement-ui') return 'usermanagement-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/dream' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'dream must receive host capabilities through its own ports';
@@ -57,6 +59,7 @@ export function dependencyError(source, target) {
     if (source === '@nestos/project-verification' && !['@nestos/common','@nestos/app-contracts'].includes(target)) return 'project verification receives the runner through public host ports';
     if (source === '@nestos/kanban' && target !== '@nestos/vfs-core') return 'kanban may only depend on vfs-core; execution and application policy require host ports';
     if (source === '@nestos/kanban-ui' && !['@nestos/kanban','@nestos/ui-common','@nestos/mdxeditor'].includes(target)) return 'kanban-ui may only depend on Kanban contracts, ui-common and mdxeditor';
+    if (source === '@nestos/app-core' && target === '@nestos/ocr') return;
     if (portableBackends.has(source) && !coreDependencies.has(target)) return 'backend may only depend on its platform-neutral capabilities';
     if (source !== '@nestos/app-shell' && application.has(target)) return 'capability packages must not depend on application packages';
 }
@@ -79,6 +82,8 @@ function ownerOf(file, packages) {
 }
 
 export function importError(source, file, specifier, packages) {
+    if (source.name === '@nestos/llm-swarm' && !specifier.startsWith('.'))
+        return 'llm-swarm must receive all external capabilities through ports';
     if (source.name === '@nestos/app-core' && file.startsWith(resolve(source.dir,'src/kanban')+sep)
         && (specifier === '@nestos/durable-kernel' || specifier.startsWith('@nestos/durable-kernel/')))
         return 'Kanban adapters must consume Session execution observations, not Kernel tasks or effects';
@@ -94,6 +99,8 @@ export function importError(source, file, specifier, packages) {
         return 'superadmin only imports VFS; application capabilities require host ports';
     if (source.name === '@nestos/mail' && specifier.startsWith('@nestos/ui-common') && !file.startsWith(resolve(source.dir, 'src/ui') + sep))
         return 'mail backend must not load UI';
+    if (source.name === '@nestos/app-core' && (specifier === '@nestos/ocr' || specifier.startsWith('@nestos/ocr/')) && specifier !== '@nestos/ocr/protocol')
+        return 'app-core may only import the portable OCR protocol';
     if (source.name === '@nestos/kanban-ui' && (specifier === '@nestos/kanban' || specifier.startsWith('@nestos/kanban/')) && specifier !== '@nestos/kanban/contracts')
         return 'kanban-ui must consume only the public contracts entry, never backend implementations';
     if ((source.host || source.name === '@nestos/app-transport') && file.startsWith(resolve(source.dir, 'src/rpc') + sep)) {
@@ -160,6 +167,10 @@ function browserReference(node, symbols) {
     const parent = node.parent;
     if ((ts.isPropertyAssignment(parent) || ts.isPropertySignature(parent)) && parent.name === node) return false;
     if (ts.isPropertyAccessExpression(parent) && parent.name === node) return parent.expression.getText() === 'globalThis';
+    if (ts.isTypeAliasDeclaration(parent) || ts.isTypeReferenceNode(parent)) {
+        const local = symbols().getSymbolAtLocation(node)?.declarations?.some(ts.isTypeAliasDeclaration);
+        if (local) return false;
+    }
     if (node.text !== 'window' && node.text !== 'document') return true;
     const checker = symbols();
     const symbol = ts.isShorthandPropertyAssignment(parent)
@@ -192,7 +203,7 @@ export function sourceErrors(source, file, text, packages) {
             report(node, 'NestOS default tool grants belong to the host; capabilities receive injected policy');
         if (applicationViews.has(source.name) && ts.isIdentifier(node) && ['LocalBackendPort', 'LocalApplicationServices', 'IVFSManager', 'SessionFilesService', 'DirectoryMountService'].includes(node.text))
             report(node, 'UI must consume ApplicationClient ports, not backend construction contracts');
-        if ((portableBackends.has(source.name) || source.name === '@nestos/workbench') && browserReference(node, symbols))
+        if ((portableBackends.has(source.name) || ['@nestos/workbench', '@nestos/llm-swarm'].includes(source.name)) && browserReference(node, symbols))
             report(node, `${source.name.slice(8)} must not reference DOM or browser storage`);
         if (portableBackends.has(source.name) && file === resolve(source.dir, 'src/index.ts') &&
             ts.isExportDeclaration(node) && !node.exportClause) report(node, 'backend public exports must be explicit');

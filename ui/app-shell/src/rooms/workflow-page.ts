@@ -5,12 +5,44 @@ import type {BlackboardEntry,HumanBoardEdit,NodeInvocation,PendingPlanRevision,R
 import {addMember,chainButton,chainElement,editMember,label,type SwarmButtonVariant} from './chain-plan';
 import {computeStageStates,displayStatusTone,type StageState} from './workflow-stages';
 import type {RoomPage} from './page';
+import {roomOperation} from './operations';
 
 type View=Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
 type Command=RoomWorkflowCommand extends infer C ? C extends RoomWorkflowCommand ? Omit<C,'operationId'|'runId'|'branchId'|'projectId'>:never:never;
 type Action=(work:()=>Promise<unknown>)=>Promise<void>;
+export type RenderRoom=(id:string,readOnly:boolean)=>RoomPage|Promise<RoomPage>;
 
 const statusTone = displayStatusTone;
+
+function appendPartialWarning(host: HTMLElement, stages: readonly StageState[]) {
+    const count = stages.filter(stage => stage.displayStatus === 'partial_completed').length;
+    if (count) host.append(createSwarmStatusBadge(t('room.workflow.partialStages', {count}), 'warning'));
+}
+
+function indexView(view:View) {
+    const nodesById=new Map(view.plan.nodes.map(node=>[node.nodeId,node]));
+    const snapshotsByInvocation=new Map<string,string[]>();
+    const inputs=new Set<string>();
+    for (const {producer,snapshotId} of view.snapshots) {
+        const ids=snapshotsByInvocation.get(producer.invocationId) ?? [];
+        ids.push(snapshotId);
+        snapshotsByInvocation.set(producer.invocationId,ids);
+        if (producer.nodeId==='$input') inputs.add(snapshotId);
+    }
+    return {...view,nodesById,snapshotsByInvocation,inputs};
+}
+type IndexedView=ReturnType<typeof indexView>;
+
+function interactiveRoom(view:View) {
+    const [node]=view.plan.nodes;
+    if (view.plan.nodes.length!==1 || node?.lifecycleMode!=='interactive') return;
+    let latest:NodeInvocation|undefined;
+    for (const row of view.invocations) {
+        if (row.nodeId===node.nodeId && !row.scopeTag && (!latest || row.attemptSeq>=latest.attemptSeq)) latest=row;
+    }
+    return latest?.roomId;
+}
+
 
 export class WorkflowRunPage {
     readonly element=chainElement('section');
@@ -22,7 +54,9 @@ export class WorkflowRunPage {
     private readonly evidence=chainElement('aside');
     private readonly operations=new Map<string,string>();
     private previous?:string;
-    private view?:View;
+    private view?:IndexedView;
+    private disposed=false;
+    private visible=true;
     private selectedNodeId?:string;
     private readonly forks=new Map<string,{operationId:string;newBranchId:string}>();
     private editing=false;
@@ -33,7 +67,7 @@ export class WorkflowRunPage {
         private readonly action:Action, private readonly schedule:(active:boolean)=>void,private readonly openBranch:(id:string)=>Promise<void>,
         private readonly focusId?:string,private readonly readRoom?:(id:string)=>Promise<RoomView>,
         private readonly openNative?:(profile:string,session:string)=>Promise<void>,private readonly changed?:()=>void,
-        private readonly renderRoom?:(id:string,readOnly:boolean)=>RoomPage,private readonly initial?:View) {
+        private readonly renderRoom?:RenderRoom,private initial?:View) {
         const review=chainElement('div'); review.className='room-workflow-review';
         this.element.className='swarm-run-page';
         this.heading.className='swarm-run-page__title';
@@ -52,40 +86,62 @@ export class WorkflowRunPage {
     }
 
     async refresh():Promise<boolean> {
-        const view=!this.view && this.initial?this.initial:await this.api.readBranch(this.scope());
-        const identity=JSON.stringify([view.confirmDigest,view.invocations,view.budget,view.snapshots,view.branches]);
+        if (this.disposed) return false;
+        const scope=this.scope();
+        const data=this.initial ?? await roomOperation('room.read','workflow-branch',scope.operationId,()=>this.api.readBranch(scope));
+        this.initial=undefined;
+        if (this.disposed) return false;
+        const roomId=interactiveRoom(data);
+        if (roomId) return this.showDiscussion(data.plan.title,roomId);
+        if (this.element.classList.contains('room-workflow--compact')) {
+            this.element.classList.remove('room-workflow--compact');
+            await this.releaseRoom();
+            if (this.disposed) return false;
+            this.previous=undefined;
+        }
+        const identity=JSON.stringify([data.confirmDigest,data.invocations,data.budget,data.snapshots,data.branches]);
         const changed=this.previous!==identity;
-        this.view=view;
-        if (view.plan.nodes.length===1 && view.plan.nodes[0]?.lifecycleMode==='interactive') {
-            const live=[...view.invocations].reverse().find(row=>row.nodeId===view.plan.nodes[0]!.nodeId && row.roomId);
-            this.element.classList.add('room-workflow--compact');this.title(view.plan.title);
-            if (live?.roomId) await this.discussion(live.roomId,false);
-            this.schedule(false);return changed;
-        }
-        if(this.focusId) {
-            const row=view.invocations.find(i=>i.invocationId===this.focusId);
-            if(!row) throw Error(t('room.workflow.missingStage'));
-            const spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
-            this.previous=identity;this.view=view;this.title(spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:row.nodeId);
-            this.nodes.replaceChildren(this.node(view,row,false));this.heading.textContent=view.plan.title;
-            if((changed || row.status==='running') && !this.editing && row.roomId && spec?.executor.nodeKind==='swarm_room' && row.status!=='queued')
-                await this.discussion(row.roomId);
-            this.schedule(row.status==='queued' || row.status==='running');return changed;
-        }
-        if (changed) {
-            this.previous=identity;this.view=view;
-            this.heading.textContent=view.plan.title;this.title(view.plan.title);
-            this.renderSummary(view);
-            const {stages,layers}=computeStageStates(view.plan,view.invocations);
-            this.renderTopology(view,layers);
-            this.renderStageCards(view,stages);
-            if (!this.editing) this.detail.replaceChildren();
-        }
-        const active=view.invocations.some(row=>!['completed','partial_completed','blocked','canceled'].includes(row.status));
+        if (changed || !this.view) this.view=indexView(data);
+        this.previous=identity;
+        if (this.focusId) return this.refreshFocus(this.view,changed);
+        if (changed) this.renderOverview(this.view);
+        const active=!data.invocations.length || data.invocations.some(row=>!['completed','partial_completed','blocked','canceled'].includes(row.status));
         this.schedule(active);
         return active;
     }
-    private renderTopology(view:View,layers:StageState[][]) {
+    private async showDiscussion(title:string,roomId:string) {
+        this.element.classList.add('room-workflow--compact');
+        this.summary.replaceChildren();this.nodes.replaceChildren();
+        this.title(title);
+        await this.discussion(roomId,false);
+        this.schedule(false);
+        return true;
+    }
+
+    private async refreshFocus(view:IndexedView,changed:boolean) {
+        const row=view.invocations.find(i=>i.invocationId===this.focusId);
+        if (!row) throw Error(t('room.workflow.missingStage'));
+        const spec=view.nodesById.get(row.nodeId);
+        if (changed) {
+            this.title(spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:row.nodeId);
+            this.nodes.replaceChildren(this.node(view,row,false));
+            this.heading.textContent=view.plan.title;
+        }
+        const loadRoom=changed || row.status==='running' || this.detail.childElementCount===0;
+        if (loadRoom && !this.editing && row.roomId && spec?.executor.nodeKind==='swarm_room' && row.status!=='queued')
+            await this.discussion(row.roomId);
+        this.schedule(row.status==='queued' || row.status==='running' || row.status==='pending');
+        return changed;
+    }
+    private renderOverview(view:IndexedView) {
+        this.heading.textContent=view.plan.title;this.title(view.plan.title);
+        const {stages,layers}=computeStageStates(view.plan,view.invocations);
+        this.renderSummary(view,stages);
+        this.renderTopology(view,layers);
+        this.renderStageCards(view,stages);
+        if (!this.editing) this.detail.replaceChildren();
+    }
+    private renderTopology(view:IndexedView,layers:StageState[][]) {
         this.topology.replaceChildren();
         if (view.plan.nodes.length<2 || this.focusId) {this.topology.hidden=true;return;}
         this.topology.hidden=false;
@@ -121,7 +177,7 @@ export class WorkflowRunPage {
         }));
         this.topology.append(createSwarmStageGraph(graphLayers, t('room.workflow.children')));
     }
-    private renderStageCards(view:View,stages:StageState[]) {
+    private renderStageCards(view:IndexedView,stages:StageState[]) {
         const cards: HTMLElement[] = [];
         const inputRow = view.invocations.find(row => row.nodeId === '$input' && !row.scopeTag);
         if (inputRow) cards.push(this.node(view, inputRow, false));
@@ -131,7 +187,7 @@ export class WorkflowRunPage {
         }
         this.nodes.replaceChildren(...cards);
     }
-    private stageCard(view:View,stage:StageState): HTMLLIElement {
+    private stageCard(view:IndexedView,stage:StageState): HTMLLIElement {
         if (stage.muted || !stage.latest) return this.mutedStageCard(view,stage);
         const card = this.node(view, stage.latest, false);
         if (stage.latest.attemptSeq > 1) {
@@ -142,7 +198,7 @@ export class WorkflowRunPage {
         if (stage.history.length) card.append(this.attemptHistory(view, stage.history));
         return card;
     }
-    private mutedStageCard(view:View,stage:StageState): HTMLLIElement {
+    private mutedStageCard(view:IndexedView,stage:StageState): HTMLLIElement {
         const el = chainElement('li');
         const title = stage.node.executor.nodeKind==='swarm_room' ? stage.node.executor.settings.title : stage.node.nodeId;
         el.className = 'swarm-node-card';
@@ -155,14 +211,21 @@ export class WorkflowRunPage {
         if (prior.length) el.append(this.attemptHistory(view, prior));
         return el;
     }
-    private attemptHistory(view:View,rows:readonly NodeInvocation[]): HTMLElement {
+    private attemptHistory(view:IndexedView,rows:readonly NodeInvocation[]): HTMLElement {
         const details = chainElement('details');
         details.className = 'swarm-disclosure swarm-attempt-history';
         details.append(chainElement('summary', t('room.workflow.attemptHistory', {count: rows.length})));
         const list = chainElement('ol');
         list.className = 'swarm-attempt-history__list';
-        for (const row of rows) list.append(this.node(view, row, true));
-        details.append(list);
+        let offset=0;
+        const more=chainButton(t('room.chain.more'),()=>appendPage(),'ghost');
+        const appendPage=()=>{
+            const end=Math.min(offset+50,rows.length);
+            while (offset<end) list.append(this.node(view,rows[offset++]!,true));
+            more.hidden=offset===rows.length;
+        };
+        details.ontoggle=()=>{if (details.open && !offset) appendPage();};
+        details.append(list,more);
         return details;
     }
 
@@ -170,14 +233,24 @@ export class WorkflowRunPage {
         if (this.renderRoom) {
             if (this.room?.id===roomId && this.room.panel.parentElement===this.detail) return;
             await this.releaseRoom();
-            const page=this.renderRoom(roomId,readOnly),panel=chainElement('div');
+            if (this.disposed) return;
+            const page=await this.renderRoom(roomId,readOnly);
+            if (this.disposed || !this.visible) {
+                this.editing=false;
+                await page.destroy();
+                return;
+            }
+            const panel=chainElement('div');
             panel.className='room-workflow-discussion';
             this.room={id:roomId,page,panel};this.detail.replaceChildren(panel);
             await page.mount(panel);
             return;
         }
+        await this.transcript(roomId);
+    }
+    private async transcript(roomId:string) {
         const room=await this.readRoom?.(roomId);
-        if (!room) return;
+        if (this.disposed || !room) return;
         const list=chainElement('ol');
         for(const m of room.messages.filter(m=>m.speaker!=='user')) {
             const li=chainElement('li');li.append(chainElement('strong',m.speaker),chainElement('pre',m.text));list.append(li);
@@ -186,17 +259,17 @@ export class WorkflowRunPage {
         const native=room.nativeSession;
         if(native && this.openNative) this.detail.append(chainButton(native.sessionId,()=>void this.action(()=>this.openNative!(native.profileId,native.sessionId))));
     }
-    setVisible(visible:boolean) {this.room?.page.setVisible(visible);}
+    setVisible(visible:boolean) {this.visible=visible;this.room?.page.setVisible(visible);}
     canAutoClose(): boolean {
         return !this.operations.size && !this.forks.size && !(this.editing && !this.room) && this.room?.page.canAutoClose() !== false;
     }
-    async destroy() {await this.releaseRoom();}
+    async destroy() {this.disposed=true;await this.releaseRoom();}
     private async releaseRoom() {
         const old=this.room;this.room=undefined;
         await old?.page.destroy();
     }
 
-    private renderSummary(view:View) {
+    private renderSummary(view:View,stages:StageState[]) {
         const {limit,spent,reserved,overReservation}=view.budget;
         const meter = createSwarmBudgetMeter({
             label: t('room.workflow.budget'),
@@ -213,6 +286,7 @@ export class WorkflowRunPage {
         if (view.invocations.some(row=>['queued','running','waiting_approval','paused_auth','paused_human'].includes(row.status)))
             actions.append(this.button('room.workflow.cancel',()=>this.command({kind:'cancel'}),'danger'));
         this.branchControls(view, controls);
+        appendPartialWarning(controls,stages);
         controls.append(actions);
         this.summary.replaceChildren(meter, controls);
     }
@@ -246,15 +320,18 @@ export class WorkflowRunPage {
         const scope={...this.scope(),branchId},state=await this.api.readBranch(scope),panel=chainElement('section');
         panel.className='swarm-comparison-col';
         panel.append(chainElement('h4',this.branchName(view,branchId)));
-        const leaves=state.plan.nodes.filter(node=>!state.plan.nodes.some(n=>n.dependsOn.includes(node.nodeId)));
-        const outputs=await Promise.all(leaves.map(async node=>{
-            const row=state.invocations.filter(r=>r.nodeId===node.nodeId).at(-1),box=chainElement('article');
+        const {stages}=computeStageStates(state.plan,state.invocations);
+        appendPartialWarning(panel,stages);
+        const parents=new Set(stages.flatMap(stage=>stage.node.dependsOn));
+        const leaves=stages.filter(stage=>!parents.has(stage.node.nodeId));
+        const outputs=await Promise.all(leaves.map(async ({node,latest:row,displayStatus})=>{
+            const box=chainElement('article');
             box.className='swarm-board-entry';
             const head=chainElement('div'); head.className='swarm-board-entry__head';
             head.append(chainElement('strong',node.executor.nodeKind==='swarm_room'?node.executor.settings.title:node.nodeId),
-                createSwarmStatusBadge(t(`room.workflow.state.${row?.status ?? 'pending'}`), statusTone(row?.status)));
+                createSwarmStatusBadge(t(`room.workflow.state.${displayStatus}`), statusTone(displayStatus)));
             box.append(head);
-            if (row?.status==='completed' && row.publishedSnapshotId) {
+            if ((displayStatus==='completed' || displayStatus==='partial_completed') && row?.publishedSnapshotId) {
                 const board=await this.api.readSnapshot({...scope,snapshotId:row.publishedSnapshotId});
                 for (const entry of board.entries) box.append(chainElement('h5',entry.title),chainElement('p',entry.body));
             }
@@ -270,8 +347,8 @@ export class WorkflowRunPage {
         this.changed?.();await this.openBranch(result.branchId);this.forks.delete(snapshotId);
     }
 
-    private node(view:View,row:NodeInvocation,historical:boolean) {
-        const el=chainElement('li'), spec=view.plan.nodes.find(n=>n.nodeId===row.nodeId);
+    private node(view:IndexedView,row:NodeInvocation,historical:boolean) {
+        const el=chainElement('li'), spec=view.nodesById.get(row.nodeId);
         const title=spec?.executor.nodeKind==='swarm_room'?spec.executor.settings.title:spec?.nodeId ?? t('room.chain.input');
         el.className='swarm-node-card';
         el.dataset.tone=statusTone(row.status);
@@ -291,12 +368,16 @@ export class WorkflowRunPage {
             stamp.className='swarm-node-card__meta';
             stamp.dateTime=date.toISOString();el.append(stamp);
         }
-        if (row.status==='queued' && row.errorCode==='WORKFLOW_RATE_QUEUED')
+        if (row.status==='partial_completed') {
+            const hint=chainElement('p',t('room.workflow.partialHint')); hint.className='swarm-callout swarm-callout--warning';
+            if (row.errorCode) hint.append(' · ',row.errorCode);
+            el.append(hint);
+        } else if (row.status==='queued' && row.errorCode==='WORKFLOW_RATE_QUEUED')
             el.append(chainElement('p',t('room.workflow.rateQueued')));
         else if (row.errorCode) this.nodeError(el,view,row,spec);
         const actions=chainElement('div'); actions.className='swarm-node-card__actions';
-        for (const snapshot of view.snapshots.filter(s=>s.producer.invocationId===row.invocationId))
-            actions.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshot.snapshotId),'secondary'));
+        for (const snapshotId of view.snapshotsByInvocation.get(row.invocationId) ?? [])
+            actions.append(this.button(row.nodeId==='$input'?'room.chain.input':'room.chain.board',()=>this.snapshot(snapshotId),'secondary'));
         if (spec?.executor.nodeKind==='swarm_room') actions.append(this.button('room.workflow.audit',()=>this.audit(undefined,undefined,row.invocationId),'ghost'));
         if (!this.focusId && row.roomId && spec?.executor.nodeKind==='swarm_room') actions.append(this.button('room.chain.transcript',async()=>{
             this.editing=true;await this.discussion(row.roomId!);
@@ -342,14 +423,14 @@ export class WorkflowRunPage {
         box.append(controls);
         el.append(box);
     }
-    private nodeError(el:HTMLElement,view:View,row:NodeInvocation,spec:RunnableNode|undefined) {
+    private nodeError(el:HTMLElement,view:IndexedView,row:NodeInvocation,spec:RunnableNode|undefined) {
         const gate=spec?.executor;
         const box=chainElement('div'); box.className='swarm-callout swarm-callout--danger';
         if (row.status==='blocked' && row.errorCode==='GATE_REJECTED' &&
             gate?.nodeKind==='deterministic_gate' && gate.registeredGateId==='evidence-present') {
             box.append(chainElement('p',t('room.workflow.evidenceGateRejected',{code:row.errorCode})));
-            const input=view.snapshots.find(s=>s.producer.nodeId==='$input' && row.pinnedSnapshotIds.includes(s.snapshotId));
-            if (input) box.append(this.button('room.workflow.reviewOriginalInput',()=>this.snapshot(input.snapshotId),'secondary'));
+            const input=row.pinnedSnapshotIds.find(id=>view.inputs.has(id));
+            if (input) box.append(this.button('room.workflow.reviewOriginalInput',()=>this.snapshot(input),'secondary'));
             el.append(box);
             return;
         }

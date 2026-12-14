@@ -164,24 +164,30 @@ export class BranchService {
 
     async switchBranch(branchName: string): Promise<void> {
         const { sessionId, state } = this.registry.ensureBound();
-        const eventBus = this.registry.eventBus;
         const roundLog = new RoundLog(this.registry.engine, sessionId);
         const change = await roundLog.withManifest(async manifest => {
             if (!Object.hasOwn(manifest.branches, branchName)) {
                 throw new ConversationError(ConversationErrorCode.SESSION_INVALID, `Branch not found: ${branchName}`);
             }
-            if (manifest.currentBranch === branchName) return;
+            if (manifest.currentBranch === branchName) {
+                if (this.registry.loadedBranch(state) === branchName) return;
+                return {manifest, previousHead: undefined};
+            }
             this.registry.ensureNotGenerating('switch branch');
             const previousHead = manifest.branches[manifest.currentBranch] ?? '';
             manifest.currentBranch = branchName;
             manifest.currentHead = manifest.branches[branchName] ?? null;
             await roundLog.saveManifest(manifest);
-            return {manifest, previousHead, newHead: manifest.currentHead};
+            return {manifest, previousHead};
         });
         if (!change) return;
-        const {manifest, previousHead, newHead} = change;
         await this.registry.reloadSessionData(sessionId, state);
+        if (this.registry.loadedBranch(state) !== branchName) return;
+        this.publishSwitch(sessionId, branchName, change.manifest, change.previousHead);
+    }
 
+    private publishSwitch(sessionId: string, branchName: string, manifest: RoundManifest, previousHead?: string): void {
+        const eventBus = this.registry.eventBus;
         eventBus.emitSession(sessionId, {
             type: 'branch:switched',
             payload: {
@@ -193,11 +199,12 @@ export class BranchService {
             },
         });
 
+        if (previousHead === undefined) return;
         eventBus.emitSession(sessionId, {
             type: 'log:ref_moved',
             ref: branchName,
             previousHead,
-            newHead: newHead ?? '',
+            newHead: manifest.currentHead ?? '',
         });
     }
 

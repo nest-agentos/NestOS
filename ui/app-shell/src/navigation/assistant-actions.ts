@@ -10,7 +10,7 @@ export function requestAssistantShortcut(item: ShortcutRequest): void {
     document.dispatchEvent(new CustomEvent(ASSISTANT_ADD_EVENT, {detail: item}));
 }
 function shortcutMenu() {
-    return {id: 'assistant-add-shortcut', label: t('assistant.addToShortcuts'), iconHTML: ACTION_ICONS.favorite};
+    return {id: 'assistant-add-shortcut', label: t('assistant.addToShortcuts'), iconHTML: ACTION_ICONS.link};
 }
 export function assistantShortcutBrowserAction(target: (node: BrowserNode) => ShortcutRequest): BrowserAction {
     return {...shortcutMenu(), placements: ['menu'], run: async context => {

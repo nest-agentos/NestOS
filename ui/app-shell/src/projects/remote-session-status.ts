@@ -25,7 +25,8 @@ export class RemoteSessionStatusView {
     constructor(private readonly harnessObservation: typeof observeHarness, private readonly projects: ProjectService | undefined, private readonly changed: () => void,
         private readonly tabStatus: (id: string, icon: string, tooltip: string) => void,
         private readonly tabTitle?: (id: string, title: string) => void,
-        private readonly connections?: import('@nestos/app-contracts/services').ConnectionObservation) {}
+        private readonly connections?: import('@nestos/app-contracts/services').ConnectionObservation,
+        private readonly waitingInput?: (id: string) => string | undefined) {}
     project(id?: string) { this.current = id; this.sync(); }
     attach(tab: string, project: string) { this.tabs.set(tab, project); this.activeTab = tab; this.sync(); }
     activate(tab?: string) { this.activeTab = tab; this.sync(); }
@@ -108,7 +109,8 @@ export class RemoteSessionStatusView {
                 statuses?.set(item.id, localFilterStatus(item.metadata.custom.sessionActivity));
                 const kind = local?.kind === 'completed' && !presentation?.unread ? undefined : local?.kind;
                 const tooltip = [local?.text, presentation?.subtitle].filter(Boolean).join('\n');
-                presentation = {...presentation, subtitle: undefined, rowStatus: {kind, tooltip}};
+                const waiting = target.kind === 'session' && this.waitingInput?.(target.sessionId);
+                presentation = {...presentation, ...(waiting && {attention: waiting}), subtitle: undefined, rowStatus: {kind, tooltip}};
             }
             if (target.kind === 'remote' && target.profileId && target.nativeSessionId) {
                 const state = this.treeObservation(item, projectId, target.profileId, target.nativeSessionId);

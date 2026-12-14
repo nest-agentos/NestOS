@@ -20,6 +20,8 @@
     "@nestos/app-shell": "workspace:*",
     "@nestos/common": "workspace:*",
     "@nestos/driver-llm": "workspace:*",
+    "@nestos/kernel-adapters": "workspace:*",
+    "@nestos/llm-session": "workspace:*",
     "@nestos/llm-ui-adapter": "workspace:*",
     "@nestos/mdx-adapter": "workspace:*",
     "@nestos/mdxeditor": "workspace:*",

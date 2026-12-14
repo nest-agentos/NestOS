@@ -23,7 +23,7 @@ HTTP 总管入口通过 `pages.open` 获取当前标签的授权概览及变化�
 
 应用层定义带类型的 `ResourceRef`，包含资源类型、权威作用域和稳定 ID。项目文件引用另带项目内规范路径，可复用既有文件引用解析。领域服务显式注册资源类型、读模型和具名动作，由总管共用查询、确认卡片及回执视图。
 
-工作台的窗口注册、固定窗口、选择、搜索、状态快照和时间排序由 [workbench](../../libraries/workbench/README.md) 提供。DOM 标签视口、编辑器恢复、按钮和确认参数列表由 [workbench-ui](../../libraries/workbench-ui/README.md) 提供。两个库当前均无直接运行时依赖。界面库可按需复用 llm-ui、vfs-core、vfs-ui 和 workbench，宿主注入翻译、图标、存储及资源端口。NestOS 在 app-shell 注册总管工作区，实际操作和权限检查归 app-core 与宿主。
+工作台的窗口注册、固定窗口、选择、搜索、状态快照和时间排序由 [workbench](../../libraries/workbench/README.md) 提供。[workbench-ui](../../libraries/workbench-ui/README.md) 提供标签页视口、编辑器恢复和资源图标，并从零运行时依赖的 [ui-common](../../libraries/ui-common/README.md) 兼容导出通用控件。宿主直接从 ui-common 引入按钮、确认参数列表和组件样式，注入翻译、图标、存储及资源端口。NestOS 在 app-shell 注册总管工作区，实际操作和权限检查归 app-core 与宿主。
 
 | 用例 | 契约 |
 | --- | --- |

@@ -86,3 +86,66 @@ it('terminates cyclic cascades and drops every live index when its pending messa
     state.removeTransientMessages(['g']);
     expect(state.hasNode('n')).toBe(false);
 });
+
+it('retries a committed switch without losing history or issuing another mutation after a projection failure', async () => {
+    const f = fixture(2);
+    const branches: Record<string,string|null> = f.manifest.branches;
+    branches.alternate = 'r0';
+    await f.registry.bindSession('s');
+    const before = f.registry.getSessions(), events: string[] = [];
+    f.registry.onEvent(event => events.push(event.type));
+    f.restore.mockRejectedValueOnce(Object.assign(new Error('temporary failure'), {code: 'EIO'}));
+    await expect(f.branches.switchBranch('alternate')).rejects.toMatchObject({code: 'EIO'});
+    expect(f.manifest.currentBranch).toBe('alternate');
+    expect(f.registry.getSessions()).toEqual(before);
+    expect(events).toEqual([]);
+    f.records.get('round-r0.json')!.output[0]!.content = 'alternate answer';
+    await f.branches.switchBranch('alternate');
+    expect(f.engine.updateManifest).toHaveBeenCalledOnce();
+    expect(f.registry.getSessions().map(group => group.content)).toEqual(['question 0', 'alternate answer']);
+    expect(events).toEqual(['messages:deleted', 'history:refreshed', 'branch:switched']);
+});
+
+it('does not publish an older branch or its editor metadata after a newer restore', async () => {
+    const f = fixture(1), entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    let branch = 'main';
+    const engine = {...f.engine, loadView: async () => ({
+        manifest: {title: branch}, settings: {},
+        chain: {branch, chain: ['r0'], rounds: [{...f.records.get('round-r0.json'), output: [{role: 'assistant', content: branch}]}]},
+    })};
+    const registry = new SessionRegistry(engine as unknown as ISessionRepository, async round => {
+        if (round.output[0]?.content === 'old') {entered.resolve(); await resume.promise;}
+        return round;
+    });
+    await registry.bindSession('s');
+    const state = registry.ensureBound().state;
+    branch = 'old';
+    const first = registry.reloadSessionData('s', state);
+    await entered.promise;
+    branch = 'new';
+    await registry.reloadSessionData('s', state);
+    resume.resolve();
+    await first;
+    expect(registry.getLoadedView('s')?.manifest.title).toBe('new');
+    expect(registry.getSessions().at(-1)?.content).toBe('new');
+});
+
+it('publishes only the latest of two overlapping refreshes of the same branch', async () => {
+    const f = fixture(1), entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    await f.registry.bindSession('s');
+    const events: string[] = [];
+    f.registry.onEvent(event => events.push(event.type));
+    f.restore.mockImplementationOnce(async round => {
+        entered.resolve();
+        await resume.promise;
+        return round;
+    });
+    const first = f.registry.refreshHistory('s', 'main', () => true);
+    await entered.promise;
+    f.records.get('round-r0.json')!.output[0]!.content = 'changed';
+    await f.registry.refreshHistory('s', 'main', () => true);
+    resume.resolve();
+    await first;
+    expect(f.registry.getSessions().at(-1)?.content).toBe('changed');
+    expect(events).toEqual(['history:refreshed']);
+});

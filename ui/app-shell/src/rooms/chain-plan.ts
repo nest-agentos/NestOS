@@ -32,11 +32,14 @@ async function chainChoices(backend: Catalog, projectId: string, mode: FormMode)
     const [rooms, targets, catalog] = await Promise.all([backend.listRooms(projectId), backend.roomTargets(projectId),
         backend.discussionGroups?.({kind: 'catalog', operationId: randomUUID()})]);
     const current = rooms.filter(room => room.archivedAt === undefined);
+    const counts = new Map<string, number>();
+    for (const {title} of current) counts.set(title, (counts.get(title) ?? 0) + 1);
+    const category = t('room.chain.projectRooms');
     const projectChoices: Choice[] = current.map(room => {
-        const repeated = current.some(other => other.id !== room.id && other.title === room.title);
-        const stamp = room.updatedAt && new Date(room.updatedAt).toLocaleString();
+        const repeated = counts.get(room.title)! > 1;
+        const stamp = repeated && room.updatedAt && new Date(room.updatedAt).toLocaleString();
         return {label: repeated ? [room.title, stamp, room.id.slice(0, 8)].filter(Boolean).join(' · ') : room.title,
-            category: t('room.chain.projectRooms'), source: {kind: 'room', id: room.id}};
+            category, source: {kind: 'room', id: room.id}};
     });
     return {choices: [...projectChoices, ...presetChoices(catalog?.kind === 'catalog' ? catalog.entries : [], targets, mode)], targets};
 }
@@ -129,13 +132,8 @@ export class RoomChainPlanForm {
     }
     private stage(row: StageSelection, index: number): HTMLFieldSetElement {
         const field = chainElement('fieldset'), select = chainElement('select'), checkpoint = chainElement('input');
-        const search = chainElement('input'), roster = chainElement('div'), picker = chainElement('div');
-        field.className = 'swarm-stage-card'; picker.className = 'swarm-stage-card__picker'; roster.className = 'swarm-stage-card__roster';
-        search.type = 'search'; search.value = row.query ?? '';
-        select.required = true;
-        const options = () => this.renderChoices(select, row.choice, search.value);
-        options();
-        search.oninput = () => {row.query = search.value; options();};
+        const roster = chainElement('div');
+        field.className = 'swarm-stage-card'; roster.className = 'swarm-stage-card__roster';
         const renderRoster = () => {
             roster.hidden = !row.members;
             roster.replaceChildren(...(row.members ? presetRoster(row, row.members, this.targets) : []));
@@ -153,8 +151,7 @@ export class RoomChainPlanForm {
         checkpoint.type = 'checkbox'; checkpoint.checked = row.checkpoint;
         checkpoint.onchange = () => {row.checkpoint = checkpoint.checked;};
         if (this.mode!=='discussion') field.append(chainElement('legend', t('room.chain.stage', {number: index+(this.mode==='append'?2:1)})));
-        picker.append(label(t('room.chain.search'), search), label(t('room.chain.choose'), select));
-        field.append(picker, roster);
+        field.append(this.picker(select,row), roster);
         const footer = chainElement('div'); footer.className = 'swarm-stage-card__footer';
         if (this.mode==='append' || index > 0) {
             const toggle = label(t('room.chain.checkpoint'), checkpoint); toggle.className = 'swarm-checkbox-field';
@@ -165,20 +162,36 @@ export class RoomChainPlanForm {
         if (footer.childElementCount) field.append(footer);
         return field;
     }
-    private renderChoices(select: HTMLSelectElement, selected: number, query: string): void {
-        select.replaceChildren(new Option(t('room.chain.choose'), ''));
+    private picker(select: HTMLSelectElement, row: StageSelection) {
+        const picker = chainElement('div'), search = chainElement('input');
+        picker.className = 'swarm-stage-card__picker';
+        search.type = 'search'; search.value = row.query ?? '';
+        select.required = true;
+        let limit = 50;
+        const more = chainButton(t('room.chain.more'), () => {limit += 50; render();}, 'ghost');
+        const render = () => {more.hidden = !this.renderChoices(select, row.choice, search.value, limit);};
+        search.oninput = () => {row.query = search.value; limit = 50; render();};
+        render();
+        picker.append(label(t('room.chain.search'), search), label(t('room.chain.choose'), select), more);
+        return picker;
+    }
+    private renderChoices(select: HTMLSelectElement, selected: number, query: string, limit: number): boolean {
         const needle = query.normalize('NFKC').trim().toLowerCase();
         const groups = new Map<string, HTMLOptGroupElement>();
+        let more = false;
         this.choices.forEach((choice, index) => {
-            if (index !== selected && !choice.label.normalize('NFKC').toLowerCase().includes(needle)) return;
+            if (index !== selected && needle && !choice.label.normalize('NFKC').toLowerCase().includes(needle)) return;
             let group = groups.get(choice.category);
             if (!group) {
                 group = chainElement('optgroup'); group.label = choice.category;
-                groups.set(choice.category, group); select.append(group);
+                groups.set(choice.category, group);
             }
+            if (index !== selected && group.childElementCount >= limit) {more = true; return;}
             group.append(new Option(choice.label, String(index)));
         });
+        select.replaceChildren(new Option(t('room.chain.choose'), ''), ...groups.values());
         select.value = selected < 0 ? '' : String(selected);
+        return more;
     }
 }
 

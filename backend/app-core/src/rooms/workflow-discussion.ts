@@ -37,11 +37,11 @@ export async function previewAppend(services:Services,store:RoomStore,db:Workflo
         return fail('ROOM_BOARD_EMPTY');
     const [source]=base.nodes;
     const prepared=stages.length?await resolveChainStages(services,request,stages,undefined,store):[];
-    const nodes=prepared.map(({settings,checkpoint},index)=>({nodeId:'stage-'+(index+2),lifecycleMode:'bounded_stage' as const,
-        dependsOn:index?['stage-'+(index+1)]:[],onSignal:[],checkpointBeforeStart:checkpoint,
+    const nodes=prepared.map(({settings,checkpoint},index)=>({inputContract:stages[index]!.inputContract,outputContract:stages[index]!.outputContract,priority:stages[index]!.priority,nodeId:'stage-'+(index+2),lifecycleMode:'bounded_stage' as const,
+        dependsOn:[index?'stage-'+(index+1):source!.nodeId],onSignal:[],checkpointBeforeStart:checkpoint,
         executor:{nodeKind:'swarm_room' as const,settings,fallbackModels:stages[index]!.fallbackModels ?? []}}));
-    const preview=nodes.length?await previewWorkflowPlan(services,{...request,plan:{...base,nodes},evidenceEntryIds:[]},db):undefined;
-    const downstream=(preview?.resolvedPlan.nodes ?? []).map((node,index)=>index===0?{...node,dependsOn:[source!.nodeId]}:node);
+    const preview=nodes.length?await previewWorkflowPlan(services,{...request,plan:{...base,nodes},evidenceEntryIds:[]},db,undefined,undefined,source):undefined;
+    const downstream=preview?.resolvedPlan.nodes ?? [];
     const resolvedPlan={...base,nodes:[source!,...downstream]};
     const head=link?.snapshotId ?? '';
     return {resolvedPlan,confirmDigest:sha256HexSync(JSON.stringify([request.projectId,runId,branchId,roomId,revision,head,base,preview?.confirmDigest,stages]))};

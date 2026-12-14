@@ -82,7 +82,7 @@ export interface ApplicationBackend {
     submitSession(request: import('@nestos/llm-session/contracts').SubmissionRequest): Promise<import('@nestos/llm-session/contracts').SubmissionReceipt>;
     createSessionDraft(request: SessionDraftRequest): Promise<string>;
     mailView(): Promise<import('@nestos/mail/contracts').MailClient>;
-    navigationView(options: { root: string; scope: string }): Promise<import('./navigation').NavigationView>;
+    navigationView(options: { root: string; scope: string; fileFavorites?: boolean }): Promise<import('./navigation').NavigationView>;
     warmNavigation(roots: string[]): Promise<void>;
     openWorkbench?(request: import('./conversation-workbench').WorkbenchOpenRequest): Promise<import('./conversation-workbench').ResourceWorkbenchView>;
     openConversationWorkbench?(request: import('./conversation-workbench').ConversationWorkbenchRequest): Promise<import('./conversation-workbench').ConversationWorkbenchView>;

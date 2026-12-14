@@ -1,0 +1,110 @@
+#!/usr/bin/python3 -I
+"""Renew a NestOS SNI certificate with the shared HTTP-01 listener."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import pwd
+import runpy
+import socket
+import ssl
+import subprocess
+import sys
+import time
+import uuid
+
+START = time.monotonic()
+OP = str(uuid.uuid4())
+ACME = runpy.run_path('/usr/local/libexec/nestos-codemcp-certificate')
+ROOT = ACME['ROOT']
+
+
+def log(stage, code):
+    print(json.dumps(dict(operation='http.certificate', operationId=OP, stage=stage, code=code,
+                          durationMs=round((time.monotonic()-START)*1000))), flush=True)
+
+
+def acquire(args):
+    name = 'nestos-' + args.domain[0]
+    live = ROOT/'live'/name
+    if not args.deploy_only:
+        log('renew', 'CHECKING')
+        ACME['run']('/usr/bin/certbot', 'renew', '--cert-name', name, '--quiet', '--non-interactive',
+                    '--no-random-sleep-on-renew', '--config-dir', ROOT,
+                    '--work-dir', '/var/lib/nestos-codemcp-acme', '--logs-dir', '/var/log/nestos-codemcp-acme')
+    for host in args.domain:
+        ACME['run']('/usr/bin/openssl', 'verify', '-verify_hostname', host, '-purpose', 'sslserver',
+                    '-untrusted', live/'chain.pem', live/'cert.pem')
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(live/'fullchain.pem', live/'privkey.pem')
+    cert = (live/'cert.pem').read_bytes()
+    chain = (live/'fullchain.pem').read_bytes()
+    if not chain.startswith(cert):
+        raise ValueError('CHAIN_MISMATCH')
+    fingerprint = hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.decode())).digest()
+    return chain + (live/'privkey.pem').read_bytes(), fingerprint
+
+
+def verify(args, expected):
+    ctx = ssl.create_default_context()
+    ctx.load_cert_chain(args.directory/'client.crt', args.directory/'client.key')
+    for host in args.domain:
+        with socket.create_connection(('127.0.0.1', 2000), timeout=5) as sock:
+            with ctx.wrap_socket(sock, server_hostname=host) as tls:
+                if hashlib.sha256(tls.getpeercert(True)).digest() != expected:
+                    raise ValueError('SNI_MISMATCH')
+                tls.sendall(f'GET /api/health HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'.encode())
+                if not tls.makefile('rb').readline(256).startswith(b'HTTP/1.1 200 '):
+                    raise ValueError('HEALTH_FAILED')
+
+
+def deploy(args, bundle, expected):
+    account = pwd.getpwnam(args.user)
+    if not account.pw_uid:
+        raise ValueError('INVALID_USER')
+    os.setgroups([])
+    os.setgid(account.pw_gid)
+    os.setuid(account.pw_uid)
+    path = args.directory/'sni.pem'
+    if path.is_symlink() or args.directory.stat().st_uid != account.pw_uid:
+        raise ValueError('INVALID_PATH')
+    old = path.read_bytes() if path.exists() else None
+    if old == bundle:
+        verify(args, expected)
+        return log('verify', 'UNCHANGED')
+    log('deploy', 'REPLACING')
+    ACME['atomic'](path, bundle)
+    try:
+        time.sleep(6)
+        verify(args, expected)
+    except Exception:
+        if path.read_bytes() == bundle:
+            if old is None:
+                path.unlink()
+            else:
+                ACME['atomic'](path, old)
+            log('recover', 'RESTORED')
+        raise
+    log('verify', 'OK')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--domain', type=ACME['domain_name'], action='append', required=True)
+    parser.add_argument('--user', required=True)
+    parser.add_argument('--directory', required=True, type=Path)
+    parser.add_argument('--deploy-only', action='store_true')
+    args = parser.parse_args()
+    os.umask(0o077)
+    with (ROOT/'deploy.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deploy(args, *acquire(args))
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as error:
+        log('failure', type(error).__name__)
+        sys.exit(1)

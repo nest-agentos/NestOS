@@ -31,10 +31,8 @@ export async function openBulkResourceTagEditor(options: OpenBulkTagEditorOption
         partialTags: partial,
         availableTags: options.store.allUserTags(),
         labels: {...editorLabels(), partialHint: t('workbench.tags.partialHint')},
-        onSave: async (_tags, delta) => {
-            try { await options.store.updateTagsBatch(options.resourceKeys, {add: delta.add, remove: delta.remove}, options.metas); }
-            catch (error) { options.onError?.(error); throw error; }
-        },
+        onError: options.onError,
+        onSave: (_tags, delta) => options.store.updateTagsBatch(options.resourceKeys, {add: delta.add, remove: delta.remove}, options.metas),
     });
     popover.open();
 }
@@ -63,9 +61,10 @@ export async function openResourceTagEditor(options: OpenTagEditorOptions): Prom
         selectedTags: options.store.getTags(options.resourceKey),
         availableTags: options.store.allUserTags(),
         labels: editorLabels(),
-        onSave: async tags => {
-            try { await options.store.setTags(options.resourceKey, tags, options.meta); }
-            catch (error) { options.onError?.(error); throw error; }
+        onError: options.onError,
+        onSave: (tags, delta) => {
+            if (!delta.add.length && !delta.remove.length) return;
+            return options.store.setTags(options.resourceKey, tags, options.meta);
         },
     });
     popover.open();

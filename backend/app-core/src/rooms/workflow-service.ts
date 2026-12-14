@@ -8,7 +8,7 @@ import type {LocalApplicationServices, RoomChainScope, RoomWorkflowOperatorPort}
 import {chainProject, chainUUID, RoomChainStore} from './chain-store';
 import {previewWorkflowPlan,previewWorkflowRevision} from './workflow-plan';
 import {fail} from './rules';
-import {queryBlackboard} from './context-compiler';
+import {queryBlackboard} from '@nestos/llm-swarm';
 import type {WorkflowExecution} from './workflow-execution';
 import type {WorkflowRepositoryFactory} from './workflow-repository';
 import {roomErrorCode} from './turn-result';
@@ -123,14 +123,7 @@ export class WorkflowOperator implements OperatorPort {
             const {projectId,runId,operationId}=command,branchId=command.kind==='fork' || command.kind==='forkDiscussion'?command.newBranchId:command.branchId;
             const db=await this.repository(projectId);
             const receipt=await this.apply(db,command);
-            const discussion=command.kind==='start'?db.roomDocument(runId)?.room:undefined;
-            if (command.kind==='archive' || command.kind==='unarchive') {
-                this.changed?.(command);
-            } else if (discussion?.lifecycleMode==='interactive') {
-                if (discussion.active?.id===operationId) await this.execution.armDiscussion(projectId,runId,operationId);
-                this.changed?.(command);
-            } else if (command.kind!=='forkDiscussion') await this.execution.arm({projectId,runId,branchId},operationId);
-            if (command.kind==='appendStage' || command.kind==='forkDiscussion') this.changed?.(command);
+            await this.wake(db,command,branchId);
             log.info('workflow.command',{operationId,stage:command.kind,result:'accepted',durationMs:Math.round(performance.now()-started)});
             const edit=receipt as {snapshotId:string;disputedEntryIds:string[]};
             if (command.kind==='editBlackboardAndApprove' || command.kind==='injectHumanSteerAndResume')
@@ -141,6 +134,31 @@ export class WorkflowOperator implements OperatorPort {
             log.warn('workflow.command',{operationId:chainUUID.test(command.operationId)?command.operationId:undefined,stage:'command',code:roomErrorCode(error),
                 result:'failed',durationMs:Math.round(performance.now()-started)});
             throw error;
+        }
+    }
+
+    private async wake(db: Awaited<ReturnType<WorkflowRepositoryFactory>>, command: WorkflowCommand, branchId:string) {
+        const {projectId,runId,operationId}=command, started=performance.now();
+        const notify=['archive','unarchive','forkDiscussion'].includes(command.kind);
+        let interactive=false;
+        try {
+            const discussion=command.kind==='start'?db.roomDocument(runId)?.room:undefined;
+            interactive=discussion?.lifecycleMode==='interactive';
+            if (interactive) {
+                if (discussion?.active?.id===operationId) await this.execution.armDiscussion(projectId,runId,operationId);
+            } else if (!notify) await this.execution.arm({projectId,runId,branchId},operationId);
+            db.wakes?.acknowledge(operationId);
+        } catch (error) {
+            log.warn('workflow.command',{operationId,stage:'wake',result:'unknown',code:roomErrorCode(error),
+                durationMs:Math.round(performance.now()-started)});
+            fail(command.kind==='start'?'WORKFLOW_START_RECONCILE_REQUIRED':'WORKFLOW_COMMAND_RECONCILE_REQUIRED');
+        }
+        if (notify || interactive || command.kind==='appendStage') {
+            try {this.changed?.(command);}
+            catch (error) {
+                log.warn('workflow.command',{operationId,stage:'notify',result:'failure',code:roomErrorCode(error),
+                    durationMs:Math.round(performance.now()-started)});
+            }
         }
     }
 

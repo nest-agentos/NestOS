@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import type { Kernel } from '@nestos/durable-kernel';
-import { restoreFlowHistory } from '../src/persistence/restore-flow-history';
+import { createFlowHistoryRestorer, restoreFlowHistory } from '../src/persistence/restore-flow-history';
+import { createSessionHost } from '../src/utils/host-ports';
 import { SessionRegistry } from '../src/session/session-registry';
 import { RoundLog } from '../src/persistence/round-log';
 import type { PersistedRound } from '../src/persistence/round-types';
@@ -79,4 +80,80 @@ it('serializes a terminal projection with active writes and releases the finishe
     await Promise.all([projection.sync(options, [root, member]), projection.sync(options, final), projection.sync(options, final)]);
     expect(writes).toEqual(['running', 'final']);
     expect(taskEventPage).toHaveBeenCalledTimes(3);
+});
+
+const flowRoot = (id: string) => ({id, program: {kind: 'flow.aggregate'}, labels: {kind: 'flow-root'}, input: {runTasks: []}});
+
+it('indexes 10,000 tasks once while restoring 250 Flow rounds, then reads a fresh listing on reload', async () => {
+    const {round} = fixture();
+    const rounds = Array.from({length: 250}, (_, i) => ({
+        ...round, id: 'r' + i, historyParentIds: i ? ['r' + (i - 1)] : [], status: 'completed',
+        output: [{role: 'assistant', content: 'done'}], executions: [{taskId: 't' + i, role: 'primary'}],
+        result: {assistantBlocks: [], toolResults: [], flowInteractions: []},
+    }));
+    const tasks = Array.from({length: 10_000}, (_, i) => flowRoot('t' + i));
+    const scanned = vi.fn();
+    Object.defineProperty(tasks[9999], 'rootTaskId', {get: scanned});
+    const listTasks = vi.fn(async () => tasks), getShared = vi.fn();
+    const inspectSession = vi.fn(async () => ({listTasks, getShared}));
+    const kernel = {inspectSession} as unknown as Kernel;
+    const repository = {readHistoryChain: async () => ({branch: 'main', rounds, chain: rounds.map(row => row.id)})};
+    const registry = new SessionRegistry(repository as never, createFlowHistoryRestorer(kernel));
+    await registry.bindSession('s');
+    expect(registry.getSessions().filter(group => group.role === 'assistant')).toHaveLength(250);
+    expect(inspectSession).toHaveBeenCalledOnce();
+    expect(listTasks).toHaveBeenCalledOnce();
+    expect(scanned).toHaveBeenCalledOnce();
+    expect(getShared).toHaveBeenCalledTimes(500);
+    await registry.refreshHistory('s', 'main', () => true);
+    expect(listTasks).toHaveBeenCalledTimes(2);
+    expect(scanned).toHaveBeenCalledTimes(2);
+});
+
+it('reads only eligible rounds and isolates simultaneous sessions even under the same scope', async () => {
+    const {round} = fixture(), scope = {};
+    const inspectSession = vi.fn(async (id: string) => ({
+        listTasks: async () => [flowRoot('root'), {id, rootTaskId: 'root', status: 'succeeded',
+            createdAt: 1, program: {kind: 'llm.agent'}, output: id}],
+        getShared: async () => undefined,
+    }));
+    const taskEventPage = vi.fn(async () => ({items: [], throughIndex: 0}));
+    const restore = createFlowHistoryRestorer({inspectSession, taskEventPage} as unknown as Kernel);
+    for (const skip of [{...round, flow: undefined}, {...round, _deleted: true}, {...round, executions: []}]) {
+        expect(await restore(skip, scope)).toBe(skip);
+    }
+    expect(inspectSession).not.toHaveBeenCalled();
+    const results = await Promise.all(['a', 'b', 'a'].map(sessionId => restore({...round, sessionId}, scope)));
+    expect(inspectSession.mock.calls).toEqual([['a'], ['b']]);
+    expect(results.map(result => result.result?.flowInteractions?.map(item => item.taskId))).toEqual([['a'], ['b'], ['a']]);
+});
+
+it('preserves retry, dependency, root and transitive parent membership in creation order', async () => {
+    const {round} = fixture();
+    const root = {...flowRoot('root'), state: {dependencies: [{taskId: 'scheduled'}]}};
+    const task = (id: string, createdAt: number) => ({id, createdAt, status: 'succeeded', program: {kind: 'llm.agent'}, output: id});
+    const tasks = [root, {...task('leaf', 4), parentTaskId: 'child'}, task('retry', 2), task('scheduled', 1),
+        {...task('child', 3), parentTaskId: 'scheduled'}, {...task('aggregate-member', 2), rootTaskId: 'root'},
+        {...task('foreign', 1), parentTaskId: 'other'}];
+    const getShared = async (key: string) => key.endsWith('.retries')
+        ? {value: [{taskId: 'retry', nodeId: 'job', iteration: 2}]} : undefined;
+    const taskEventPage = vi.fn(async () => ({items: [], throughIndex: 0}));
+    const kernel = {inspectSession: async () => ({listTasks: async () => tasks, getShared}), taskEventPage} as unknown as Kernel;
+    const restored = await createFlowHistoryRestorer(kernel)(round, {});
+    expect(restored.result?.flowInteractions?.map(item => item.taskId)).toEqual(['scheduled', 'aggregate-member', 'retry', 'child', 'leaf']);
+    expect(taskEventPage).toHaveBeenCalledTimes(5);
+});
+
+it('reports a failed listing without retaining the failure for the next history load', async () => {
+    const {round} = fixture();
+    const failure = Object.assign(new Error('private content'), {code: 'EIO'});
+    const listTasks = vi.fn().mockRejectedValueOnce(failure).mockResolvedValue([]);
+    const warn = vi.fn();
+    const host = createSessionHost({logger: {debug: vi.fn(), info: vi.fn(), warn, error: vi.fn()}});
+    const restore = createFlowHistoryRestorer({inspectSession: async () => ({listTasks})} as unknown as Kernel, host);
+    await expect(restore(round, {})).rejects.toBe(failure);
+    expect(warn).toHaveBeenCalledWith('flow.history.restore', expect.objectContaining({operationId: expect.any(String),
+        sessionId: 's', result: 'failure', stage: 'list', code: 'EIO', durationMs: expect.any(Number)}));
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('private content');
+    expect(await restore(round, {})).toBe(round);
 });

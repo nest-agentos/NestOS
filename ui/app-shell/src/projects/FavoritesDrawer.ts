@@ -1,15 +1,14 @@
 import {ACTION_ICONS, ENTITY_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {folderBrowserPath} from '@nestos/app-contracts';
 import type {ProjectFavorite, ProjectNavigationFavorites, ProjectService} from '@nestos/app-contracts/services';
-import {CollapsibleSection} from '@nestos/workbench-ui';
+import {FavoritesSection, type FavoriteRow, type FavoriteShortcut} from '@nestos/vfs-ui';
 import {compactParentPath, displayRelativePath} from './path-display';
 
 const log = createModuleLogger('workbench-favorites');
 
 export class FavoritesDrawer {
-    readonly section: CollapsibleSection;
+    readonly section: FavoritesSection;
     readonly element: HTMLElement;
-    private readonly list = document.createElement('div');
     private hostVisible = true;
     private visible = false;
     private dirty = true;
@@ -18,17 +17,11 @@ export class FavoritesDrawer {
 
     constructor(private readonly projects: ProjectService, private readonly open: (path: string) => Promise<void>,
         private readonly report: (error: unknown) => void) {
-        this.section = new CollapsibleSection({
-            title: t('workbench.favorites.global'),
-            iconHTML: ACTION_ICONS.favorite,
-            expanded: false,
-            className: 'workbench-favorites-section',
+        this.section = new FavoritesSection({
+            title: t('workbench.favorites.global'), iconHTML: ACTION_ICONS.favorite,
+            empty: t('workbench.favorites.empty'), remove: t('workbench.unfavorite'), report,
             onToggle: () => this.syncVisibility(),
         });
-        this.section.element.dataset.section = 'favorites';
-        this.section.toggleButton.dataset.favoritesToggle = 'true';
-        this.list.className = 'workbench-favorites';
-        this.section.body.append(this.list);
         this.element = this.section.element;
         this.unsubscribe = projects.favorites.subscribe(() => this.invalidate());
     }
@@ -58,7 +51,7 @@ export class FavoritesDrawer {
     private async load(): Promise<void> {
         if (!this.visible || !this.dirty || this.pending) return;
         this.pending = true; this.dirty = false;
-        this.list.setAttribute('aria-busy', 'true');
+        this.section.setBusy(true);
         const started = performance.now(), operationId = randomUUID();
         try {
             const projects = await this.projects.navigationFavorites();
@@ -66,94 +59,43 @@ export class FavoritesDrawer {
             log.info('favorites.list', {operationId, stage: 'read', result: projects.some(item => 'error' in item) ? 'partial' : 'success',
                 projectCount: projects.length, durationMs: performance.now() - started});
         } catch (error) {
-            if (this.visible && !this.dirty) { this.list.replaceChildren(this.retry(t('workbench.favorites.retryAll'))); this.report(error); }
+            if (this.visible && !this.dirty) { this.section.setItems([this.retry(t('workbench.favorites.retryAll'))]); this.report(error); }
             log.warn('favorites.list', {operationId, stage: 'read', result: 'failure', durationMs: performance.now() - started,
                 errorType: error instanceof Error ? error.name : typeof error});
         } finally {
-            this.pending = false; this.list.removeAttribute('aria-busy');
+            this.pending = false; this.section.setBusy(false);
             if (!this.visible) this.dirty = true;
             else if (this.dirty) void this.load();
         }
     }
 
     private render(projects: readonly ProjectNavigationFavorites[]): void {
-        this.list.replaceChildren();
-        let count = 0;
+        const rows: FavoriteRow[] = [];
         for (const project of projects) {
             if ('favorites' in project) {
-                count += project.favorites.length;
-                for (const favorite of project.favorites) this.list.append(this.entry(project, favorite));
+                for (const favorite of project.favorites) rows.push(this.entry(project, favorite));
             } else {
-                this.list.append(this.retry(t('workbench.favorites.retry', {project: project.projectName})));
+                rows.push(this.retry(t('workbench.favorites.retry', {project: project.projectName})));
             }
         }
-        this.section.setCount(count);
-        if (!this.list.childElementCount) {
-            const empty = document.createElement('p');
-            empty.className = 'workbench-favorites__empty';
-            empty.textContent = t('workbench.favorites.empty');
-            this.list.append(empty);
-        }
+        this.section.setItems(rows);
     }
 
-    private retry(label: string): HTMLButtonElement {
-        const button = document.createElement('button');
-        button.type = 'button'; button.textContent = label; button.onclick = () => this.invalidate();
-        return button;
+    private retry(label: string): FavoriteRow {
+        return {label, retry: () => this.invalidate()};
     }
 
-    private entry(project: ProjectNavigationFavorites, favorite: ProjectFavorite): HTMLElement {
-        const row = document.createElement('div');
-        row.className = 'workbench-favorites__row';
-        const button = document.createElement('button'), body = document.createElement('span');
-        const top = document.createElement('span'), name = document.createElement('span');
+    private entry(project: ProjectNavigationFavorites, favorite: ProjectFavorite): FavoriteShortcut {
         const target = favorite.target;
-        const icon = target.kind === 'file' ? fileTypeIcon(target.path, target.nodeType === 'directory')
+        const iconHTML = target.kind === 'file' ? fileTypeIcon(target.path, target.nodeType === 'directory')
             : target.kind === 'remote-session' ? ENTITY_ICONS.remoteSession : ENTITY_ICONS.chat;
-        button.type = 'button';
-        button.className = 'workbench-favorites__item';
-        const iconEl = document.createElement('span');
-        iconEl.className = 'workbench-icon';
-        iconEl.setAttribute('aria-hidden', 'true');
-        iconEl.innerHTML = icon || ACTION_ICONS.favorite;
-        const titleEl = document.createElement('span');
-        titleEl.className = 'workbench-favorites__title';
-        titleEl.textContent = favorite.title;
-        name.className = 'workbench-favorites__project';
-        name.textContent = project.projectName;
-        top.className = 'workbench-favorites__top';
-        top.append(titleEl, name);
-        body.className = 'workbench-favorites__body';
-        body.append(top);
         const fullPath = target.kind === 'file' ? displayRelativePath(target.path) : '';
-        const compactParent = target.kind === 'file' ? compactParentPath(target.path) : '';
-        if (compactParent) {
-            const pathEl = document.createElement('span');
-            pathEl.className = 'workbench-favorites__path';
-            pathEl.textContent = compactParent;
-            body.append(pathEl);
-        }
-        button.append(iconEl, body);
-        button.title = fullPath ? `${project.projectName} · /${fullPath}` : `${favorite.title} · ${project.projectName}`;
-        button.setAttribute('aria-label', button.title);
-        button.onclick = () => { void this.open(folderBrowserPath(project.folder) + '/@favorites/' + favorite.id).catch(this.report); };
-        const remove = document.createElement('button');
-        remove.type = 'button';
-        remove.className = 'workbench-favorites__unfavorite';
-        remove.dataset.action = 'unfavorite';
-        remove.innerHTML = ACTION_ICONS.favorite;
-        remove.title = t('workbench.unfavorite');
-        remove.setAttribute('aria-label', `${t('workbench.unfavorite')} ${favorite.title}`);
-        remove.onclick = event => {
-            event.stopPropagation();
-            if (remove.disabled) return;
-            remove.disabled = true;
-            void this.projects.favorites.remove(project.projectId, favorite.id).catch(error => {
-                remove.disabled = false;
-                this.report(error);
-            });
+        return {
+            title: favorite.title, context: project.projectName, iconHTML,
+            parent: target.kind === 'file' ? compactParentPath(target.path) : '',
+            description: fullPath ? `${project.projectName} · /${fullPath}` : `${favorite.title} · ${project.projectName}`,
+            open: () => this.open(folderBrowserPath(project.folder) + '/@favorites/' + favorite.id),
+            remove: () => this.projects.favorites.remove(project.projectId, favorite.id),
         };
-        row.append(button, remove);
-        return row;
     }
 }

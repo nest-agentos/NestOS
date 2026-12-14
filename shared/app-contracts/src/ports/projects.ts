@@ -10,7 +10,9 @@ import type * as FlowContracts from '@nestos/llm-flow/contracts';
 import type { SessionSubmission } from '@nestos/llm-flow/contracts';
 import type { CellsConnectionDiagnostic } from '../index';
 
-export type ProjectConversationSnapshot = HarnessConversationSnapshot & {usageEstimate?: import('@nestos/kernel-adapters/contracts').UsageCostEstimate};
+export type ProjectConversationSnapshot = HarnessConversationSnapshot & {
+    metrics?: HarnessConversationSnapshot['metrics'] & {quotaValues?: Array<{id: string; totalUsd: number; remainingUsd: number; observedPercent: number}>;};
+    usageEstimate?: import('@nestos/kernel-adapters/contracts').UsageCostEstimate};
 export interface ConversationComposerDraft {revision: string; data: string; acceptedOperationIds: readonly string[]}
 export interface ProjectConversationPort extends HarnessConversationPort {
     readComposerDraft?(): Promise<ConversationComposerDraft>;

@@ -1253,6 +1253,11 @@ it('grows an interactive room in place, fences stale confirmation, and forks the
         const draft=await artifact(live.revision,evidence);
         const request={...scope(),runId:roomId,branchId:roomId,revision:draft.revision,stages:[{source:{kind:'room' as const,id:roomId}}]};
         const earlier=await api.previewAppend(request);
+        const requirement={sourceNodeId:earlier.resolvedPlan.nodes[0]!.nodeId,slotIds:['archive'],optional:true};
+        const staged={...request.stages[0]!,inputContract:{requirements:[requirement]}};
+        const linked=await api.previewAppend({...request,stages:[staged]});
+        expect(linked.resolvedPlan.nodes[1]?.dependsOn).toEqual([requirement.sourceNodeId]);
+        expect(linked.confirmDigest).not.toEqual(earlier.confirmDigest);
         const revised=await artifact(draft.revision,evidence+' updated');
         await expect(api.change({...request,kind:'appendStage',confirmDigest:earlier.confirmDigest})).rejects.toMatchObject({code:'ROOM_CUT_CHANGED'});
         const current={...request,revision:revised.revision,operationId:randomUUID()};
@@ -1285,3 +1290,21 @@ it('grows an interactive room in place, fences stale confirmation, and forks the
         expect((await roomApi().listRooms!(projectId)).map(room=>room.id)).not.toContain(roomId);
     });
 },40000);
+
+it('rearms a committed command after a crash before the Kernel received its wake',async()=>{
+    await withHost({},async({runtime,projectId,restart})=>{
+        const api=runtime.roomWorkflows!,{start,read,scope}=await prepared(api,projectId,one);
+        const {WorkflowExecution}=await import('../../../backend/app-core/src/rooms/workflow-execution');
+        const arm=vi.spyOn(WorkflowExecution.prototype,'arm').mockRejectedValueOnce(new Error('KERNEL_OFFLINE'));
+        try {
+            await expect(api.change(start)).rejects.toThrow('WORKFLOW_START_RECONCILE_REQUIRED');
+            expect((await read()).invocations[0]?.status).toBe('queued');
+        } finally {arm.mockRestore();}
+        const next=await restart();
+        await vi.waitFor(async()=>{
+            expect((await next.readBranch(scope())).invocations[0]?.status).toBe('completed');
+        },{timeout:20000,interval:250});
+        await next.change(start);
+        expect((await next.readBranch(scope())).invocations).toHaveLength(1);
+    });
+},30000);

@@ -1,5 +1,5 @@
 import { FSError, normalizeVirtualPath, type IFileSystem, type IVFSManager } from '@nestos/vfs-core';
-import type { NavigationDirectory, NavigationView } from '@nestos/app-contracts/services';
+import type { ApplicationBackend, NavigationDirectory, NavigationView } from '@nestos/app-contracts/services';
 import { readUiDocuments } from './ui-documents';
 
 interface Entry { revision: number; time: number; valid: boolean; stop(): void; value: Promise<NavigationDirectory> }
@@ -46,9 +46,11 @@ async function readIgnore(fs: IFileSystem): Promise<NonNullable<NavigationDirect
     const raw = await fs.driver.readContent('/.gitignore', { encoding: 'utf-8' });
     return { node, content: typeof raw === 'string' ? raw : new TextDecoder().decode(raw) };
 }
-export async function navigationView(vfs: IVFSManager, options: { root: string; scope: string }): Promise<NavigationView> {
-    const [snapshot, documents] = await Promise.all([navigationDirectory(vfs, options.root),
-        readUiDocuments(vfs, [`${options.scope}.ui`])]);
+export async function navigationView(vfs: IVFSManager, options: Parameters<ApplicationBackend['navigationView']>[0]): Promise<NavigationView> {
+    const keys = [`${options.scope}.ui`], favorites = `${options.scope}.favorites`;
+    if (options.fileFavorites === true) keys.push(favorites);
+    const [snapshot, documents] = await Promise.all([navigationDirectory(vfs, options.root), readUiDocuments(vfs, keys)]);
+    if (options.fileFavorites === true) documents[favorites] ??= [];
     if (!snapshot.current()) snapshot.directory.stale = true;
     return { files: { fs: snapshot.fs, cwd: '/' }, directory: snapshot.directory, documents };
 }

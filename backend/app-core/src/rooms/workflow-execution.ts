@@ -1,22 +1,25 @@
 import {createModuleLogger} from '@nestos/common';
-import {KernelError, KernelErrorCode, type Kernel} from '@nestos/durable-kernel';
-import {sessionDirectoryStorage} from '@nestos/llm-session';
-import type {LocalApplicationServices, NodeInvocation, BlackboardSnapshot, RunnableNode} from '@nestos/app-contracts/services';
-import {compileBoardContext} from './context-compiler';
+import type {Kernel} from '@nestos/durable-kernel';
+import {openExecutionSession} from './open-execution-session';
+import type {LocalApplicationServices, NodeInvocation, BlackboardEntry, RunnableNode} from '@nestos/app-contracts/services';
+import {estimateRoomTokens} from './token-estimate';
+import {compileBoardContext,advanceWorkflow,requireWorkflowInputs} from '@nestos/llm-swarm';
 import {WorkflowExternalExecution,type WorkflowExternalPort} from './workflow-external';
-import {evaluateWorkflowGate} from './workflow-gate';
+import {evaluateWorkflowGate} from './swarm-policy';
 import {RoomStore} from './store';
 import {changeRoomRecord, effectiveReason} from './state';
 import {listTargets} from './targets';
 import type {RoomExecution} from './execution';
 import {roomExecutionSession} from './execution-session';
-import {fail, textSize} from './rules';
+import {fail} from './rules';
 import {workflowEffect, workflowProgram, type WorkflowJob} from './workflow-program';
 import type {WorkflowRepository, WorkflowRepositoryFactory} from './workflow-repository';
 import {closeWorkflowRoom,drainHandoffs} from './workflow-handoff';
 import {roomErrorCode,workflowAuthorizationErrors} from './turn-result';
 
 const log = createModuleLogger('room-workflow');
+type BranchView=ReturnType<WorkflowRepository['readWorkflow']>;
+type Work={job:WorkflowJob;db:WorkflowRepository;row:NodeInvocation;node:RunnableNode;view:BranchView};
 type Services = Pick<LocalApplicationServices,'vfs'|'projects'|'agentService'>;
 type Lease = {acquireMetadataLease(id:string):Promise<boolean>; acquireLater(id:string):Promise<boolean>};
 const sessionId = (job:WorkflowJob) => roomExecutionSession({projectId:job.projectId,roomId:'workflow:'+job.runId+':'+job.branchId});
@@ -37,20 +40,43 @@ export class WorkflowExecution {
 
     async arm(job: WorkflowJob, op: string) {
         await this.authorize(job.projectId);
-        const id=sessionId(job), storage=sessionDirectoryStorage(id);
+        const id=sessionId(job);
         if (!await this.lease.acquireMetadataLease(id)) return fail('ROOM_EXECUTION_OWNED');
-        try {await this.kernel.openSession(id,storage);}
-        catch (error) {
-            if (!(error instanceof KernelError) || error.code!==KernelErrorCode.SESSION_NOT_FOUND) throw error;
-            try {await this.kernel.createSession({id,storage});} catch {await this.kernel.openSession(id,storage);}
-        }
+        const session=await openExecutionSession(this.kernel,id);
         if (!await this.lease.acquireLater(id)) return fail('ROOM_EXECUTION_OWNED');
-        const session=await this.kernel.openSession(id);
         await session.submit({program:workflowProgram.manifest, input:{...job,operationId:op},requestId:'workflow-'+op});
     }
     async armDiscussion(projectId:string,roomId:string,operationId:string) {
         await this.authorize(projectId);
         await this.rooms.admit({projectId,roomId,operationId});
+    }
+
+    async recover() {
+        const projects=await this.repository.pendingProjects?.() ?? [];
+        for (const projectId of projects) {
+            try {
+                await this.authorize(projectId);
+                const db=await this.repository(projectId);
+                for (const wake of db.wakes?.pending() ?? []) await this.reconcileWake(projectId,db,wake);
+            } catch (error) {
+                log.warn('workflow.recovery',{stage:'open',result:'failure',code:roomErrorCode(error)});
+            }
+        }
+    }
+
+    private async reconcileWake(projectId:string,db:WorkflowRepository,
+        {operationId,runId,branchId,discussionId}:ReturnType<NonNullable<WorkflowRepository['wakes']>['pending']>[number]) {
+        const started=performance.now();
+        try {
+            if (!discussionId) await this.arm({projectId,runId,branchId},operationId);
+            else if (db.roomDocument(discussionId)?.room.active?.id===operationId)
+                await this.armDiscussion(projectId,discussionId,operationId);
+            db.wakes!.acknowledge(operationId);
+            log.info('workflow.recovery',{stage:'wake',operationId,result:'success',durationMs:Math.round(performance.now()-started)});
+        } catch (error) {
+            log.warn('workflow.recovery',{stage:'wake',operationId,result:'failure',code:roomErrorCode(error),
+                durationMs:Math.round(performance.now()-started)});
+        }
     }
 
     private async advance(job: WorkflowJob) {
@@ -62,24 +88,13 @@ export class WorkflowExecution {
             db.reconcileScatter(job.runId,job.branchId);
             view=db.readWorkflow(job.runId,job.branchId);
         }
-        const canceling=view.invocations.filter(row=>row.status==='canceling');
-        const pending=await drainHandoffs(this.kernel,db,job.projectId,job.branchId,view.invocations);
-        for (const row of canceling) if (!pending.has(row.invocationId)) await this.stop(job,db,row,view.plan.nodes.find(n=>n.nodeId===row.nodeId));
-        const candidates=view.invocations.filter(row=>(row.status==='running' || row.status==='queued') && !pending.has(row.invocationId))
-            .sort((a,b)=>Number(b.status==='running')-Number(a.status==='running'));
-        if (!candidates.length) {
-            if (canceling.length || pending.size) return {retryAt:Date.now()+400};
-            const open=view.invocations.filter(row=>['waiting_approval','paused_human','paused_auth'].includes(row.status));
-            if (!open.length) return {};
-            const checkpoint=open.filter(row=>row.status==='waiting_approval' || row.resumeAfterAuth==='waiting_approval');
-            return {retryAt:Math.min(view.createdAt+view.plan.policy.wallClockTimeoutMs,
-                ...checkpoint.map(row=>(row.statusSince ?? view.createdAt)+view.plan.policy.approvalTimeoutMs))};
-        }
-        await Promise.all(candidates.slice(0,view.plan.policy.maxConcurrency).map(async row => {
-            const node=view.plan.nodes.find(item=>item.nodeId===row.nodeId)!;
-            await this.step(job,db,row,node,row.publishedSnapshotId,view.plan.nodes,view.snapshots,view.createdAt+view.plan.policy.wallClockTimeoutMs,view.plan.policy.maxDepth);
-        }));
-        return {retryAt:Date.now()+400};
+        const nodes=new Map(view.plan.nodes.map(n=>[n.nodeId,n]));
+        return advanceWorkflow(view,{
+            now:Date.now,
+            drain:rows=>drainHandoffs(this.kernel,db,job.projectId,job.branchId,rows),
+            stop:row=>this.stop(job,db,row,nodes.get(row.nodeId)),
+            advance:row=>this.step({job,db,row,node:nodes.get(row.nodeId)!,view}),
+        });
     }
 
     private async stop(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation,node?:RunnableNode) {
@@ -98,49 +113,65 @@ export class WorkflowExecution {
         db.transition(row.invocationId+'-stopped',row.invocationId,'canceling','canceled');
     }
 
-    private async step(job: WorkflowJob, db: WorkflowRepository, row: NodeInvocation, node: RunnableNode, snapshot: string | undefined, nodes:readonly RunnableNode[], snapshots:readonly BlackboardSnapshot[], end: number,maxDepth:number) {
+    private async step(work:Work) {
+        const {job,db,row,node,view}=work;
+        const end=view.createdAt+view.plan.policy.wallClockTimeoutMs;
         const started=performance.now();
         try {
             await this.authorize(job.projectId);
             if (Date.now()>=end) fail('WORKFLOW_TIMEOUT');
             if (row.status==='queued' && !db.claimInvocation(row.invocationId)) return;
             if (['REVISION_LIMIT','MAX_ITERATIONS_REACHED'].includes(row.errorCode ?? '') && db.releaseRevision(job.runId,job.branchId,row.invocationId)) return;
+            const entries=db.board.read(row.invocationId).map(item=>item.entry);
             if (node.executor.nodeKind==='external_agent') {
+                if (!db.externalReceipt((row.phaseId ?? row.invocationId)+'-external')) requireWorkflowInputs(node,entries);
                 await this.external.step(db,job.projectId,row,node.executor,async()=>{await this.authorize(job.projectId);this.assertRunning(db,row);});return;
             }
-            const entries=db.board.read(row.invocationId).map(item=>item.entry);
+            requireWorkflowInputs(node,entries);
             if (node.executor.nodeKind==='deterministic_gate') {
-                const passed=evaluateWorkflowGate(node.executor,entries);
+                const passed=evaluateWorkflowGate(node.executor,entries,node.dependsOn);
                 return db.finishGate(row,passed,node.onSignal[0]?.targetNodeId);
             }
-            if (node.executor.nodeKind!=='swarm_room') return fail('UNSUPPORTED_EXECUTOR');
-            const changes=snapshots.filter(s=>s.producer.attemptSeq>1 && node.dependsOn.includes(s.producer.nodeId) && row.pinnedSnapshotIds.includes(s.snapshotId))
-                .map(s=>({nodeId:s.producer.nodeId,snapshotId:s.snapshotId,diff:db.readSnapshot(row.runId,row.branchId,s.snapshotId).diff}));
-            const context=compileBoardContext(entries,node.executor.settings.tokenBudget,textSize,changes,row.revisionFocusIds,Infinity);
-            const outputs=nodes.flatMap(n=>n.scatterBy?.sourceNodeId===row.nodeId?[n.scatterBy.entryId]:[]);
-            const board=row.scopeTag || outputs.length?JSON.stringify({scopeTag:row.scopeTag,assignment:row.scopeTask,
-                requestedScatterEntries:outputs.map(entryId=>({entryId,field:'scatterItems',itemFields:['scopeTag','task']})),context:JSON.parse(context)}):context;
-            const room=await this.discuss(job,db,row,node.executor,board);
-            if (!room) return;
-            const reason=effectiveReason(room);
-            if (reason==='running' || reason==='stopping') return;
-
-            if (room.errorCode && workflowAuthorizationErrors.has(room.errorCode) && db.recoverFailedTurn(row.invocationId,row.phaseId)) return;
-            if (reason!=='concluded' && reason!=='turn-limit') return fail(room.errorCode ?? 'ROOM_'+reason.toUpperCase().replaceAll('-','_'));
-            await closeWorkflowRoom(this.kernel,db,job.projectId,row,node,room,board,snapshot,async()=>{
-                await this.authorize(job.projectId);
-                this.assertRunning(db,row);
-            },async(id,model)=>{
-                const provider=(await this.services.agentService.getConnection(id))?.providerId ?? id;
-                const definition=this.services.agentService.getProvider(provider)?.models?.find(m=>m.id===model);
-                return {provider,maxOutput:definition?.maxOutput,contextWindow:definition?.contextWindow};
-            },maxDepth);
+            await this.runRoom(work,entries);
         } catch (error) {
             const code=roomErrorCode(error);
             if (code==='WORKFLOW_RATE_QUEUED') return;
             if (!db.failTurn(row.invocationId,row.phaseId,code,workflowAuthorizationErrors.has(code))) return;
             log.warn('workflow.step',{operationId:row.invocationId,stage:'execute',result:'failure',code,durationMs:Math.round(performance.now()-started)});
         }
+    }
+
+    private board({view,db,row,node}:Work,entries:BlackboardEntry[],limit:number) {
+        const {snapshots,plan:{nodes}}=view;
+        const changes=snapshots.filter(s=>s.producer.attemptSeq>1 && node.dependsOn.includes(s.producer.nodeId) && row.pinnedSnapshotIds.includes(s.snapshotId))
+            .map(s=>({nodeId:s.producer.nodeId,snapshotId:s.snapshotId,diff:db.readSnapshot(row.runId,row.branchId,s.snapshotId).diff}));
+        const budget=node.inputContract?.contextBudget ?? limit;
+        const context=compileBoardContext(entries,budget,estimateRoomTokens,changes,row.revisionFocusIds);
+        const outputs=nodes.flatMap(n=>n.scatterBy?.sourceNodeId===row.nodeId?[n.scatterBy.entryId]:[]);
+        return row.scopeTag || outputs.length || node.outputContract?JSON.stringify({outputContract:node.outputContract,scopeTag:row.scopeTag,assignment:row.scopeTask,
+            requestedScatterEntries:outputs.map(entryId=>({entryId,field:'scatterItems',itemFields:['scopeTag','task']})),context:JSON.parse(context)}):context;
+    }
+
+    private async runRoom(work:Work,entries:BlackboardEntry[]) {
+        const {view,job,db,row,node}=work;
+        if (node.executor.nodeKind!=='swarm_room') return fail('UNSUPPORTED_EXECUTOR');
+        const board=this.board(work,entries,node.executor.settings.tokenBudget);
+        const room=await this.discuss(job,db,row,node.executor,board);
+        if (!room) return;
+        const reason=effectiveReason(room);
+        if (reason==='running' || reason==='stopping') return;
+
+        if (room.errorCode && workflowAuthorizationErrors.has(room.errorCode) && db.recoverFailedTurn(row.invocationId,row.phaseId)) return;
+        const early=view.plan.policy.handoffReserveTokens && reason==='budget' && room.messages.some(m=>m.speaker!=='user');
+        if (!early && reason!=='concluded' && reason!=='turn-limit') return fail(room.errorCode ?? 'ROOM_'+reason.toUpperCase().replaceAll('-','_'));
+        await closeWorkflowRoom(this.kernel,db,job.projectId,row,node,room,board,row.publishedSnapshotId,async()=>{
+            await this.authorize(job.projectId);
+            this.assertRunning(db,row);
+        },async(id,model)=>{
+            const provider=(await this.services.agentService.getConnection(id))?.providerId ?? id;
+            const definition=this.services.agentService.getProvider(provider)?.models?.find(m=>m.id===model);
+            return {provider,maxOutput:definition?.maxOutput,contextWindow:definition?.contextWindow};
+        },view.plan.policy.maxDepth);
     }
 
     private assertRunning(db:WorkflowRepository, row:NodeInvocation) {

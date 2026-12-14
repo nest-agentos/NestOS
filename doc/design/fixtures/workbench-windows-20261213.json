@@ -1,0 +1,185 @@
+{
+  "date": "2026-12-13",
+  "revision": "bf98d9d2 + working tree",
+  "workbench": "70fa872 + working tree",
+  "workbenchUI": "820a644 + working tree",
+  "viewport": [
+    1280,
+    900
+  ],
+  "timer": "Operation through two animation frames, excluding fixture generation, bundle and browser startup",
+  "input": "Local restored pinned windows with complete labels and locations. Editor content is not loaded.",
+  "samples": [
+    {
+      "id": "9bec0dfb-28a3-49cb-82ee-f71281ad8171",
+      "exitCode": 0,
+      "browser": "156.0.8078.47",
+      "hash": "81503a9625a5d131",
+      "load": [
+        8.81,
+        6.96,
+        5.91
+      ],
+      "size": 1000,
+      "metrics": [
+        {
+          "stage": "restore",
+          "ms": 23,
+          "calls": 0,
+          "elements": 233
+        },
+        {
+          "stage": "activate",
+          "ms": 26,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "keyboard",
+          "ms": 33,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "edit-burst",
+          "ms": 31,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "drawer",
+          "ms": 100,
+          "calls": 0,
+          "elements": 3085
+        },
+        {
+          "stage": "filter",
+          "ms": 33,
+          "calls": 0,
+          "elements": 297
+        },
+        {
+          "stage": "destroy",
+          "ms": 33,
+          "calls": 0,
+          "elements": 7
+        }
+      ],
+      "http": 0
+    },
+    {
+      "id": "4da4cd6d-ad1e-48fc-8e32-43f46692cb5b",
+      "exitCode": 0,
+      "browser": "156.0.8078.47",
+      "hash": "81503a9625a5d131",
+      "load": [
+        8.58,
+        6.94,
+        5.91
+      ],
+      "size": 10000,
+      "metrics": [
+        {
+          "stage": "restore",
+          "ms": 107,
+          "calls": 0,
+          "elements": 233
+        },
+        {
+          "stage": "activate",
+          "ms": 49,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "keyboard",
+          "ms": 33,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "edit-burst",
+          "ms": 64,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "drawer",
+          "ms": 134,
+          "calls": 0,
+          "elements": 3175
+        },
+        {
+          "stage": "filter",
+          "ms": 74,
+          "calls": 0,
+          "elements": 297
+        },
+        {
+          "stage": "destroy",
+          "ms": 26,
+          "calls": 0,
+          "elements": 7
+        }
+      ],
+      "http": 0
+    },
+    {
+      "id": "eec296ac-fdc1-4027-9f4b-c22cccfbb947",
+      "exitCode": 0,
+      "browser": "156.0.8078.47",
+      "hash": "81503a9625a5d131",
+      "load": [
+        8.58,
+        6.94,
+        5.91
+      ],
+      "size": 100000,
+      "metrics": [
+        {
+          "stage": "restore",
+          "ms": 487,
+          "calls": 0,
+          "elements": 233
+        },
+        {
+          "stage": "activate",
+          "ms": 188,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "keyboard",
+          "ms": 24,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "edit-burst",
+          "ms": 514,
+          "calls": 0,
+          "elements": 238
+        },
+        {
+          "stage": "drawer",
+          "ms": 584,
+          "calls": 0,
+          "elements": 4075
+        },
+        {
+          "stage": "filter",
+          "ms": 549,
+          "calls": 0,
+          "elements": 297
+        },
+        {
+          "stage": "destroy",
+          "ms": 353,
+          "calls": 0,
+          "elements": 7
+        }
+      ],
+      "http": 0
+    }
+  ]
+}

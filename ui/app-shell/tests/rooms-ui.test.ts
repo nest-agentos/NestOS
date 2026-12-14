@@ -176,6 +176,17 @@ it('offers only live @ candidates and refreshes their validity on the next looku
     } finally {await chat.destroy(); panel.remove();}
 });
 
+function memberField(member: Element, key: 'room.target' | 'room.model' | 'room.reasoningEffort') {
+    const field = [...member.querySelectorAll('label')].find(label => label.firstElementChild?.textContent === t(key));
+    return field!.querySelector('select')!;
+}
+
+function changeMemberField(member: Element, key: Parameters<typeof memberField>[1], value: string) {
+    const field = memberField(member, key);
+    field.value = value;
+    field.dispatchEvent(new Event('change'));
+}
+
 it('builds multi-agent room settings from presets, supports forking same connection and validates moderator rules', async () => {
     const save = vi.fn(async () => {});
     const targets = [
@@ -206,21 +217,13 @@ it('builds multi-agent room settings from presets, supports forking same connect
         expect(form.querySelectorAll('.room__member')).toHaveLength(4);
         form.querySelector<HTMLButtonElement>('.room__preset[data-template="review"]')!.click();
         expect(form.querySelectorAll('.room__member')).toHaveLength(3);
-        const secondMemberSelects = form.querySelectorAll('.room__member')[1].querySelectorAll('select');
-        // [role, verbosity, target, model, reasoningEffort]
-        secondMemberSelects[3].value = 'opus';
-        secondMemberSelects[3].dispatchEvent(new Event('change'));
-        expect(Array.from(secondMemberSelects[4].options).map(o => o.value)).toEqual(['', 'medium', 'high']);
-        secondMemberSelects[4].value = 'high';
-        secondMemberSelects[4].dispatchEvent(new Event('change'));
-
-        const thirdMemberSelects = form.querySelectorAll('.room__member')[2].querySelectorAll('select');
-        thirdMemberSelects[2].value = 'harness:h-1';
-        thirdMemberSelects[2].dispatchEvent(new Event('change'));
-        thirdMemberSelects[3].value = 'codex-max';
-        thirdMemberSelects[3].dispatchEvent(new Event('change'));
-        thirdMemberSelects[4].value = 'high';
-        thirdMemberSelects[4].dispatchEvent(new Event('change'));
+        const [, second, third] = form.querySelectorAll('.room__member');
+        changeMemberField(second, 'room.model', 'opus');
+        expect([...memberField(second, 'room.reasoningEffort').options].map(o => o.value)).toEqual(['', 'medium', 'high']);
+        changeMemberField(second, 'room.reasoningEffort', 'high');
+        changeMemberField(third, 'room.target', 'harness:h-1');
+        changeMemberField(third, 'room.model', 'codex-max');
+        changeMemberField(third, 'room.reasoningEffort', 'high');
 
         const dupButtons = Array.from(form.querySelectorAll<HTMLButtonElement>('.room__member-tools button'))
             .filter(btn => btn.textContent === '派生角色' || btn.textContent === 'Fork role');
@@ -292,7 +295,7 @@ it('uses an account discussion group in a project and resolves its members to lo
     } finally {await page.destroy(); panel.remove();}
 });
 
-it('prepares a compact public-issue team using the default connection and the two budget limits', async () => {
+it('prepares a compact public-issue team using the default connection and a shared token budget', async () => {
     const save = vi.fn(async (_settings: RoomView['settings']) => {});
     const targets = ['a', 'a-second', 'b', 'c'].map(id => ({kind: 'connection' as const, id, name: id,
         isDefault: id === 'b', providerId: id[0], defaultModelId: `standard-${id[0]}`,
@@ -314,7 +317,7 @@ it('prepares a compact public-issue team using the default connection and the tw
     expect(settings.members.map(({alias}) => alias)).toEqual(['evidence', 'policy', 'distribution', 'lead']);
     expect(settings.members.map(member => member.target.id)).toEqual(['b', 'b', 'b', 'b']);
     expect(settings.members.every(member => member.displayName && member.tier === undefined)).toBe(true);
-    expect(settings.members.map(member => member.maxOutputTokens)).toEqual([16_384, 16_384, 16_384, 16_384]);
+    for (const member of settings.members) expect(member).not.toHaveProperty('maxOutputTokens');
     expect(settings.members[3].role).toBe('moderator');
     expect(settings.members[3].instructions).toContain('综合已提供的独立意见');
 });
@@ -389,11 +392,8 @@ it('provides builtin saved roles and lets users save and reuse custom member pro
         chips[1].click();
         expect(form.querySelectorAll('.room__member')).toHaveLength(2);
         const added = form.querySelectorAll('.room__member')[1];
-        const selects = added.querySelectorAll('select');
-        selects[3].value = 'opus';
-        selects[3].dispatchEvent(new Event('change'));
-        selects[4].value = 'high';
-        selects[4].dispatchEvent(new Event('change'));
+        changeMemberField(added, 'room.model', 'opus');
+        changeMemberField(added, 'room.reasoningEffort', 'high');
         const saveProfileBtn = Array.from(added.querySelectorAll<HTMLButtonElement>('.room__member-tools button'))
             .find(btn => btn.textContent === '存为常用' || btn.textContent === 'Save profile')!;
         saveProfileBtn.click();

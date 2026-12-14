@@ -1,6 +1,7 @@
 import {bookPlugin} from '../browser/conversion/questions/entry';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import {conversionItem, type ConvertFile} from '../browser/conversion/entry';
+import {FileFavorites} from '../browser/file-favorites';
 import { connectEditorLifecycle } from '../browser/editor-connector';
 import { resolveFileEditor } from '../browser/types';
 import { createVFSMentionProviders } from '../browser/mention/createVFSMentionProviders';
@@ -10,7 +11,7 @@ import { createVFSMentionProviders } from '../browser/mention/createVFSMentionPr
  * 工作区装配器 — 粘合 VFS-UI (侧边栏) + Editor (编辑器)。
  * 不创建 DOM，不拥有布局。消费方负责创建 sidebar/editor 容器并传入。
  */
-import { presentationPersistence, type VFSUIShell } from '@nestos/vfs-ui';
+import { VFS_DOM_EVENTS, presentationPersistence, type VFSUIShell } from '@nestos/vfs-ui';
 import { lazyMdxEditorFactory as defaultEditorFactory } from '../browser/lazy-mdx';
 import type { WorkbenchConfig } from '../types';
 import { t, ACTION_ICONS, createModuleLogger, randomUUID, NavigationRequest} from '@nestos/common';
@@ -26,6 +27,8 @@ export class Workbench {
     private readonly dialogs = new AbortController();
     private createdStudyDrafts = new Map<string, {path: string; signature: string}>();
     private vfsUI: VFSUIShell;
+    private readonly favorites?: FileFavorites;
+    private favoritesDirty = false;
     private engine: IFileSystem;
     private lifecycleUnsubscribe: ReturnType<typeof connectEditorLifecycle>;
     private baseEditorFactory: (container: HTMLElement, options: EditorOptions) => Promise<IEditor>;
@@ -52,6 +55,10 @@ export class Workbench {
         this.baseEditorFactory = config.editorFactory ?? defaultEditorFactory;
 
         const scopeId = config.scopeId || this.engine.viewId;
+        if (config.favoriteDocuments) {
+            this.favorites = new FileFavorites(config.favoriteDocuments, scopeId + '.favorites',
+                path => this.openFavorite(path), () => this.syncFavoriteStars(true), config.initialFavorites);
+        }
         const study = config.editorConfig?.plugins?.includes('cloze:cloze') === true;
 
         const convert=this.fileConversion();
@@ -60,6 +67,10 @@ export class Workbench {
         this.vfsUI = createVFSUI(
             {
                 ...config.uiOptions,
+                ...(this.favorites && {
+                    favoriteAction: this.favorites.action,
+                    navigationHeader: {layout: 'inline', ...config.uiOptions?.navigationHeader, belowSearch: this.favorites.section.element},
+                }),
                 contextMenu: !convert&&!properties ? context : {...context,items:(node,defaults)=>{
                     const items=context?.items?.(node,defaults) ?? defaults;
                     if(properties&&node.type==='directory'&&node.kind!=='group'&&!node.metadata?.custom?._readOnly){
@@ -94,7 +105,7 @@ export class Workbench {
                     overflowActions: [...(config.uiOptions?.toolbarOptions?.overflowActions ?? []), 'refresh', 'import', 'export', ...(study ? ['study'] : [])],
                     ...(config.uiOptions?.readOnly ? {hiddenActions: [...(config.uiOptions.toolbarOptions?.hiddenActions ?? []), 'create-file', 'create-directory', 'import']} : {}),
                     extraItems: [...(config.uiOptions?.toolbarOptions?.extraItems ?? []), ...(study ? [{ id: 'study', label: t('editor.study'), iconHTML: ACTION_ICONS.anki, placement: 'overflow' as const, after: 'refresh' }] : [])],
-                    actions: { ...config.uiOptions?.toolbarOptions?.actions, ...(study ? { study: async () => this.openStudy() } : {}) },
+                    actions: { ...(this.favorites && {refresh: () => this.refresh()}), ...config.uiOptions?.toolbarOptions?.actions, ...(study ? { study: async () => this.openStudy() } : {}) },
                     root: { label: '/', title: `${t('workbench.directoryPath')}: /`, run: () => this.openDirectory('/') } },
                 deferExpansion: config.uiOptions?.deferExpansion ?? true,
                 listItems: config.uiOptions?.listItems,
@@ -120,7 +131,7 @@ export class Workbench {
             config.editorContainer,
             this.enhancedEditorFactory,
             {
-                convert,
+                convert, favorites: this.favorites,
                 directoryActions: study ? [{id: 'study', label: t('editor.study'), icon: ACTION_ICONS.anki, run: () => this.openStudy()}] : [],
                 virtualViews: [...(config.virtualViews ?? []), ...(study ? [{ id: '@study', title: t('editor.study'), icon: ACTION_ICONS.anki, preview: false,
                     create: async container => {
@@ -306,6 +317,20 @@ export class Workbench {
             throw error;
         }
     }
+    private syncFavoriteStars(changed = false): void {
+        this.favoritesDirty ||= changed;
+        if (!this.favoritesDirty || !this.visible || !this.navigationVisible || !this.navigationTask) return;
+        this.vfsUI.refreshList();
+        this.favoritesDirty = false;
+    }
+
+    private async openFavorite(path: string): Promise<void> {
+        await this.openFileInternal(path);
+        if (this.getActiveFilePath() === path && this.visible && this.navigationVisible) {
+            this.config.sidebarContainer.dispatchEvent(new CustomEvent(VFS_DOM_EVENTS.resourceActivated, {bubbles: true}));
+        }
+    }
+
     private async openDirectory(path: string): Promise<void> {
         await this.lifecycleUnsubscribe.openDirectory(path);
         if (!this.config.defaultWindowId) this.config.onSessionChange?.(path);
@@ -347,6 +372,7 @@ export class Workbench {
         if (!visible) {this.eventRefresh.pause(); if (this.refreshing) this.dirty = true;}
         this.visible = visible; this.vfsUI.setVisible(visible && this.navigationVisible);
         await this.lifecycleUnsubscribe.setVisible(visible);
+        this.syncFavoriteStars();
         if (visible && this.eventRefresh.dirty) await this.eventRefresh.flush();
         else if (visible && this.navigationVisible && (this.dirty || this.engine.revision !== this.loadedRevision || performance.now() - this.loadedAt >= 15000)) await this.refresh();
     }
@@ -360,7 +386,8 @@ export class Workbench {
         if (!visible || !this.visible) return;
         if (!this.navigationTask) this.dirty = false;
         this.navigationTask ??= this.vfsUI.start().then(() => {}).catch(error => { this.navigationTask = undefined; throw error; });
-        await this.navigationTask;
+        await Promise.all([this.navigationTask, this.favorites?.load()]);
+        this.syncFavoriteStars();
         if (this.dirty) await this.refresh();
         const id = this.getActiveFilePath(); if (id) this.vfsUI.setSelection([id]);
     }
@@ -368,7 +395,7 @@ export class Workbench {
     public async refresh(): Promise<void> {
         if (!this.navigationVisible || !this.visible) { this.dirty = true; return; }
         const revision = this.engine.revision; this.dirty = false; ++this.refreshing;
-        try { await this.vfsUI.refresh(); this.loadedRevision = revision; this.loadedAt = performance.now(); }
+        try { await Promise.all([this.vfsUI.refresh(), this.favorites?.load(true)]); this.loadedRevision = revision; this.loadedAt = performance.now(); }
         catch (error) { this.dirty = true; throw error; }
         finally { --this.refreshing; }
     }
@@ -382,7 +409,8 @@ export class Workbench {
     public async destroy(): Promise<void> {
         this.dialogs.abort();
         await this.eventRefresh.close();
-        await this.lifecycleUnsubscribe();
+        try { await this.lifecycleUnsubscribe(); }
+        finally { await this.favorites?.destroy(); }
         await this.navigationTask?.catch(() => {});
         this.vfsUI.destroy();
     }

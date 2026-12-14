@@ -36,6 +36,8 @@ export interface WorkspaceConfig {
     title: string;
     supportedFileTypes: string[];
     syncEnabled: boolean;
+    /** Enable personal shortcuts for this file workspace. */
+    fileFavorites?: boolean;
     isProtected?: boolean;
     isSystem?: boolean;
     plugins?: string[];
@@ -186,6 +188,8 @@ export interface AppHandle {
 // ── Workbench config ────────────────────────────────────────────────────
 
 export interface WorkbenchConfig {
+    favoriteDocuments?: import('./browser/file-favorites').FavoriteDocuments;
+    initialFavorites?: unknown;
     documentOcr?: import('./configuration/ocr-controls').OcrConfigurationControls;
     virtualViews?: readonly import('./browser/editor-connector').VirtualView[];
     studyGeneration?: StudyCreationOptions;

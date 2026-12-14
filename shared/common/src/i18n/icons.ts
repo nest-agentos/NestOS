@@ -331,6 +331,20 @@ export const CHAT_ICONS = {
     thinking: toolboxIcon('<path d="M9 18h6m-5 3h4M8 14a6 6 0 1 1 8 0l-1 2H9l-1-2z"/>'),
     search: toolboxIcon('<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>'),
 } as const;
+
+/** Crisp outline icons for the Calendar workspace. */
+export const CALENDAR_ICONS = {
+    prev: toolboxIcon('<path d="m15 6-6 6 6 6"/>'),
+    next: toolboxIcon('<path d="m9 6 6 6-6 6"/>'),
+    location: toolboxIcon('<path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10Z"/><circle cx="12" cy="11" r="2.2"/>'),
+    users: toolboxIcon('<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="3.5"/><path d="M22 21v-2a4 4 0 0 0-3-3.8M16 3.2a3.5 3.5 0 0 1 0 6.6"/>'),
+    video: toolboxIcon('<rect x="2" y="6" width="14" height="12" rx="2"/><path d="m16 10 6-3v10l-6-3Z"/>'),
+    repeat: toolboxIcon('<path d="M17 2l4 4-4 4"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><path d="M7 22l-4-4 4-4"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>'),
+    conflict: toolboxIcon('<path d="m12 3 9 16H3L12 3Z"/><path d="M12 9v4.5M12 16.5h.01"/>'),
+    focus: toolboxIcon('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/><path d="M16.5 3.5 19 6"/>'),
+    send: toolboxIcon('<path d="M12 19V5m-6 6 6-6 6 6"/>'),
+    external: toolboxIcon('<path d="M14 5h5v5M10 14 19 5M19 14v5H5V5h5"/>'),
+} as const;
 export const TOOLBOX_ICONS = {
     cells: ENTITY_ICONS.model,
     prompts: toolboxIcon('<path d="M5 3h14v18H5zM8 7h8M8 11h8M8 15h5"/>'),

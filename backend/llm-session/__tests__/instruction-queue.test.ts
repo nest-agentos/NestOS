@@ -369,6 +369,34 @@ it('ignores stale failure and completion signals for unclaimed instructions', as
     expect(await f.store.read('s')).toMatchObject({revision: 1, paused: false, items: [{id: 'pending', state: 'pending'}]});
 });
 
+it.each(['completed', 'uncertain'] as const)('reconciles the original claim after a failed settlement read (%s)', async outcome => {
+    const f = await fixture(); f.setReady(true);
+    await f.queues.enqueue('s', input('original'));
+    await f.queues.enqueue('s', input('next'));
+    const {invocation} = (await f.store.read('s')).items[0];
+    f.ports.recover = vi.fn(async () => outcome);
+    vi.spyOn(f.store, 'read').mockRejectedValueOnce(Object.assign(new Error('temporary read failure'), {code: 'EIO'}));
+    f.setReady(true);
+    f.queues.settled('s', 'completed', 'original');
+    await f.queues.whenIdle();
+    expect(f.logger.warn).toHaveBeenCalledWith('Session instruction queue', expect.objectContaining({
+        operationId: 'original', sessionId: 's', stage: 'settle', code: 'EIO', outcome: 'failure',
+    }));
+    expect(f.ports.recover).toHaveBeenCalledOnce();
+    expect(f.ports.recover).toHaveBeenCalledWith('s', expect.objectContaining({id: 'original', invocation}));
+    const queue = await f.store.read('s');
+    if (outcome === 'completed') {
+        expect(f.submit).toHaveBeenCalledTimes(2);
+        expect(f.submit).toHaveBeenLastCalledWith('s', expect.objectContaining({id: 'next'}));
+        expect(queue.items).toMatchObject([{id: 'next', state: 'dispatching'}]);
+    } else {
+        expect(f.submit).toHaveBeenCalledOnce();
+        expect(queue).toMatchObject({paused: true, reason: 'recovery', items: [
+            {id: 'original', state: 'uncertain', invocation}, {id: 'next', state: 'pending'},
+        ]});
+    }
+});
+
 it('continues to claim after a committed admission even if observers and diagnostics fail', async () => {
     const f = await fixture();
     f.ports.changed = f.logger.info.mockImplementation(() => { throw new Error('offline'); });

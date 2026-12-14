@@ -35,10 +35,22 @@ function quotaBudget(quota: NonNullable<NonNullable<ConversationSnapshot['metric
     return {kind: 'quota', label: t('harness.budgetQuota'), value, compactValue: !rejected && remaining.length ? `${count(Math.min(...remaining))}%` : value, detail: details.join('\n'),
         warning: rejected || rows.some(row => row.status === 'allowed_warning') || remaining.some(n => n <= 10)};
 }
-/** Choose exactly one observation, without inferring a subscription from a model name. */
+function withQuotaValue(budget: ConversationBudget, snapshot: ConversationSnapshot): ConversationBudget {
+    const metrics = snapshot.metrics;
+    if (!metrics?.quotaValues?.length || snapshot.metricsError || metrics.errors?.quota) return budget;
+    const lines = [budget.detail];
+    for (const estimate of metrics.quotaValues) {
+        const row = metrics.quota?.windows.find(item => item.id === estimate.id);
+        if (row) lines.push(t('harness.quotaEquivalent', {window: windowLabel(row), total: money(estimate.totalUsd),
+            remaining: money(estimate.remainingUsd), percent: count(estimate.observedPercent)}));
+    }
+    lines.push(t('harness.quotaEquivalentHelp'));
+    return {...budget, detail: lines.join('\n')};
+}
+
 export function conversationBudget(snapshot: ConversationSnapshot): ConversationBudget {
     const quota = snapshot.metrics?.quota && quotaBudget(snapshot.metrics.quota);
-    if (quota) return quota;
+    if (quota) return withQuotaValue(quota, snapshot);
     const native = snapshot.metrics?.cost?.amountUsd;
     const host = snapshot.usageUnavailable ? undefined : snapshot.usageEstimate?.estimatedCostUsd;
     const amount = native ?? host;

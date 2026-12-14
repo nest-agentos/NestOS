@@ -457,6 +457,21 @@ it('releases replay mode after the newest Back navigation even when an older pag
     } finally {finish(); await app.destroy();}
 });
 
+it('opens the mobile workbench list from the app navigation without opening the root directory', async () => {
+    navigationDOM();
+    history.replaceState(null, '', '/#/workbench');
+    vi.stubGlobal('matchMedia', vi.fn(() => ({matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()})));
+    const app = await initTestApp({services: makeRuntime(), workspaces: [{...workspace, type: 'chat', slug: 'workbench'}], ui: testUI()});
+    try {
+        const layout = document.querySelector<HTMLElement>('.mm-layout')!;
+        layout.dataset.mobileView = 'detail';
+        document.querySelector<HTMLButtonElement>('.app-nav-btn')!.click();
+        await vi.waitFor(() => expect(layout.dataset.mobileView).toBe('list'));
+        expect(lifecycle.open).not.toHaveBeenCalled();
+        expect(history.state.mobileView).toBe('list');
+    } finally {await app.destroy(); vi.unstubAllGlobals();}
+});
+
 it('shows the mobile sidebar immediately without reopening its retained resource during Back', async () => {
     navigationDOM();
     vi.stubGlobal('matchMedia', vi.fn(() => ({matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn()})));

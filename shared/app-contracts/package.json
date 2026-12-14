@@ -30,6 +30,7 @@
   },
   "dependencies": {
     "@nestos/common": "workspace:*",
+    "@nestos/llm-swarm": "workspace:*",
     "@nestos/vfs-core": "workspace:*",
     "@nestos/kanban": "workspace:*",
     "@nestos/mail": "workspace:*"

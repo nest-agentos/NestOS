@@ -63,6 +63,7 @@ export const WS_AGENTS: WorkspaceConfig = {
 export const WS_NOTES: WorkspaceConfig = {
     elementId: 'notes-workspace',
     workspaceName: 'notes',
+    fileFavorites: true,
     slug: 'notes',
     type: 'standard',
     title: 'Notes',

@@ -323,7 +323,9 @@ class BranchService {
 
 `class SessionRegistry` —— 会话运行时注册表（状态取 `SessionStatus`：`idle` / `queued` / `running` / `completed` / `failed` / `aborted`）。`BoundContext`：绑定上下文类型。
 
-注册和分支重载优先使用可选 `ISessionRepository.readHistoryChain`，将 manifest 校验和当前主父链读取放在一次事务内，事务结束后再恢复并投影轮次；无此能力时逐轮读取。两条路径共用父链遍历，不持有跨加载的正文缓存。单条 `SessionRepository.readDocument` 仍在同一事务内校验 Session/历史版本并读取正文，`getSessionSettings` 同样合并校验与设置读取。测量与验证见 [Session 性能审查](./design/llm-ui-session-performance.md)。
+注册和分支重载优先用 `ISessionRepository.loadView` 同时获取 manifest、设置和当前主父链。旧仓库依次回退到 `readHistoryChain` 和按 manifest 逐轮读取。事务结束后再恢复并投影轮次。一次投影中，缺少交互缓存的已结束 Flow 按需共享同一会话的任务列表和父子索引，每轮仍单独核对成员及重试。下一次加载重新读取，不跨加载缓存任务或正文。单条 `SessionRepository.readDocument` 仍在同一事务内校验 Session/历史版本并读取正文，`getSessionSettings` 同样合并校验与设置读取。测量与验证见 [Session 性能审查](./design/llm-ui-session-performance.md)。
+
+分支切换在所需轮次全部恢复后才更新内存历史、分支标记和编辑器快照并发出事件。manifest 已提交但恢复失败时保留旧历史，再次选择目标分支只重试读取和投影。重载按状态标识区分新旧请求，同分支并发刷新也会丢弃较早返回的过期投影。压力测试见[工作台性能验收](design/performance-regression.md#工作台会话与蜂群调度)。
 
 可选 `getLoadState` 返回同一事务内的 `{ manifest, settings }`，编辑器在绑定与显式分支切换完成后读取一次，标题、Flow 来源、分支草稿、折叠状态和设置复用该结果。每次打开或显式重载重新读取，不跨打开缓存；旧仓库实现回退原有读取入口。Session 列表使用轻量目录条目，保留物理文件存在性及身份/版本校验，每批最多 64 个 manifest 共用一次事务。
 

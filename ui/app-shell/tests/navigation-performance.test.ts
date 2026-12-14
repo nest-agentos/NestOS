@@ -24,20 +24,23 @@ it('consumes one aggregated root and UI snapshot without secondary reads or crea
     const f = await fixture();
     await f.fs.driver.createFile({ parentPath: '/', name: '.gitignore', content: 'hidden.log\n' });
     await f.fs.driver.createFile({ parentPath: '/', name: 'hidden.log', content: 'hidden' });
-    const view = await f.backend.navigationView({ root: '/home/admin/notes', scope: 'notes' });
+    await f.backend.writeUiDocuments({'notes.favorites': [{path: '/note.md', directory: false}]});
+    const view = await f.backend.navigationView({ root: '/home/admin/notes', scope: 'notes', fileFavorites: true });
     const fs = withInitialDirectory(view.files.fs, view.directory), reads = vi.spyOn(f.fs.driver, 'readContent'), listing = vi.spyOn(f.fs.driver, 'getChildren'), type = vi.spyOn(f.fs.driver, 'getNodeType');
     const uiRead = vi.spyOn(f.backend, 'readUiDocuments'), store = new VfsJsonStore(f.backend); store.seed(view.documents);
     const state = new VfsUIPersistence(store), sidebar = document.createElement('div'), editor = document.createElement('div'); document.body.append(sidebar, editor);
     const [uiPersistence, workbenchState] = await Promise.all([state.port('notes'), new ClientWorkbenchState('test').port('notes')]);
     const factory = vi.fn();
     const workbench = new Workbench({ files: { fs, cwd: '/' }, sidebarContainer: sidebar, editorContainer: editor, editorFactory: factory,
+        scopeId: 'notes', favoriteDocuments: f.backend, initialFavorites: view.documents['notes.favorites'],
         fileTypes: [{ extensions: ['.md', '.log'] }], uiPersistence, workbenchState }); cleanup.push(() => workbench.destroy());
     await workbench.start();
+    expect(sidebar.querySelector('[data-section="favorites"] [aria-label="/note.md"]')).not.toBeNull();
     expect(sidebar.textContent).toContain('note'); expect(sidebar.textContent).not.toContain('hidden.log');
     expect(uiRead).not.toHaveBeenCalled(); expect(listing).not.toHaveBeenCalled(); expect(type).not.toHaveBeenCalled(); expect(reads).not.toHaveBeenCalled(); expect(factory).not.toHaveBeenCalled();
     await f.fs.driver.writeContent('/.gitignore', 'note.md\n');
     await workbench.refresh();
-    expect(sidebar.textContent).not.toContain('note.md'); expect(sidebar.textContent).toContain('hidden');
+    expect(sidebar.querySelector('[data-item-id="/note.md"]')).toBeNull(); expect(sidebar.textContent).toContain('hidden');
     expect(listing).toHaveBeenCalled(); expect(reads).toHaveBeenCalled();
 });
 it('reuses a clean hidden workbench and refreshes after a mutation while hidden', async () => {

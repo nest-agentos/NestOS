@@ -31,3 +31,12 @@ it('prioritizes subscription percentages over all prices, including exhausted an
     expect(conversationBudget({...base, metrics: {observedAt: 1, quota: {windows: [], unlimited: false},
         cost: {amountUsd: 2, kind: 'native-estimate'}}})).toMatchObject({kind: 'cost'});
 });
+
+it('keeps the official quota and labels per-window USD estimates as session samples', () => {
+    const budget = conversationBudget({...base, metrics: {observedAt:1, quota:{windows:[{id:'primary',usedPercent:40}]},
+        quotaValues:[{id:'primary',totalUsd:120,remainingUsd:72,observedPercent:20}]}});
+    expect(budget.compactValue).toBe('60%');
+    expect(budget.detail).toContain('120.00');
+    expect(budget.detail).toContain('72.00');
+    expect(budget.detail).toContain('当前会话');
+});

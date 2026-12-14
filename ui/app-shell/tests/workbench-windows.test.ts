@@ -262,3 +262,160 @@ it('keeps the pinned empty window when saving its first resource bookmark fails'
         expect(tabs.snapshot().map(item => item.id)).toEqual(['notebook', '/legacy.md']);
     } finally { await tabs.destroy(); }
 });
+
+it('paginates after matching and closes all matching windows with one layout update', async () => {
+    const registry = new WorkbenchWindows(), host = document.createElement('main');
+    const changed = vi.fn(), activate = vi.fn(), dispose = vi.fn();
+    const restored = Array.from({length: 105}, (_, i) => ({id: String(i), title: 'Report ' + i, pinned: i === 0}));
+    const tabs = new WorkbenchTabs(host, {activate, dispose, empty() {}, error: vi.fn(), changed}, restored,
+        {registry, id: 'chat', isActive: () => true, navigate: async () => {}});
+    const list = tabs.opened;
+    document.body.append(host, list);
+    try {
+        tabs.activate('2');
+        expect(list.querySelectorAll('[data-opened-id]')).toHaveLength(100);
+        const select = list.querySelector<HTMLSelectElement>('nav select')!;
+        select.value = '2'; select.dispatchEvent(new Event('change'));
+        expect(list.querySelectorAll('[data-opened-id]')).toHaveLength(5);
+        registry.setQuery('Report 104');
+        expect(list.querySelector('[data-opened-id]')?.getAttribute('data-resource')).toBe('104');
+        registry.setQuery('report'); registry.selectAll(true);
+        changed.mockClear();
+        await registry.closeSelected();
+        expect(dispose).toHaveBeenCalledTimes(104);
+        expect(activate).toHaveBeenCalledExactlyOnceWith('0');
+        expect(changed).toHaveBeenCalledOnce();
+        expect(registry.items().map(item => item.id)).toEqual(['0']);
+    } finally {await tabs.destroy();}
+});
+
+it('keeps unrelated DOM and publishes only the first dirty transition in an edit burst', async () => {
+    const {chat, toolbox, registry} = fixture();
+    try {
+        const tab = await chat.tabs.open('a', 'A', false);
+        await toolbox.tabs.open('b', 'B', false);
+        const header = chat.container.querySelector('[data-resource="b"]');
+        const row = chat.tabs.opened.querySelector('[data-resource="b"]');
+        let edit!: () => void;
+        chat.tabs.bind(tab, {on(name: string, run: () => void) {if (name === 'interactiveChange') edit = run; return () => {};}} as never);
+        const changed = vi.spyOn(registry, 'changed');
+        for (let i = 0; i < 1000; i++) edit();
+        expect(changed).toHaveBeenCalledOnce();
+        expect(tab.dirty).toBe(true);
+        expect(chat.container.querySelector('[data-resource="b"]')).toBe(header);
+        expect(chat.tabs.opened.querySelector('[data-resource="b"]')).toBe(row);
+    } finally {await chat.tabs.destroy(); await toolbox.tabs.destroy();}
+});
+
+it('keeps newly dirty windows when an earlier disposal was pending', async () => {
+    const {chat, toolbox, registry} = fixture();
+    try {
+        await chat.tabs.open('saved', 'Saved', false);
+        const dirty = await chat.tabs.open('dirty', 'Dirty', false);
+        chat.dispose.mockImplementationOnce(async () => {dirty.dirty = true;});
+        await registry.closeSaved();
+        expect(chat.dispose).toHaveBeenCalledOnce();
+        expect(chat.tabs.current).toBe(dirty);
+    } finally {await chat.tabs.destroy(); await toolbox.tabs.destroy();}
+});
+
+it('stops scheduling background descriptions when the window dialog closes', async () => {
+    const host = document.createElement('main'), gate = Promise.withResolvers<void>();
+    const describe = vi.fn(async () => {await gate.promise; return {location: 'location'};});
+    const restored = Array.from({length: 25}, (_, i) => ({id: String(i), title: 'Session', pinned: false}));
+    const tabs = new WorkbenchTabs(host, {activate: vi.fn(), dispose: vi.fn(), empty() {}, error: vi.fn(), describe}, restored);
+    HTMLDialogElement.prototype.showModal ??= function () {this.open = true;};
+    HTMLDialogElement.prototype.close ??= function () {this.open = false; this.dispatchEvent(new Event('close'));};
+    try {
+        tabs.windowManagement.open!(host);
+        expect(describe).toHaveBeenCalledTimes(4);
+        document.querySelector<HTMLDialogElement>('dialog[open]')!.close();
+        gate.resolve();
+        await vi.waitFor(() => expect(tabs.get('0')?.location).toBe('location'));
+        expect(describe).toHaveBeenCalledTimes(4);
+    } finally {await tabs.destroy();}
+});
+
+it('publishes completed closes during a slow save and flushes the last result before returning', async () => {
+    const {chat, toolbox, registry} = fixture();
+    const gate = Promise.withResolvers<void>();
+    try {
+        await chat.tabs.open('first', 'One', false);
+        await chat.tabs.open('second', 'Two', false);
+        chat.dispose.mockResolvedValueOnce(undefined).mockReturnValueOnce(gate.promise);
+        const closing = registry.closeSaved();
+        await vi.waitFor(() => expect(chat.container.querySelector('[data-resource="first"]')).toBeNull());
+        expect(chat.container.querySelector('[data-resource="second"]')).not.toBeNull();
+        gate.resolve(); await closing;
+        expect(chat.container.querySelector('[data-resource="second"]')).toBeNull();
+    } finally {gate.resolve(); await chat.tabs.destroy(); await toolbox.tabs.destroy();}
+});
+
+it('describes only intersecting rows and releases the observer on close', async () => {
+    let notify!: (entries: {target: Element; isIntersecting: boolean}[]) => void;
+    const disconnect = vi.fn();
+    vi.stubGlobal('IntersectionObserver', class {
+        constructor(callback: typeof notify) {notify = callback;}
+        observe() {}
+        disconnect = disconnect;
+    });
+    HTMLDialogElement.prototype.showModal ??= function () {this.open = true;};
+    HTMLDialogElement.prototype.close ??= function () {this.open = false; this.dispatchEvent(new Event('close'));};
+    const describe = vi.fn(async () => ({location: '/path'}));
+    const tabs = new WorkbenchTabs(document.createElement('main'), {activate: vi.fn(), dispose: vi.fn(), empty() {}, error: vi.fn(), describe},
+        [{id: 'a', title: 'A', pinned: false}, {id: 'b', title: 'B', pinned: false}]);
+    try {
+        tabs.windowManagement.open!(document.body);
+        expect(describe).not.toHaveBeenCalled();
+        const target = tabs.opened.querySelector('[data-resource=b]')!;
+        notify([{target, isIntersecting: true}]);
+        notify([{target, isIntersecting: true}]);
+        expect(describe).toHaveBeenCalledExactlyOnceWith(tabs.get('b'));
+        disconnect.mockClear();
+        tabs.opened.closest('dialog')!.close();
+        await vi.waitFor(() => expect(disconnect).toHaveBeenCalled());
+    } finally {await tabs.destroy();}
+});
+
+it('keeps one highlighted row across filtering and reopening the full list', async () => {
+    const {registry, chat, toolbox} = fixture();
+    try {
+        await chat.tabs.open('a', 'Alpha', false);
+        await toolbox.tabs.open('b', 'Beta', false);
+        chat.tabs.windowManagement.open!(document.body);
+        const dialog = chat.tabs.opened.closest('dialog')!;
+        const down = () => dialog.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowDown'}));
+        registry.setQuery('Alpha'); down();
+        registry.setQuery('Beta'); down();
+        registry.setQuery('');
+        expect(dialog.querySelectorAll('.is-focused')).toHaveLength(1);
+        expect(dialog.querySelector<HTMLElement>('.is-focused')?.dataset.resource).toBe('b');
+    } finally {await chat.tabs.destroy(); await toolbox.tabs.destroy();}
+});
+
+it('windows a large strip while retaining drafts and merging status bursts', async () => {
+    const registry = new WorkbenchWindows(), host = document.createElement('main');
+    document.body.append(host);
+    const restored = Array.from({length: 2000}, (_, i) => ({id: String(i), title: 'Report ' + i, pinned: false}));
+    const tabs = new WorkbenchTabs(host, {activate: vi.fn(), dispose: vi.fn(), empty() {}, error: vi.fn()}, restored,
+        {registry, id: 'chat', isActive: () => true, navigate: async () => {}});
+    try {
+        expect(host.querySelectorAll('[role=tab]').length).toBeLessThan(30);
+        expect(tabs.snapshot()).toHaveLength(2000);
+        tabs.activate('1999');
+        const input = document.createElement('input');
+        input.value = 'draft';
+        tabs.current!.panel.append(input);
+        expect(host.querySelector('[aria-selected=true]')?.getAttribute('aria-posinset')).toBe('2000');
+        const changed = vi.spyOn(registry, 'changed');
+        for (let i = 0; i < 1000; i++) tabs.setStatus('1999', String(i), 'Latest');
+        await Promise.resolve();
+        expect(changed).toHaveBeenCalledOnce();
+        expect(host.querySelector('[data-resource="1999"]')?.textContent).toContain('999');
+        tabs.activate('0');
+        expect(host.querySelector('[data-resource="1999"]')).toBeNull();
+        tabs.activate('1999');
+        expect(tabs.current!.panel.querySelector('input')).toBe(input);
+        expect(input.value).toBe('draft');
+    } finally {await tabs.destroy();}
+});

@@ -844,6 +844,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         await startup.schedule(policy.invocations, 'instructions.recover', async () => {
             await initializeProjects();
             cleanupFns.push(await traceBoot('flowSchedulers.recover', () => recoverFlowSchedulers(kernel.kernel, commandBus, id => recovery.acquireLater(id))));
+            if (workflowExecution) await traceBoot('workflow.wakes.recover',()=>workflowExecution.recover());
             await traceBoot('instructionQueues.recover', () => recoverInstructionQueues(instructionQueueSessions, kernel.kernel, conversationContexts));
         });
 

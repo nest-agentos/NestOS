@@ -43,6 +43,7 @@
 | 宿主扩展 | [通用宿主扩展](design/host-extensions.md) |
 | CodeMCP | [NestOS 接入设计](design/nestos-codemcp.md)、[实施任务](design/nestos-codemcp-tasks.md)、[部署](design/nestos-codemcp-deploy.md)、[NestOS 项目 MCP 化](design/codemcp-project-tasks.md) |
 | 项目协作房间 | [蜂群运行与渐进式界面](design/swarm-discussion-lifecycle.md)、[Room 成员、发言、预算和共享黑板](design/project-rooms.md) |
+| 蜂群编排独立库 | [v5 设计方案](design/llm-swarm.md)、[任务与验收](design/llm-swarm-tasks.md) |
 | 多蜂群编排 | [现行总管会话与蜂群编排](design/room-chain-design.md)、[v4 设计](design/multi-swarm-design.md)、[实施任务](design/multi-swarm-task.md)、[M0 契约评审](design/multi-swarm-m0-review.md) |
 | 聊天界面与文档内对话 | [聊天界面模块](design/llm-ui-independent-module.md)、[Markdown 聊天入口](ai-chat.md)、[文档锚点与会话关系](design/document-ai-chat.md) |
 | 子会话与函数调用视图 | [Session/Invocation 归属、最小输入输出视图、会话详情分期与 C4](design/session-invocation-ui.md) |

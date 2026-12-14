@@ -60,5 +60,6 @@ overrides:
   "@nestos/entertainment-ui": "workspace:*"
   "@nestos/usermanagement-ui": "workspace:*"
   "@nestos/workbench": "workspace:*"
+  "@nestos/llm-swarm": "workspace:*"
   "@nestos/workbench-ui": "workspace:*"
   "@nestos/appbus": "workspace:*"

@@ -37,7 +37,7 @@ async function prepareBootstrap(client: BootstrapClient, {initialView: request, 
     const {backend, services} = client.view.root;
     const initialView = request ? await backend.openView(request) : undefined;
     const notes = startup?.notesRoot ? (operationId: string) => readStartupSection(operationId, 'navigation',
-        () => backend.navigationView({root: workspaceRoot('notes'), scope: 'notes-workspace'})) : undefined;
+        () => backend.navigationView({root: workspaceRoot('notes'), scope: 'notes-workspace', fileFavorites: true})) : undefined;
     const page = startup && await readStartup(backend, services, startup.read, undefined, notes);
     const {prepared: navigation, ...initialRead} = page ?? {};
     if (initialView) client.stopObservation = await initialView.observation.observeView(initialView.cursor, event => client.notifications.enqueueView(event));

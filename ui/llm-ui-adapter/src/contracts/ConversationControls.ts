@@ -39,6 +39,7 @@ export interface ConversationInstructionQueue {
 export type ConversationQueueEdit = {expectedRevision: number} & (
     {action: 'pause' | 'resume'} | {action: 'remove' | 'retry' | 'recover'; id: string} | {action: 'update'; id: string; text: string} | {action: 'reorder' | 'merge'; ids: string[]});
 export interface ConversationMetrics {
+    quotaValues?: Array<{id: string; totalUsd: number; remainingUsd: number; observedPercent: number}>;
     observedAt: number;
     contextWindow?: {limitTokens: number; usedTokens?: number | null; observedAt?: number};
     cost?: {amountUsd: number; kind: 'native-estimate'};

@@ -1,0 +1,353 @@
+{
+  "tags": {
+    "recordId": "736c44cb-6c38-439f-9a2d-c1900323c505",
+    "samples": [
+      {
+        "chrome": "156.0.8078.47",
+        "hash": "0736c160e2c01a74dd803f1e16321ee2e91306dcc5f6bb615a0e5fa9ffaf226f",
+        "load": [
+          5.73,
+          6.59,
+          5.9
+        ]
+      },
+      {
+        "size": 1000,
+        "rate": 1,
+        "cold": 8.2,
+        "collapsed": {
+          "n": 50,
+          "p50": 0.2,
+          "p95": 0.3,
+          "max": 3.1
+        },
+        "expand": 1.8,
+        "buttons": 19,
+        "refresh": {
+          "n": 6,
+          "p50": 0.3,
+          "p95": 0.3,
+          "max": 0.3
+        }
+      },
+      {
+        "size": 10000,
+        "rate": 1,
+        "cold": 3.5,
+        "collapsed": {
+          "n": 50,
+          "p50": 0.3,
+          "p95": 0.5,
+          "max": 4
+        },
+        "expand": 2.1,
+        "buttons": 19,
+        "refresh": {
+          "n": 6,
+          "p50": 0.4,
+          "p95": 0.5,
+          "max": 0.5
+        }
+      },
+      {
+        "size": 20000,
+        "rate": 1,
+        "cold": 6.3,
+        "collapsed": {
+          "n": 50,
+          "p50": 0.4,
+          "p95": 0.6,
+          "max": 2.1
+        },
+        "expand": 1.6,
+        "buttons": 19,
+        "refresh": {
+          "n": 6,
+          "p50": 0.5,
+          "p95": 0.5,
+          "max": 0.5
+        }
+      },
+      {
+        "size": 130000,
+        "rate": 1,
+        "cold": 37.8,
+        "collapsed": {
+          "n": 50,
+          "p50": 2.1,
+          "p95": 3.5,
+          "max": 10.2
+        },
+        "expand": 3.1,
+        "buttons": 19,
+        "refresh": {
+          "n": 6,
+          "p50": 2.1,
+          "p95": 2.4,
+          "max": 2.4
+        }
+      },
+      {
+        "size": 5000,
+        "rate": 4,
+        "cold": 10.8,
+        "collapsed": {
+          "n": 50,
+          "p50": 1.4,
+          "p95": 3.3,
+          "max": 4.1
+        },
+        "expand": 7.5,
+        "buttons": 19,
+        "refresh": {
+          "n": 6,
+          "p50": 2,
+          "p95": 2.1,
+          "max": 2.1
+        }
+      },
+      {
+        "selected": 10,
+        "available": 100000,
+        "open": 102.6,
+        "search": {
+          "n": 40,
+          "p50": 3.4,
+          "p95": 5.2,
+          "max": 11.2
+        },
+        "add": {
+          "n": 8,
+          "p50": 0.5,
+          "p95": 0.8,
+          "max": 0.8
+        }
+      },
+      {
+        "selected": 2000,
+        "available": 100000,
+        "open": 56.8,
+        "search": {
+          "n": 40,
+          "p50": 3.6,
+          "p95": 7,
+          "max": 9.9
+        },
+        "add": {
+          "n": 8,
+          "p50": 0.8,
+          "p95": 1.9,
+          "max": 1.9
+        }
+      },
+      {
+        "selected": 10000,
+        "available": 100000,
+        "open": 71.1,
+        "search": {
+          "n": 40,
+          "p50": 3.8,
+          "p95": 6.8,
+          "max": 9.2
+        },
+        "add": {
+          "n": 8,
+          "p50": 1,
+          "p95": 1.9,
+          "max": 1.9
+        }
+      },
+      {
+        "http": 0
+      }
+    ]
+  },
+  "windows": [
+    {
+      "recordId": "21a517fa-eede-4694-be39-7128b170fe20",
+      "samples": [
+        {
+          "browser": "156.0.8078.47",
+          "hash": "81503a9625a5d131",
+          "load": [
+            8.58,
+            6.94,
+            5.91
+          ],
+          "size": 1000
+        },
+        {
+          "metrics": [
+            {
+              "stage": "restore",
+              "ms": 43,
+              "calls": 0,
+              "elements": 233
+            },
+            {
+              "stage": "activate",
+              "ms": 31,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "keyboard",
+              "ms": 34,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "edit-burst",
+              "ms": 30,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "drawer",
+              "ms": 157,
+              "calls": 0,
+              "elements": 3085
+            },
+            {
+              "stage": "filter",
+              "ms": 28,
+              "calls": 0,
+              "elements": 297
+            },
+            {
+              "stage": "destroy",
+              "ms": 32,
+              "calls": 0,
+              "elements": 7
+            }
+          ],
+          "http": 0
+        }
+      ]
+    },
+    {
+      "recordId": "2980bc0f-51b2-466f-aded-67be5438b5b5",
+      "samples": [
+        {
+          "browser": "156.0.8078.47",
+          "hash": "81503a9625a5d131",
+          "load": [
+            8.58,
+            6.94,
+            5.91
+          ],
+          "size": 5000
+        },
+        {
+          "metrics": [
+            {
+              "stage": "restore",
+              "ms": 51,
+              "calls": 0,
+              "elements": 233
+            },
+            {
+              "stage": "activate",
+              "ms": 29,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "keyboard",
+              "ms": 22,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "edit-burst",
+              "ms": 31,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "drawer",
+              "ms": 134,
+              "calls": 0,
+              "elements": 3125
+            },
+            {
+              "stage": "filter",
+              "ms": 50,
+              "calls": 0,
+              "elements": 297
+            },
+            {
+              "stage": "destroy",
+              "ms": 33,
+              "calls": 0,
+              "elements": 7
+            }
+          ],
+          "http": 0
+        }
+      ]
+    },
+    {
+      "recordId": "0e9eda6f-5128-4024-b7ce-39244b380fde",
+      "samples": [
+        {
+          "browser": "156.0.8078.47",
+          "hash": "81503a9625a5d131",
+          "load": [
+            8.53,
+            6.96,
+            5.92
+          ],
+          "size": 10000
+        },
+        {
+          "metrics": [
+            {
+              "stage": "restore",
+              "ms": 83,
+              "calls": 0,
+              "elements": 233
+            },
+            {
+              "stage": "activate",
+              "ms": 47,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "keyboard",
+              "ms": 20,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "edit-burst",
+              "ms": 64,
+              "calls": 0,
+              "elements": 238
+            },
+            {
+              "stage": "drawer",
+              "ms": 150,
+              "calls": 0,
+              "elements": 3175
+            },
+            {
+              "stage": "filter",
+              "ms": 74,
+              "calls": 0,
+              "elements": 297
+            },
+            {
+              "stage": "destroy",
+              "ms": 26,
+              "calls": 0,
+              "elements": 7
+            }
+          ],
+          "http": 0
+        }
+      ]
+    }
+  ]
+}

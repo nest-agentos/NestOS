@@ -1,3 +1,4 @@
+import {QuotaValue} from './quota-value';
 import { FSError } from '@nestos/vfs-core';
 import type { HarnessConversationPort, HarnessConversationSnapshot, HarnessUsage } from '@nestos/cells-driver';
 import type { UsageCostEstimate } from '@nestos/kernel-adapters/contracts';
@@ -21,6 +22,7 @@ class ConversationView {
     private refreshRequested = false;
     private starting = 0;
     private polling: Promise<unknown> = Promise.resolve();
+    private readonly quotaValue = new QuotaValue();
     private quoteFailed = false;
     private failures = 0;
     private readonly diagnosticTimes = new Map<string, number>();
@@ -33,7 +35,8 @@ class ConversationView {
         try {
             const usageEstimate = snapshot.usage && !snapshot.usageUnavailable ? this.quote?.(snapshot.usage) : undefined;
             this.quoteFailed = false;
-            return {...snapshot, usageEstimate};
+            const metrics = this.quotaValue.project(snapshot, usageEstimate);
+            return {...snapshot, usageEstimate, ...(metrics ? {metrics} : {})};
         } catch {
             if (!this.quoteFailed) console.warn('[Conversation] Usage estimation unavailable', {sessionId: snapshot.sessionId});
             this.quoteFailed = true;

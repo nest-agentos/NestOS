@@ -1,7 +1,7 @@
 import {createModuleLogger} from '@nestos/common';
-import {KernelError, KernelErrorCode, type EffectAdapter, type EffectExecutionContext, type Kernel} from '@nestos/durable-kernel';
+import type {EffectAdapter, EffectExecutionContext, Kernel} from '@nestos/durable-kernel';
 import {prepareFlowCallTask, submitRun, type DagPluginRegistry} from '@nestos/llm-flow';
-import {sessionDirectoryStorage} from '@nestos/llm-session';
+import {openExecutionSession} from './open-execution-session';
 import type {LocalApplicationServices, RoomReferencePreview, RoomScope} from '@nestos/app-contracts/services';
 import {chainProject, chainUUID, RoomChainStore, type ChainRecord, type ChainStageRecord} from './chain-store';
 import {ROOM_CHAIN_CONTINUE, roomChainEffect, roomChainGraph, roomChainPlugin, roomChainProgram, type ChainStep, type ChainStepResult} from './chain-program';
@@ -31,7 +31,7 @@ export class RoomChainExecution {
     async submit(projectId: string, record: ChainRecord) {
         const id = executionId(projectId, record.id);
         if (!await this.lease.acquireMetadataLease(id)) return fail('ROOM_EXECUTION_OWNED');
-        await this.ensureSession(id);
+        await openExecutionSession(this.kernel, id);
         if (!await this.lease.acquireLater(id)) return fail('ROOM_EXECUTION_OWNED');
         const spec = roomChainGraph(projectId, record.id, record.plan.map(row => row.title));
         const task = prepareFlowCallTask(spec, undefined, {sessionId: id, roundId: record.id, plugins: this.plugins, contextProgramVersion: '1'});
@@ -50,15 +50,6 @@ export class RoomChainExecution {
         if (root.exit && root.exit.status !== 'succeeded') {
             const code = roomErrorCode(root.exit.error);
             return code === 'ROOM_FAILED' ? 'ROOM_CHAIN_FLOW_STOPPED' : code;
-        }
-    }
-    private async ensureSession(id: string) {
-        const storage = sessionDirectoryStorage(id);
-        try {await this.kernel.openSession(id, storage);}
-        catch (error) {
-            if (!(error instanceof KernelError) || error.code !== KernelErrorCode.SESSION_NOT_FOUND) throw error;
-            try {await this.kernel.createSession({id, storage});}
-            catch {await this.kernel.openSession(id, storage);}
         }
     }
     private async runStep(request: ChainStep, context: EffectExecutionContext): Promise<ChainStepResult> {

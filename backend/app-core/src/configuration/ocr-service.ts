@@ -1,5 +1,5 @@
 import {modelReasoning, resolveModelProtocol, type ChatCompletionResponse} from '@nestos/driver-llm/contracts';
-import {layoutPrompt, regionTranscript} from '@nestos/ocr';
+import {layoutPrompt, regionTranscript} from '@nestos/ocr/protocol';
 import { createModuleLogger, randomUUID, t } from '@nestos/common';
 import { resolveModelId, hasConnectionCredentials, type IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import { type ModelTier, type LLMProvider, type ILLMService, type ConnectionMeta } from '@nestos/driver-llm/contracts';

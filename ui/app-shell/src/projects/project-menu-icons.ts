@@ -6,7 +6,7 @@ const icons: Record<string, string> = {
     'project-status': ACTION_ICONS.info, 'project-settings': PROJECT_ACTION_ICONS.settings,
     'upload-file': PROJECT_ACTION_ICONS.upload, 'download-file': PROJECT_ACTION_ICONS.download,
     moveTo: PROJECT_ACTION_ICONS.move, export: PROJECT_ACTION_ICONS.upload,
-    'edit-tags': PROJECT_ACTION_ICONS.tags, 'favorite-toggle': PROJECT_ACTION_ICONS.favorite,
+    'edit-tags': PROJECT_ACTION_ICONS.tags,
     rename: CHAT_ICONS.edit, delete: CHAT_ICONS.delete, copyTo: CHAT_ICONS.copy, duplicate: CHAT_ICONS.copy,
     'refresh-project-binding': TOOLBOX_ICONS.connections,
     'refresh-project': ACTION_ICONS.refreshView, 'project-decisions': ACTION_ICONS.kanbanView,

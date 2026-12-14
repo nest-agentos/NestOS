@@ -78,6 +78,7 @@ import { projectDirectoryNodes } from './project-directory';
 import { conversationResourcePath, projectConversationsPath } from '@nestos/app-contracts';
 import { WORKSPACE_PATH, projectRelativePath, reportRemoteFailure } from '@nestos/app-contracts';
 import { createProjectDraftControls } from './project-draft-editor';
+import {pickProjectHarness, rememberHarness} from './project-harness-picker';
 import {remoteDraftCatalog} from './remote-draft-catalog';
 import {restoreRemoteTabTitles} from './remote-tab-titles';
 import type { SessionOpenView, WorkbenchChatControls, ProjectFolder, ProjectNavigationView, SessionDirectoryView, WorkbenchRefreshView } from '@nestos/app-contracts/services';
@@ -256,6 +257,8 @@ function workbenchSessionId(resource: string | null): string | undefined {
     if ('sessionId' in target) return target.sessionId;
 }
 
+// The workbench refresh port accepts at most 32 activity interests per request.
+const ACTIVITY_BATCH_SIZE = 32;
 interface RefreshReads {activity: string[]; sessionId?: string; result?: WorkbenchRefreshView}
 interface RetainedEditor {
     editor?: IEditor; context?: FileSystemContextOwner; assets?: FileSystemView;
@@ -350,6 +353,7 @@ export class SessionWorkbench implements WorkspaceController {
         run: sources => this.refreshView(sources), report: error => this.report(error), delay: 250,
     });
     private readonly waiting = new Set<string>();
+    private waitingDirty = false;
     private readonly resettingTasks = new Set<string>();
     /** File whose editor is open, for the L4 glob mount/unmount pair. */
     private openEditorTarget?: { sessionId: string; path: string };
@@ -441,7 +445,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.hostContext = options.hostContext; this.digitalTwin = options.digitalTwin;
         this.kernel = options.kernel;
         this.localActivity = new LocalSessionActivityView(this.kernel, () => this.sidebarUI,
-            () => !this.closed && this.visible && this.resourceNavigationVisible, id => this.sessionPath(id),
+            () => this.activityVisible(), id => this.sessionPath(id),
             () => this.scheduleRefresh('kernel:activity-retry', false), options.projects ? () => this.activityNavigationRoots() : undefined);
         this.studyStorage=options.studyStorage;
         this.fileFactory = options.fileFactory;
@@ -594,7 +598,8 @@ export class SessionWorkbench implements WorkspaceController {
         this.sessionSkills ??= view.chat?.sessionSkills;
         this.remoteStatus = new RemoteSessionStatusView(harnessObservation, this.projects, () => this.sidebarUI?.refreshList(),
             (id, icon, tooltip) => this.tabs.setStatus(id, icon, tooltip),
-            (id, title) => {if (!this.tabs.get(id)?.value?.editor) this.tabs.title(id, title);}, this.opening ? undefined : view.connections);
+            (id, title) => {if (!this.tabs.get(id)?.value?.editor) this.tabs.title(id, title);}, this.opening ? undefined : view.connections,
+            id => this.waiting.has(id) ? t('project.waitingInput') : undefined);
         this.browser = view.browser;
         this.lifecycle = view.lifecycle;
         this.search = view.search;
@@ -786,9 +791,9 @@ export class SessionWorkbench implements WorkspaceController {
             if (change?.kind === 'ui-state') return;
             this.tagDrawer?.markStaleWhenHidden();
             const activeId = workbenchSessionId(this.active);
-            const activeRunning = !!activeId && this.localActivity.isRunning(activeId);
             const activeChange = change?.kind === 'session' && change.sessionId === activeId;
-            this.scheduleRefresh(activeChange ? 'repository:active-session' : 'repository', true, activeRunning && !activeChange ? 1000 : 500);
+            this.scheduleRefresh(activeChange ? 'repository:active-session' : 'repository', true,
+                activeChange ? 500 : this.activityDelay(activeId) ?? 500);
         }),
         this.files.subscribe(() => this.scheduleRefresh('files')),
         ...(this.projects ? [this.projects.favorites.subscribe(() => this.scheduleRefresh('favorites'))] : []),
@@ -798,8 +803,7 @@ export class SessionWorkbench implements WorkspaceController {
             this.noteKernelChange(event.reason);
             if (event.reason === 'content' || event.sharedOnly) return;
             this.localActivity.invalidate(event.sessionId, event.taskId);
-            const steadyRunning = !event.taskId && this.localActivity.isRunning(event.sessionId);
-            this.scheduleRefresh('kernel:activity', false, steadyRunning ? 1000 : undefined);
+            this.scheduleRefresh('kernel:activity', false, event.taskId ? undefined : this.activityDelay(event.sessionId));
         }));
         const resumeRefresh = () => {
             if (document.visibilityState === 'hidden') this.viewRefresh.pause();
@@ -857,7 +861,8 @@ export class SessionWorkbench implements WorkspaceController {
         this.remoteTabTitleLoad?.abort();
         this.remoteTabTitleLoad = undefined;
     }
-    expandNavigation(): void {
+    expandNavigation(entry = false): void {
+        if (entry && this.tagDrawer) this.sidebarLayout.selectView('tags');
         this.sidebarUI?.setSidebarCollapsed(false);
     }
     async setNavigationVisible(visible: boolean): Promise<void> {
@@ -994,6 +999,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
         await this.fileNavigation;
         await this.localActivity.refresh();
+        this.refreshWaiting();
         } finally {finish?.();}
     }
     /**
@@ -1222,6 +1228,13 @@ export class SessionWorkbench implements WorkspaceController {
         await this.sidebarUI?.refresh();
         await this.projectNavigation?.refresh();
     }
+    private activityVisible(): boolean {
+        return !this.closed && this.visible && this.resourceNavigationVisible && document.visibilityState !== 'hidden';
+    }
+    private activityDelay(sessionId?: string): number | undefined {
+        // Only the first invalidation sets the timer for this burst.
+        if (!this.viewRefresh.dirty && sessionId && this.localActivity.isRunning(sessionId)) return 1000;
+    }
     private scheduleRefresh(source: string, navigation = true, delayMs?: number): void {
         if (navigation) {
             this.navigationDirty = true;
@@ -1286,13 +1299,12 @@ export class SessionWorkbench implements WorkspaceController {
                 return;
             }
         }
-        const activeId = workbenchSessionId(this.active);
-        const activeRunning = !!event && event.type !== 'runtime.reset' && event.type !== 'source.reset'
-            && !!activeId && this.localActivity.isRunning(activeId);
-        this.scheduleRefresh('events', true, activeRunning ? 1000 : undefined);
+        const reset = !event || event.type === 'runtime.reset' || event.type === 'source.reset';
+        this.scheduleRefresh('events', true, reset ? undefined : this.activityDelay(workbenchSessionId(this.active)));
     }
     private async refresh(): Promise<void> { await this.remoteStatus?.refresh(); await this.viewRefresh.flush(); }
     private async refreshView(sources: readonly string[]): Promise<void> {
+        if (sources.length === 1 && sources[0] === 'waiting-input') return this.refreshWaiting();
         if (debugEnabled()) {
             const now = performance.now();
             console.debug(`[SessionWorkbench] refresh #${++this.refreshCount} (${sources.join(', ') || 'explicit'})`
@@ -1304,20 +1316,19 @@ export class SessionWorkbench implements WorkspaceController {
         const refreshNavigation = this.navigationDirty || force, refreshDirectory = this.directoryDirty || force;
         this.directoryDirty = false;
         const active = this.active, activeSessionId = workbenchSessionId(active);
-        const activeRunning = !!activeSessionId && this.localActivity.isRunning(activeSessionId);
-        const refreshSession = sources.length === 0
-            || sources.some(source => ['visibility-interrupted', 'refresh-failed', 'repository:active-session'].includes(source))
-            || (!activeRunning && sources.some(source => ['repository', 'events'].includes(source)));
+        const refreshSession = force || sources.includes('repository:active-session')
+            || (!!activeSessionId && sources.some(source => ['repository', 'events'].includes(source)) && !this.localActivity.isRunning(activeSessionId));
         const {prepared, session} = await this.refreshWorkbench(sources, refreshNavigation, refreshSession);
         if (!this.visible || this.closed) { this.viewRefresh.mark('visibility-interrupted', false); return; }
         if (refreshSession && active === this.active) await this.syncBranchRoute(active, session);
-        if (this.resourceNavigationVisible) for (const id of this.waiting) this.sidebarUI?.setNodeAttention(await this.sessionPath(id), t('project.waitingInput'));
+        this.refreshWaiting();
         if (this.active?.startsWith('/')) {
             const target = resolveBrowserTarget(this.active);
+            const directory = prepared?.path === this.active ? prepared.view : undefined;
             if (target.kind === 'task') await this.showTask(this.active);
-            else if (target.kind === 'tasks' || refreshDirectory && isManagedDirectory(target)
+            else if (target.kind === 'tasks' || (refreshDirectory || directory) && isManagedDirectory(target)
                     && !this.tabs.content.querySelector('.session-monitor'))
-                await this.showDirectory(this.active, undefined, prepared?.path === this.active ? prepared.view : undefined);
+                await this.showDirectory(this.active, undefined, directory);
         }
     }
     private async refreshWorkbench(sources: readonly string[], refreshNavigation: boolean, refreshSession: boolean) {
@@ -1329,11 +1340,19 @@ export class SessionWorkbench implements WorkspaceController {
         let prepared: Awaited<ReturnType<SessionWorkbench['refreshResourceNavigation']>>;
         const reads: RefreshReads = {activity: [], sessionId: refreshSession ? workbenchSessionId(this.active) : undefined};
         await this.localActivity.refresh(async ids => {
-            reads.activity = ids.slice(0, 32);
+            reads.activity = ids.slice(0, ACTIVITY_BATCH_SIZE);
             if (refreshNavigation) prepared = await this.refreshResourceNavigation(sources, reads);
             if (!reads.result && (reads.activity.length || reads.sessionId))
                 reads.result = await this.opening!.readRefresh!({activity: reads.activity, sessionId: reads.sessionId});
-            return reads.result?.activity;
+            if (ids.length <= ACTIVITY_BATCH_SIZE) return reads.result?.activity;
+            // Keep only one batch in flight. Navigation and the active manifest belong to the first batch.
+            const snapshot = {...reads.result?.activity};
+            for (let start = ACTIVITY_BATCH_SIZE; start < ids.length && this.activityVisible(); start += ACTIVITY_BATCH_SIZE) {
+                const activity = ids.slice(start, start + ACTIVITY_BATCH_SIZE);
+                const result = await this.opening!.readRefresh!({activity});
+                Object.assign(snapshot, result.activity);
+            }
+            return snapshot;
         });
         return {prepared, session: reads.result?.session};
     }
@@ -2219,11 +2238,11 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private archiveListControls(project: ProjectFolder, archived: boolean, filters?: HTMLElement): HTMLElement {
         const controls = document.createElement('div');
-        controls.className = 'workbench-project-scopes';
+        controls.className = 'workbench-segmented';
         if (filters) controls.append(filters);
         const toggle = this.actionButton(controls, t('workbench.tags.showArchived'), () =>
             this.openResource(projectConversationsPath(project.path, {archived: !archived})));
-        toggle.className = 'workbench-project-scopes__tab';
+        toggle.className = 'workbench-segmented__item';
         toggle.classList.toggle('is-active', archived);
         toggle.dataset.action = 'toggle-project-archive';
         toggle.setAttribute('aria-pressed', String(archived));
@@ -3447,13 +3466,16 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async mountRoomChain(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad,
         initial?:Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>): Promise<void> {
-        const [{RoomChainPage},{RoomPage}] = await load.read(()=>Promise.all([import('../rooms/chain-page'),import('../rooms/page')]));
+        const {RoomChainPage} = await load.read(() => import('../rooms/chain-page'));
         const backend = this.backend;
         if (!backend.roomChains || !backend.changeRoomChain || !backend.listRooms || !backend.roomTargets || !backend.readRoom)
             throw new Error(t('toolbox.unavailable'));
         const room=this.roomOptions(route.projectId,owner);
         const page = new RoomChainPage({...route,initial,changed:()=>this.invalidateWorkflowLists(route.projectId),openRoom:room.open,
-            renderRoom:(id,readOnly)=>new RoomPage({...room,roomId:id,readOnly,changed:()=>{}}),
+            renderRoom: async (id, readOnly) => {
+                const {RoomPage} = await import('../rooms/page');
+                return new RoomPage({...room, roomId: id, readOnly, changed: () => {}});
+            },
             openNative:(profile,session)=>this.openResource(remoteSessionPath(owner.path,profile,session)),backend: {roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
             readRoom: backend.readRoom, listRooms: backend.listRooms, roomTargets: backend.roomTargets, discussionGroups: backend.discussionGroups},
             open: (id,branch) => this.openResource(roomChainPath(route.projectId, id,branch), {fromSidebar: true}),
@@ -3952,7 +3974,9 @@ export class SessionWorkbench implements WorkspaceController {
                 hostContext: {...this.hostContext!, toggleSidebar: () => this.toggleSidebar()},
                 onConversationSession: () => {void this.projects!.drafts.reconcile(project.project.id).catch(error => this.report(error));}});
             if (tab.value?.draft) tab.value.draft.remote = controls;
-            signal.throwIfAborted(); return editor;
+            signal.throwIfAborted();
+            rememberHarness(project.project.id, request.agentId);
+            return editor;
         } catch (error) {
             try {await editor?.destroy();} finally {await controls.close();}
             throw error;
@@ -4006,12 +4030,35 @@ export class SessionWorkbench implements WorkspaceController {
         if (this.inRoot(path ?? this.getNavigationScope())) return this.createResource({parentPath: path, reuseUnsent: true}).then(() => {});
         return path ? this.openResource(path + '/@new', {fromSidebar: true}) : this.startSessionDraft();
     }
+    private async openTagDraft(project: ProjectFolder): Promise<void> {
+        const path = folderBrowserPath(project.path);
+        if (!this.isRemoteProject(project) || this.inRoot(path)) return this.openProjectComposer(path);
+        const intent = ++this.openIntent;
+        const current = () => !this.closed && this.visible && intent === this.openIntent;
+        const controls = this.remoteAgentControls(project.path, project);
+        const profiles = await controls?.list();
+        if (!current()) return;
+        await pickProjectHarness(project, profiles ?? [], this.dialogs.signal, async executor => {
+            if (!current()) return;
+            this.onBeforeNavigate?.();
+            const reason = sessionCreationReason(this.projects!, project.project.id);
+            if (reason) throw new Error(reason);
+            let initial = profiles;
+            const remoteAgents = controls && {...controls, list: async () => {
+                const prepared = initial; initial = undefined;
+                return prepared ?? controls.list();
+            }};
+            await this.startSessionDraft(path, undefined, executor, undefined, current, {remoteAgents, projectId: project.project.id});
+            if (current() && this.active === 'draft:' + project.project.id) rememberHarness(project.project.id, executor);
+        }, async () => { if (current()) await this.projectSettingsDialog(project.project.id); });
+    }
     private async pickTagProject(action: TagProjectAction): Promise<void> {
         const navigation = this.projectNavigation, projects = this.projects;
         if (!navigation || !projects) return;
         const cached = navigation.registeredProjects();
-        const choices = cached.length ? cached : await projects.list();
-        if (this.closed) return;
+        const intent = this.openIntent;
+        const choices = action === 'create-session' || !cached.length ? await projects.list() : cached;
+        if (this.closed || !this.visible || intent !== this.openIntent) return;
         const title = t(action === 'create-session' ? 'workbench.tags.createProjectSession'
             : action === 'create-swarm' ? 'workbench.tags.createProjectSwarm'
             : action === 'browse-files' ? 'workbench.tags.browseProjectFiles' : 'workbench.tags.openProject');
@@ -4028,7 +4075,7 @@ export class SessionWorkbench implements WorkspaceController {
                     await this.tagDrawer?.browseProjectFiles(project);
                     return;
                 }
-                if (action === 'create-session') return this.openProjectComposer(path);
+                if (action === 'create-session') return this.openTagDraft(project);
                 return this.openResource(action === 'create-swarm' ? roomPath(project.project.id) : path, {fromSidebar: true});
             },
         });
@@ -4071,7 +4118,8 @@ export class SessionWorkbench implements WorkspaceController {
     }
     async startSessionDraft(parent?: string, input?: {text: string; files: File[]}, agentId?: string,
         preferences?: import('@nestos/llm-ui-adapter/contracts').SessionDraftPreferences, navigationCurrent?: () => boolean,
-        opening?: {route?: string; remoteProfile?: string; prepared?: ProjectDraftOpening}): Promise<void> {
+        opening?: {route?: string; remoteProfile?: string; prepared?: ProjectDraftOpening;
+            projectId?: string; remoteAgents?: import('@nestos/llm-ui-adapter/contracts').RemoteAgentControls}): Promise<void> {
         const resolvedFolder = opening?.route ? undefined : await this.creationFolder(parent);
         if (navigationCurrent && !navigationCurrent()) return;
         this.cancelViewLoad(); const load = this.viewLoads.begin();
@@ -4084,6 +4132,7 @@ export class SessionWorkbench implements WorkspaceController {
             const project = opened?.project ?? await this.projects?.forFolder(folder);
             load.check();
             if (!project || !this.projects || !folder) throw new Error('Project required for a draft');
+            if (opening?.projectId && opening.projectId !== project.project.id) throw new Error(t('toolbox.unavailable'));
             if (opening?.remoteProfile) agentId = this.remoteDraftExecutor(project, opening.remoteProfile);
             this.projectNavigation?.showDraft(project);
             const draftId = `draft:${project.project.id}`;
@@ -4132,7 +4181,7 @@ export class SessionWorkbench implements WorkspaceController {
             }}});
             const editor = await this.factory(mount, { signal: load.signal, hostContext: {...this.hostContext!, toggleSidebar: () => this.toggleSidebar()},
                 mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
-                mountCompactNavigation: (container, label) => this.tabs.mountCompactNavigation(container, project.displayName ?? project.name, () => this.toggleSidebar(), label), sessionDraft: draftOptions, filterExecutors: ids => this.filterProjectAgents(project.project.id, ids), remoteAgents: this.remoteAgentControls(folder, project) });
+                mountCompactNavigation: (container, label) => this.tabs.mountCompactNavigation(container, project.displayName ?? project.name, () => this.toggleSidebar(), label), sessionDraft: draftOptions, filterExecutors: ids => this.filterProjectAgents(project.project.id, ids), remoteAgents: opening?.remoteAgents ?? this.remoteAgentControls(folder, project) });
             try { load.check(); } catch (error) { await editor.destroy(); mount.remove(); throw error; }
             this.editor = receiver = editor; this.active = draftId; this.editor.focus?.();
             tab.conversationId = composer.id; tab.panel.dataset.conversationId = composer.id;
@@ -4183,9 +4232,15 @@ export class SessionWorkbench implements WorkspaceController {
         return this.active && this.activeBranch !== undefined ? sessionRoute(this.active, this.activeBranch) : this.active;
     }
     setWaitingInput(id: string, waiting: boolean): void {
+        if (this.closed || this.waiting.has(id) === waiting) return;
         waiting ? this.waiting.add(id) : this.waiting.delete(id);
-        if (!this.visible || this.closed) return;
-        void this.sessionPath(id).then(path => { if (!this.closed && this.visible) this.sidebarUI?.setNodeAttention(path, this.waiting.has(id) ? t('project.waitingInput') : undefined); }).catch(error => this.report(error));
+        this.waitingDirty = true;
+        if (this.resourceNavigationVisible) this.viewRefresh.mark('waiting-input');
+    }
+    private refreshWaiting(): void {
+        if (!this.waitingDirty || !this.activityVisible()) return;
+        this.waitingDirty = false;
+        this.sidebarUI?.refreshList();
     }
     /** Editor open/close drives the L4 glob mount; a failure must not break the editor. */
     private mountEditorSkills(sessionId: string, path: string): void {

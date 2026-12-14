@@ -38,6 +38,31 @@ it('reuses a visible Session row and skips background Sessions without looking u
     expect(f.kernel.task).toHaveBeenCalledExactlyOnceWith('s', 'existing');
 });
 
+it('rechecks the projected aliases after a combined navigation and activity read', async () => {
+    const f = fixture(true);
+    const alias = {...f.session, id: '/alias', metadata: {...f.session.metadata, custom: {navigationTarget: '/s'}}};
+    const update = vi.spyOn(f.ui, 'updateNodeMetadata').mockImplementation(() => {});
+    const snapshot = await f.kernel.sessionActivity();
+    f.kernel.sessionActivity.mockClear();
+    f.view.invalidate('s'); f.view.invalidate('other');
+    await f.view.refresh(async ids => {
+        expect(ids).toEqual(['s']);
+        f.session.children = [alias];
+        return {s: snapshot} as never;
+    });
+    expect(update.mock.calls.map(([id]) => id)).toEqual(['/s', '/alias']);
+    expect(f.kernel.sessionActivity).not.toHaveBeenCalled();
+});
+
+it('does not update a closed view after a late activity read', async () => {
+    const f = fixture(true), snapshot = await f.kernel.sessionActivity();
+    f.kernel.sessionActivity.mockImplementationOnce(async () => {f.view.close(); return snapshot;});
+    f.view.invalidate('s', 'existing');
+    await f.view.refresh();
+    expect(f.ui.updateNodeMetadata).not.toHaveBeenCalled();
+    expect(f.kernel.task).not.toHaveBeenCalled();
+});
+
 it('loads only an explicitly expanded Task directory when new or unidentified Tasks change', async () => {
     const f = fixture(); f.view.invalidate('s', 'new'); await f.view.refresh();
     expect(f.ui.loadDirectory).toHaveBeenCalledOnce(); expect(f.ui.loadDirectory).toHaveBeenCalledWith('/s/tasks');

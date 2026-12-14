@@ -3,6 +3,7 @@ import type {BlackboardEntry,WorkflowSnapshotReview,BlackboardSnapshot, NodeInvo
 import type {RoutingView} from '@nestos/app-core';
 import type {WorkflowDatabase} from './room-workflow-schema';
 
+import {publicWorkflowEntry} from './room-workflow-sources';
 import {reviewSnapshotSql} from './room-workflow-board';
 
 interface AttemptRow {
@@ -45,7 +46,7 @@ function snapshotEntries(db:WorkflowDatabase,branch:string,snapshots:string[],ef
         .all(JSON.stringify(snapshots),branch) as {entry:string;status:BlackboardEntry['status']|null}[];
     const entries=new Map<string,BlackboardEntry>();
     for (const row of rows) {
-        const entry=JSON.parse(row.entry) as BlackboardEntry;
+        const entry=publicWorkflowEntry(db,row.entry);
         entries.set(entry.entryId,effective && row.status?{...entry,status:row.status}:entry);
     }
     return [...entries.values()];

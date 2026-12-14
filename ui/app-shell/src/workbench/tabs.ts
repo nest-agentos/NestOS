@@ -1,7 +1,8 @@
 import { ACTION_ICONS, FILE_ICONS, FILE_BROWSER_ICONS, fileTypeIcon, t } from '@nestos/common';
-import { decorateButton, decorateResourceButton, TabBarViewport } from '@nestos/workbench-ui';
+import { decorateButton } from '@nestos/ui-common';
+import { decorateResourceButton, TabBarViewport } from '@nestos/workbench-ui';
 import type { IEditor } from '@nestos/ui-common-adapter';
-import type { WorkbenchSnapshot } from '@nestos/workbench';
+import { createWindowIdResolver, type WindowCloseBatch, type WorkbenchSnapshot } from '@nestos/workbench';
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import {revealWorkspaceNavigation} from '../navigation/window-navigation';
 import {createModuleLogger, randomUUID} from '@nestos/common';
@@ -13,12 +14,14 @@ import type {ContentTitleBarParts} from '@nestos/ui-common-adapter';
 import {contentTitleBar, createWindowTab, MOBILE_NAVIGATION_QUERY, navigationButton, type WindowTabAction} from '@nestos/ui-common-adapter';
 import { Drawer, formatDisplayLabel } from '@nestos/vfs-ui';
 import type {WindowManagementOptions} from '@nestos/vfs-ui';
-import type { WorkbenchWindowBinding, WorkbenchWindow } from './windows';
+import {WindowDescriptions, type WindowDescription} from './window-descriptions';
+import {WindowElements, WindowPages, reconcileWindows} from './window-elements';
+import { WorkbenchWindows, type WorkbenchWindowBinding, type WorkbenchWindow } from './windows';
 import type { PinnedWindow, WindowTimes } from '@nestos/app-contracts/services';
 import {captureEditor, restoreEditor, type EditorRecoveryState} from './recovery';
 import {bindOpenedKeyboardNavigation, captureFocus, restoreFocus, showTabContextMenu} from './tab-interactions';
 
-import {appendWindowTimes, compareWindows, readWindowTimes, windowTimeFields, type WindowTimeField} from './window-times';
+import {appendWindowTimes, compareWindows, readWindowTimes, windowTimeFields} from './window-times';
 
 const navigationLog = createModuleLogger('window-navigation');
 const retentionLimits = {file: 4, conversation: 5} as const;
@@ -66,7 +69,7 @@ export class WorkbenchTabs<T> {
         search: {label: t('workbench.findOpened'), mountLeading: container => {
             const home = windowNavigation({home: () => {this.closeOpenedDialog?.(); this.runNavigation('home');}});
             container.append(...home.buttons); return () => home.destroy();
-        }, onChange: query => {if (this.windows) this.windows.registry.setQuery(query); else {this.openedQuery = query; this.render();}}}});
+        }, onChange: query => this.registry.setQuery(query)}});
     private readonly bar = document.createElement('div');
     private readonly barRow = document.createElement('div');
     private readonly sidebarToggle = document.createElement('button');
@@ -101,6 +104,7 @@ export class WorkbenchTabs<T> {
     private readonly abort = new AbortController();
     private pressedTabPointer?: number;
     private tabRenderPending = false;
+    private statusPending = false;
     private tabReleaseFrame?: number;
     private readonly mobileViewport = window.matchMedia?.(MOBILE_NAVIGATION_QUERY);
     private readonly compactViews = new Map<ReturnType<typeof compactNavigation>, HTMLElement | undefined>();
@@ -112,9 +116,16 @@ export class WorkbenchTabs<T> {
     private readonly windowSubscribers = new Set<() => void>();
     private readonly navigationViews = new Set<ReturnType<typeof windowNavigation>>();
     private readonly titleBars = new Map<HTMLElement, ReturnType<typeof mountContentTitleBar>>();
-    private openedQuery = '';
-    private openedSort: WindowTimeField = 'accessedAt';
-    private describing?: Promise<void>;
+    private readonly registry: WorkbenchWindows;
+    private readonly headers = new WindowElements();
+    private rows = new WindowElements();
+    private readonly pages = new WindowPages(() => {
+        this.openedDrawer.content.scrollTop = 0;
+        this.rows = new WindowElements();
+        this.renderWindows(this.registry.items());
+    });
+    private descriptions?: WindowDescriptions;
+    private descriptionFrame?: number;
     private readonly editors = new Map<WorkbenchTab<T>, IEditor>();
     private readonly recovery = new Map<string, EditorRecoveryState>();
     private readonly recoveryFailures = new Map<string, unknown>();
@@ -122,6 +133,27 @@ export class WorkbenchTabs<T> {
     private restoredMaximization = false;
     private unregisterWindows?: () => void;
     constructor(private readonly container: HTMLElement, private readonly actions: TabActions<T>, restored?: WorkbenchSnapshot['tabs'], private readonly windows?: WorkbenchWindowBinding) {
+        this.registry = windows?.registry ?? new WorkbenchWindows();
+        this.setupSidebarToggle();
+        this.standalone = compactNavigation(this.navigation, '', () => {
+            if (this.mobileViewport?.matches) {
+                try { revealWorkspaceNavigation(container); }
+                catch { navigateWorkspaceBack(container, this.actions.toggleSidebar); }
+            } else if (this.actions.toggleSidebar) this.actions.toggleSidebar();
+            else container.closest('.mm-layout')?.querySelector('.mm-sidebar')?.classList.toggle('is-collapsed');
+        }, origin => this.showOpened(origin), this.navigationActions());
+        this.mountControls(container);
+        this.bindTabPointer();
+        this.observeSidebar();
+        this.restoreTabs(restored);
+        this.mobileViewport?.addEventListener?.('change', () => {
+            if (this.mobileViewport?.matches && !this.activeTitleBar()?.inlineWindowControls) this.setMaximized(false);
+        }, {signal: this.abort.signal});
+        container.addEventListener('keydown', event => this.keydown(event), { signal: this.abort.signal });
+        this.unregisterWindows = this.registry.register(windows?.id ?? 'local', {items: () => this.windowItems(), count: () => this.displayedCount(),
+            describe: () => this.describeOpened(), reopen: () => this.reopen()}, () => this.renderShared());
+    }
+    private mountControls(container: HTMLElement): void {
         container.classList.add('workbench-tabs'); this.bar.className = 'workbench-tabs__bar';
         this.bar.setAttribute('role', 'tablist'); this.bar.setAttribute('aria-label', t('workbench.tabs'));
         this.barRow.className = 'workbench-tabs__bar-row';
@@ -130,23 +162,16 @@ export class WorkbenchTabs<T> {
         this.body.className = 'workbench-tabs__body'; this.emptyPanel.className = 'workbench-tabs__panel';
         this.opened.className = 'workbench-tabs__opened'; this.opened.append(this.openedDrawer.element); this.body.append(this.emptyPanel);
         this.navigation.className = 'workbench-tabs__navigation';
-        this.standalone = compactNavigation(this.navigation, '', () => {
-            if (this.mobileViewport?.matches) {
-                try { revealWorkspaceNavigation(container); }
-                catch { navigateWorkspaceBack(container, this.actions.toggleSidebar); }
-            } else if (this.actions.toggleSidebar) this.actions.toggleSidebar();
-            else container.closest('.mm-layout')?.querySelector('.mm-sidebar')?.classList.toggle('is-collapsed');
-        }, origin => this.showOpened(origin), this.navigationActions());
         const header = this.maximizedTitleBar.element;
         header.classList.add('workbench-tabs__maximized-titlebar'); header.hidden = true;
         this.restoreControl.classList.add('workbench-tabs__restore');
         this.pinControl.classList.add('workbench-tabs__title-pin');
         container.append(this.navigation, this.barRow, header, this.body);
-        this.bindTabPointer();
-        this.observeSidebar();
-        const slot = actions.defaultWindow;
+    }
+    private restoreTabs(restored?: WorkbenchSnapshot['tabs']): void {
+        const slot = this.actions.defaultWindow;
         for (const tab of restored ?? []) {
-            if (slot?.placeholder === false && tab.id === slot.id) continue;
+            if (this.entries.has(tab.id) || slot?.placeholder === false && tab.id === slot.id) continue;
             const entry = this.create(tab.id, tab.title, false, readWindowTimes(tab)); entry.pinned = tab.pinned;
             entry.defaultLabel = tab.defaultLabel;
             entry.context = tab.context; entry.location = tab.location; entry.conversationId = tab.conversationId;
@@ -155,13 +180,6 @@ export class WorkbenchTabs<T> {
             const empty = this.get(slot.id) ?? this.create(slot.id, slot.title, false);
             this.activate(empty.id);
         }
-        this.mobileViewport?.addEventListener?.('change', () => {
-            if (this.mobileViewport?.matches && !this.activeTitleBar()?.inlineWindowControls) this.setMaximized(false);
-        }, {signal: this.abort.signal});
-        container.addEventListener('keydown', event => this.keydown(event), { signal: this.abort.signal });
-        if (windows) this.unregisterWindows = windows.registry.register(windows.id, {items: () => this.windowItems(),
-            describe: () => this.describeOpened(), reopen: () => this.reopen()}, () => this.renderShared());
-        this.render();
     }
     get current(): WorkbenchTab<T> | undefined { return this.currentId ? this.entries.get(this.currentId) : undefined; }
     private bindTabPointer(): void {
@@ -284,12 +302,9 @@ export class WorkbenchTabs<T> {
         this.mountOpenedDialog(dialog, header, origin);
         dialog.showModal();
         this.opened.querySelector<HTMLInputElement>('input[type="search"]')?.focus();
-        if (this.windows) {
-            this.windows.registry.describe();
-            const registry = this.windows.registry;
-            this.renderShared();
-            void registry.refreshPins().catch(error => registry.report(error));
-        } else this.describeOpened();
+        this.descriptions = new WindowDescriptions(() => dialog.open, this.openedDrawer.content);
+        this.renderShared();
+        void this.registry.refreshPins().catch(error => this.registry.report(error));
     }
     private mountOpenedDialog(dialog: HTMLDialogElement, header: HTMLElement, origin?: HTMLElement): void {
         const placeholder = document.createComment('opened documents'); this.opened.before(placeholder);
@@ -301,8 +316,10 @@ export class WorkbenchTabs<T> {
         const releaseKeyboard = bindOpenedKeyboardNavigation(dialog, this.openedDrawer.content);
         const release = () => {
             if (released) return; released = true; releaseKeyboard(); releaseNavigation?.();
+            this.descriptions?.reset(); this.descriptions = undefined;
             this.openedDrawer.content.querySelectorAll('[data-opened-pin]').forEach(row => row.remove());
             placeholder.replaceWith(this.opened); dialog.remove(); this.openedDialog = undefined; this.closeOpenedDialog = undefined;
+            if (this.opened.parentElement?.hidden) this.releaseRows();
             const fallback = this.current?.panel.querySelector<HTMLButtonElement>('.workbench-window-list');
             if (!document.activeElement?.closest('.workbench-tabs[data-maximized="true"]')) {
                 (origin?.isConnected && !origin.closest('[hidden]') ? origin : fallback)?.focus();
@@ -325,17 +342,28 @@ export class WorkbenchTabs<T> {
         return () => {media?.removeEventListener('change', update); release?.();};
     }
     private describeOpened(): void {
-        if (this.describing || !this.actions.describe) return;
-        const tabs = this.displayed().filter(tab => !tab.location && !this.isEmpty(tab));
-        this.describing = Promise.all(tabs.map(async tab => {
-            const id = tab.id, revision = this.metadataRevisions.get(tab);
-            try {
-                const info = await this.actions.describe!(tab);
-                if (!this.disposing && this.get(id) === tab && this.metadataRevisions.get(tab) === revision) {
-                    Object.assign(tab, info); this.render();
-                }
-            } catch (error) { console.warn('[WorkbenchTabs] Reading window location failed', error); }
-        })).then(() => {}).finally(() => { this.describing = undefined; });
+        const queue = new WindowDescriptions(() => !this.disposing);
+        for (const tab of this.displayed()) {
+            const item = this.description(tab);
+            if (item) queue.add(item);
+        }
+    }
+    private description(tab: WorkbenchTab<T>): WindowDescription | undefined {
+        const describe = this.actions.describe;
+        if (!describe || tab.location || this.isEmpty(tab)) return;
+        const {id} = tab, revision = this.metadataRevisions.get(tab);
+        const current = () => !this.disposing && this.get(id) === tab && this.metadataRevisions.get(tab) === revision;
+        return {key: tab, read: async () => {
+            if (!current()) return;
+            const info = await describe(tab);
+            if (current()) {Object.assign(tab, info); this.scheduleDescriptions();}
+        }};
+    }
+    private scheduleDescriptions(): void {
+        this.descriptionFrame ??= requestAnimationFrame(() => {
+            this.descriptionFrame = undefined;
+            this.render();
+        });
     }
     private async activateOpened(id: string, alreadyActive = false): Promise<void> {
         if (!alreadyActive) await this.requestActivate(id);
@@ -348,19 +376,17 @@ export class WorkbenchTabs<T> {
     private canCloseTab(tab: WorkbenchTab<T>): boolean {
         return !this.isEmpty(tab) || this.displayed().some(entry => entry !== tab && !this.isClosing(entry.id));
     }
-    windowId(tab: WorkbenchTab<T>): string {
-        const slot = this.actions.defaultWindow;
-        if (!slot || tab.conversationId || !tab.defaultLabel) return tab.id;
-        const current = this.current;
-        const defaultTab = this.get(slot.id) ?? (current?.defaultLabel && !current.pinned ? current
-            : this.values().find(entry => entry.defaultLabel && !entry.pinned));
-        if (defaultTab === tab) return slot.id;
-        const base = slot.id + '-' + tab.defaultLabel.replaceAll('%', '%25').replaceAll('~', '%7E');
-        const first = this.values().find(entry => entry !== defaultTab && entry.defaultLabel === tab.defaultLabel);
-        return first === tab ? base : base + '~' + encodeURIComponent(tab.id);
+    private hasDisplayed(): boolean {
+        for (const tab of this.entries.values()) if (!this.candidates.has(tab)) return true;
+        return false;
     }
     values(): WorkbenchTab<T>[] { return [...this.entries.values()]; }
     private displayed(): WorkbenchTab<T>[] { return this.values().filter(tab => !this.candidates.has(tab)); }
+    private displayedCount(): number {
+        let count = 0;
+        for (const tab of this.entries.values()) if (!this.candidates.has(tab)) count++;
+        return count;
+    }
     snapshot(): NonNullable<WorkbenchSnapshot['tabs']> {
         return this.displayed().filter(tab => !tab.preview && (!this.isEmpty(tab) || tab.pinned)).map(tab => this.snapshotTab(tab));
     }
@@ -382,7 +408,8 @@ export class WorkbenchTabs<T> {
                 }
                 this.activate(id); return existing;
             }
-            const previous = !candidate && this.values().find(tab => tab.preview && !tab.defaultLabel && !this.actions.retention?.(tab));
+            const previous = !candidate && this.values().find(tab => tab.preview && !tab.defaultLabel
+                && !this.actions.retention?.(tab) && this.canAutoClose(tab));
             if (previous) await this.close(previous.id, false);
             const tab = this.create(id, title, preview);
             if (candidate) this.candidates.add(tab);
@@ -408,7 +435,7 @@ export class WorkbenchTabs<T> {
             const useEmpty = !!empty && !tab.pinned;
             if (useEmpty && empty.pinned) await this.savePin(tab, true);
             for (const entry of previous) {
-                if (entry === empty ? useEmpty : !entry.pinned && !tab.pinned) await this.close(entry.id, false);
+                if (entry === empty ? useEmpty : !entry.pinned && !tab.pinned && this.canAutoClose(entry)) await this.close(entry.id, false);
             }
             tab.defaultLabel = label;
             if (this.actions.retention?.(tab)) tab.preview = false;
@@ -453,27 +480,36 @@ export class WorkbenchTabs<T> {
         const panel = document.createElement('div'); panel.className = 'workbench-tabs__panel'; panel.hidden = true;
         const now = Date.now();
         const tab: WorkbenchTab<T> = { ...(times ?? {createdAt: now, modifiedAt: now}), id, title, preview, pinned: false, dirty: false, failed: false, panel, subscriptions: [] };
-        this.entries.set(id, tab); this.body.append(panel); return tab;
+        this.entries.set(id, tab); return tab;
     }
     activate(id: string): void {
         this.container.dataset.workbenchActivation = String(++this.activation);
         const tab = this.get(id);
         if (tab) {tab.accessedAt = Date.now(); this.visits.set(tab, this.activation);}
-        if (this.currentId !== id) this.setMaximized(false);
+        if (this.currentId !== id) {
+            this.setMaximized(false);
+            if (this.current) this.current.panel.hidden = true;
+        }
         this.currentId = id; this.emptyPanel.hidden = true;
-        for (const tab of this.values()) tab.panel.hidden = tab.id !== id;
+        if (tab) {
+            if (!tab.panel.parentElement) this.body.append(tab.panel);
+            tab.panel.hidden = false;
+        }
         this.render(); this.tabViewport.reveal();
     }
-    keep(id: string): void { const tab = this.get(id); if (tab) { tab.preview = false; this.render(); } }
+    keep(id: string): void { const tab = this.get(id); if (tab?.preview) { tab.preview = false; this.render(); } }
     pin(id: string): void {
         const tab = this.get(id); if (!tab || this.candidates.has(tab) || this.isClosing(id)) return;
         const work = this.savePin(tab, !tab.pinned);
         this.run(work.then(() => tab.pinned ? undefined : this.trimRecent(tab)));
     }
-    private canEvict(tab: WorkbenchTab<T>, group: RetentionGroup): boolean {
-        if (tab.pinned || tab.dirty || tab.failed || this.edited.has(tab) || this.hasPendingWindowOperation(tab)) return false;
+    private canAutoClose(tab: WorkbenchTab<T>): boolean {
         const editor = this.editors.get(tab);
-        if (editor?.isDirty?.() || editor?.canAutoClose?.() === false || this.actions.canEvict?.(tab) === false) return false;
+        return !tab.pinned && !tab.dirty && !tab.failed && !this.hasPendingWindowOperation(tab)
+            && !editor?.isDirty?.() && editor?.canAutoClose?.() !== false && this.actions.canEvict?.(tab) !== false;
+    }
+    private canEvict(tab: WorkbenchTab<T>, group: RetentionGroup): boolean {
+        if (this.edited.has(tab) || !this.canAutoClose(tab)) return false;
         return group !== 'file' || (tab.modifiedAt ?? 0) <= (tab.createdAt ?? 0);
     }
     private hasPendingWindowOperation(tab: WorkbenchTab<T>): boolean {
@@ -522,7 +558,7 @@ export class WorkbenchTabs<T> {
             scope: this.actions.navigation, context: tab.context, location: tab.location, ...readWindowTimes(tab),
         }, pinned);
         if (!saved) {
-            this.applyPin(tab, pinned); this.keep(id);
+            this.applyPin(tab, pinned); tab.preview = false; this.render();
             return Promise.resolve();
         }
         this.keep(id);
@@ -556,11 +592,15 @@ export class WorkbenchTabs<T> {
         this.metadataRevisions.set(tab, (this.metadataRevisions.get(tab) ?? 0) + 1);
         this.render();
     }
-    setIcon(id: string, icon: string): void { const tab = this.get(id); if (tab) { tab.icon = icon; this.render(); } }
+    setIcon(id: string, icon: string): void { const tab = this.get(id); if (tab && tab.icon !== icon) { tab.icon = icon; this.render(); } }
     setStatus(id: string, icon: string, tooltip: string): void {
         const tab = this.get(id);
         if (!tab || tab.statusIcon === icon && tab.statusTooltip === tooltip) return;
-        tab.statusIcon = icon; tab.statusTooltip = tooltip; this.render();
+        tab.statusIcon = icon;
+        tab.statusTooltip = tooltip;
+        if (this.statusPending) return;
+        this.statusPending = true;
+        queueMicrotask(() => { if (this.statusPending) this.render(); });
     }
     rename(id: string, next: string, title: string, defaultLabel?: string): void {
         const tab = this.get(id); if (!tab) return;
@@ -602,6 +642,7 @@ export class WorkbenchTabs<T> {
         }
         if (!editor?.on) return;
         tab.subscriptions.push(editor.on('interactiveChange', () => {
+            if (tab.dirty && !tab.preview && this.edited.has(tab)) return;
             this.edited.add(tab); tab.preview = false; tab.dirty = true; this.render();
         }), editor.on('saved', () => { tab.modifiedAt = Math.max(Date.now(), (tab.createdAt ?? 0) + 1); tab.dirty = false; tab.failed = false; this.render(); }),
         editor.on('saveError', error => { tab.preview = false; tab.dirty = true; tab.failed = true; this.render(); this.actions.error(error); }));
@@ -635,16 +676,16 @@ export class WorkbenchTabs<T> {
         if (this.recoveryFailures.has(this.current.id)) throw this.recoveryFailures.get(this.current.id);
         throw Object.assign(new Error(t('httpApp.recoveryRestorePending')), {code: 'RECOVERY_RESTORE_INCOMPLETE'});
     }
-    close(id: string, record = true): Promise<void> {
+    close(id: string, record = true, batch?: WindowCloseBatch): Promise<void> {
         const pending = this.closing.get(id); if (pending) return pending;
         const tab = this.get(id); if (!tab || record && !this.canCloseTab(tab)) return Promise.resolve();
         const closing = record && this.isEmpty(tab)
-            ? this.defaultOperation({operationId: randomUUID(), started: performance.now()}, 'close', () => this.closeNow(id, record))
-            : this.closeNow(id, record);
+            ? this.defaultOperation({operationId: randomUUID(), started: performance.now()}, 'close', () => this.closeNow(id, record, batch))
+            : this.closeNow(id, record, batch);
         const task = closing.finally(() => this.closing.delete(id));
         this.closing.set(id, task); return task;
     }
-    private async closeNow(id: string, record: boolean): Promise<void> {
+    private async closeNow(id: string, record: boolean, batch?: WindowCloseBatch): Promise<void> {
         const tab = this.get(id); if (!tab) return;
         try { await this.actions.dispose(tab); }
         catch (error) { if (!this.recovering) {tab.preview = false; tab.failed = true; this.render(); throw error;} }
@@ -653,15 +694,16 @@ export class WorkbenchTabs<T> {
         this.editors.delete(tab); this.recovery.delete(tab.id);
         this.recoveryFailures.delete(tab.id);
         this.selected.delete(tab.id);
-        if (record && !tab.preview && !this.isEmpty(tab)) { this.closed.push({ id: tab.id, title: tab.title }); this.windows?.registry.noteClosed(this.windows.id); }
+        if (record && !tab.preview && !this.isEmpty(tab)) { this.closed.push({ id: tab.id, title: tab.title }); this.registry.noteClosed(this.windows?.id ?? 'local'); }
         const slot = this.actions.defaultWindow;
-        if (record && slot && slot.placeholder !== false && !this.displayed().length && !this.get(slot.id)) this.create(slot.id, slot.title, false);
+        if (record && slot && slot.placeholder !== false && !this.get(slot.id) && !this.hasDisplayed()) this.create(slot.id, slot.title, false);
         if (this.currentId === tab.id) {
             this.setMaximized(false);
             this.currentId = undefined; this.emptyPanel.hidden = false;
             if (record) await this.activateAfterClose();
         }
-        this.render();
+        if (batch && !this.disposing) batch.changed(this.actions.changed);
+        else this.render();
     }
     private async activateAfterClose(): Promise<void> {
         const next = this.displayed().at(-1);
@@ -675,65 +717,70 @@ export class WorkbenchTabs<T> {
         button.className = className; button.title = label; button.setAttribute('aria-label', label); button.onclick = action; return button;
     }
     private render(): void {
-        this.renderShared();
-        if (!this.disposing) { this.actions.changed?.(); this.windows?.registry.changed(); }
+        this.statusPending = false;
+        if (this.disposing || !this.unregisterWindows) return;
+        this.registry.changed();
+        this.actions.changed?.();
+    }
+    private setupSidebarToggle(): void {
+        this.sidebarToggle.type = 'button'; this.sidebarToggle.className = 'workbench-tabs__sidebar-toggle';
+        this.sidebarToggle.innerHTML = ACTION_ICONS.sidebar; this.sidebarToggle.title = t('workspace.sidebar.toggle');
+        this.sidebarToggle.setAttribute('aria-label', this.sidebarToggle.title);
+        this.sidebarToggle.onclick = () => {
+            if (this.actions.toggleSidebar) this.actions.toggleSidebar();
+            else this.container.closest('.mm-layout')?.querySelector('.mm-sidebar')?.classList.toggle('is-collapsed');
+        };
     }
     private renderShared(): void {
         if (this.pressedTabPointer !== undefined) {this.tabRenderPending = true; return;}
         this.tabRenderPending = false;
         if (this.windows && !this.windows.isActive()) this.setMaximized(false);
         else this.restoreRememberedMaximization();
-        this.syncPins();
-        this.syncViewState();
-        this.standalone.update(this.current?.title ?? '', this.windowCount(), this.current?.context, this.current?.navigationLabel, this.canGoUp());
-        this.updateTitleBars();
-        this.barWindows.update(this.windowCount());
-        for (const view of this.navigationViews) view.update(this.canGoUp());
-        for (const view of this.windowButtons) view.update(this.windowCount());
-        for (const changed of this.windowSubscribers) changed();
-        for (const [view, label] of this.compactViews) view.update(this.current?.title ?? '', this.windowCount(), undefined, label, this.canGoUp());
-        const barFocus = captureFocus(this.bar);
-        if (this.mobileViewport?.matches && this.openedDialog?.open && !this.windowCount()
-            && this.openedDrawer.content.querySelector('[data-opened-id]')) this.closeOpenedDialog?.();
-        const openedFocus = captureFocus(this.openedDrawer.content);
-        const openedScrollTop = this.openedDrawer.content.scrollTop;
-        this.tabViewport.preserveScroll(() => {
-            this.bar.replaceChildren(); this.openedDrawer.content.replaceChildren();
-            this.sidebarToggle.type = 'button'; this.sidebarToggle.className = 'workbench-tabs__sidebar-toggle';
-            this.sidebarToggle.innerHTML = ACTION_ICONS.sidebar; this.sidebarToggle.title = t('workspace.sidebar.toggle');
-            this.sidebarToggle.setAttribute('aria-label', this.sidebarToggle.title);
-            this.sidebarToggle.onclick = () => {
-                if (this.actions.toggleSidebar) this.actions.toggleSidebar();
-                else this.container.closest('.mm-layout')?.querySelector('.mm-sidebar')?.classList.toggle('is-collapsed');
-            };
-            this.bar.append(this.sidebarToggle);
-            if (this.windows?.registry.error) {
-                const notice = document.createElement('p'); notice.setAttribute('role', 'alert'); notice.className = 'workbench-tabs__error';
-                notice.textContent = this.windows.registry.error; notice.append(this.button(t('action.close'), () => this.windows?.registry.clearError()));
-                this.openedDrawer.content.append(notice);
-            }
-            const toolbar = this.openedToolbar();
-            toolbar.append(this.openedSortControl());
-            this.appendOpenedActions(toolbar);
-            this.openedDrawer.content.append(toolbar);
-            if (this.windows) this.renderWindows();
-            else {
-                const tabs = this.displayed().sort((a, b) => Number(b.pinned) - Number(a.pinned));
-                for (const tab of tabs) this.bar.append(this.tabHeader(tab));
-                tabs.sort((a, b) => compareWindows(a, b, this.openedSort));
-                for (const tab of tabs) this.openedDrawer.content.append(this.openedRow(tab));
-                this.filterOpened();
-            }
-            if (!this.windowCount() && !this.openedDrawer.content.querySelector('[data-opened-pin]')) {
-                const message = document.createElement('p');
-                message.setAttribute('role', 'status'); message.textContent = t('workbench.empty');
-                this.openedDrawer.content.append(message);
-            }
+        const items = this.registry.items();
+        this.updateControls(items.length);
+        this.tabViewport.render(items.length, items.findIndex(item => item.active), (start, end, before, after) => {
+            if (this.pressedTabPointer !== undefined) {this.tabRenderPending = true; return;}
+            const focus = captureFocus(this.bar);
+            const nodes = this.headers.collect(() => items.slice(start, end).map((item, offset) => {
+                const header = item.header(this.headers);
+                const label = header.querySelector('[role=tab]');
+                label?.setAttribute('aria-posinset', String(start + offset + 1));
+                label?.setAttribute('aria-setsize', String(items.length));
+                return header;
+            }));
+            if (before && after) { nodes.unshift(before); nodes.push(after); }
+            reconcileWindows(this.bar, [this.sidebarToggle, ...nodes]);
+            restoreFocus(this.bar, focus);
         });
-        if (openedScrollTop > 0) this.openedDrawer.content.scrollTop = openedScrollTop;
-        restoreFocus(this.bar, barFocus);
-        restoreFocus(this.openedDrawer.content, openedFocus);
-        this.tabViewport.update();
+        if (this.mobileViewport?.matches && this.openedDialog?.open && !items.length
+            && this.openedDrawer.content.querySelector('[data-opened-id]')) this.closeOpenedDialog?.();
+        if (this.opened.parentElement?.hidden || this.windows && !this.opened.parentElement) return;
+        this.renderWindows(items);
+    }
+    private updateControls(count: number): void {
+        this.syncViewState();
+        const up = this.canGoUp();
+        this.standalone.update(this.current?.title ?? '', count, this.current?.context, this.current?.navigationLabel, up);
+        this.updateTitleBars();
+        this.barWindows.update(count);
+        for (const view of this.navigationViews) view.update(up);
+        for (const view of this.windowButtons) view.update(count);
+        for (const changed of this.windowSubscribers) changed();
+        for (const [view, label] of this.compactViews) view.update(this.current?.title ?? '', count, undefined, label, up);
+    }
+    private releaseRows(): void {
+        this.rows = new WindowElements();
+        this.openedDrawer.content.replaceChildren();
+    }
+    private openedControls(items: WorkbenchWindow[]): HTMLElement[] {
+        const toolbar = this.openedToolbar(items);
+        toolbar.append(this.openedSortControl());
+        this.appendOpenedActions(toolbar);
+        if (!this.registry.error) return [toolbar];
+        const notice = document.createElement('p'); notice.setAttribute('role', 'alert'); notice.className = 'workbench-tabs__error';
+        notice.textContent = this.registry.error;
+        notice.append(this.button(t('action.close'), () => this.registry.clearError()));
+        return [notice, toolbar];
     }
     private openedSortControl(): HTMLSelectElement {
         const select = document.createElement('select');
@@ -743,26 +790,25 @@ export class WorkbenchTabs<T> {
             option.value = field; option.textContent = t(`workbench.${field}`);
             select.append(option);
         }
-        select.value = this.windows?.registry.sort ?? this.openedSort;
+        select.value = this.registry.sort;
         select.onchange = () => {
             const field = windowTimeFields.find(value => value === select.value);
             if (!field) return;
-            if (this.windows) this.windows.registry.setSort(field);
-            else {this.openedSort = field; this.renderShared();}
+            this.registry.setSort(field);
             if (this.openedDialog?.open) this.openedDrawer.content.querySelector('select')?.focus();
         };
         return select;
     }
     private appendOpenedActions(toolbar: HTMLElement): void {
         const actions = document.createElement('div'); actions.className = 'workbench-tabs__opened-actions';
-        const reopen = this.button(t('workbench.reopen'), () => this.run(this.windows?.registry.reopen() ?? this.reopen()), 'ui-nav-button');
+        const reopen = this.button(t('workbench.reopen'), () => this.run(this.registry.reopen()), 'ui-nav-button');
         reopen.dataset.action = 'reopen-tab'; decorateButton(reopen, FILE_BROWSER_ICONS.reopen, t('workbench.reopen'), true);
-        const saved = this.button(t('workbench.closeSaved'), () => this.run(this.windows?.registry.closeSaved() ?? this.closeSaved()), 'ui-nav-button');
+        const saved = this.button(t('workbench.closeSaved'), () => this.run(this.registry.closeSaved()), 'ui-nav-button');
         saved.dataset.action = 'close-saved-tabs'; decorateButton(saved, FILE_BROWSER_ICONS.closeSaved, t('workbench.closeSaved'), true);
         const close = toolbar.querySelector<HTMLButtonElement>('[data-action=close-selected-tabs]')!; close.classList.add('ui-nav-button');
         actions.append(reopen, saved, close); toolbar.append(actions);
     }
-    private windowCount(): number { return this.windows?.registry.items().length ?? this.displayed().length; }
+    private windowCount(): number { return this.registry.count(); }
     private isCurrent(id: string): boolean { return id === this.currentId && (!this.windows || this.windows.isActive()); }
     private requestActivate(id: string): Promise<void> {
         const tab = this.get(id);
@@ -779,31 +825,60 @@ export class WorkbenchTabs<T> {
     }
     private windowItems(): WorkbenchWindow[] {
         this.syncPins();
-        return this.displayed().map(tab => ({id: this.windowId(tab), resource: tab.id, workspace: this.windows?.id, title: tab.title, scope: this.actions.navigation,
+        const tabs = this.values();
+        const resolve = createWindowIdResolver(tabs, this.actions.defaultWindow?.id, this.current);
+        return tabs.filter(tab => !this.candidates.has(tab)).map(tab => this.windowItem(tab, resolve(tab)));
+    }
+    private windowItem(tab: WorkbenchTab<T>, id: string): WorkbenchWindow {
+        const selected = this.selected.has(tab.id), active = this.isCurrent(tab.id);
+        const inputs = [id, tab.id, tab.title, tab.context, tab.icon, tab.pinned, active, this.canCloseTab(tab)];
+        return {id, resource: tab.id, workspace: this.windows?.id, title: tab.title, scope: this.actions.navigation,
             ...readWindowTimes(tab), context: tab.context, location: tab.location, pinned: tab.pinned, dirty: tab.dirty, failed: tab.failed,
-            selected: this.selected.has(tab.id), selectableForClose: !this.isEmpty(tab), active: this.isCurrent(tab.id), activate: () => this.requestActivate(tab.id),
-            header: () => this.tabHeader(tab), row: () => this.openedRow(tab),
+            description: this.description(tab), selected, current: this.current === tab, selectableForClose: !this.isEmpty(tab), active, activate: () => this.requestActivate(tab.id),
+            header: cache => cache.get(tab, [...inputs, tab.preview, tab.dirty, tab.failed, tab.statusIcon, tab.statusTooltip], () => this.tabHeader(tab, id)),
+            row: cache => cache.get(tab, [...inputs, selected, tab.location, tab.createdAt, tab.modifiedAt, tab.accessedAt], () => this.openedRow(tab, id)),
             maximize: this.isEmpty(tab) ? undefined : () => this.maximizeOpened(tab.id),
             select: selected => { if (selected && !this.isEmpty(tab)) this.selected.add(tab.id); else this.selected.delete(tab.id); },
-            close: () => this.close(tab.id)}));
+            close: async batch => {
+                if (this.get(tab.id) !== tab || tab.pinned || this.pinWrites.has(tab)) return;
+                if (batch?.savedOnly && !this.canAutoClose(tab)) return;
+                await this.close(tab.id, true, batch);
+            }};
     }
-    private renderWindows(): void {
-        const registry = this.windows!.registry;
+    private renderWindows(items: WorkbenchWindow[]): void {
+        const registry = this.registry, content = this.openedDrawer.content;
+        const focus = captureFocus(content), scroll = content.scrollTop;
         this.openedDrawer.setQuery(registry.query);
-        const items = registry.items();
-        for (const item of items) this.bar.append(item.header());
         const pins = this.openedDialog ? registry.unopenedPins(items) : [];
         const rows = [...items, ...pins.map(pin => ({...pin, pinned: true, row: () => this.pinnedRow(pin)}))];
         rows.sort((a, b) => compareWindows(a, b, registry.sort));
-        for (const item of rows) {
-            const row = item.row(); row.hidden = !registry.matches(item);
-            this.openedDrawer.content.append(row);
+        const nodes = this.openedControls(items);
+        this.descriptions?.reset();
+        if (this.descriptions && registry.query.trim()) {
+            for (const item of items) if (item.description) this.descriptions.add(item.description);
         }
+        const page = this.pages.slice(rows, nodes, registry);
+        const visible = this.rows.collect(() => page.map(item => {
+            const row = item.row(this.rows);
+            const hidden = !registry.matches(item);
+            if (row.hidden !== hidden) row.hidden = hidden;
+            if ('description' in item && item.description && !registry.query.trim()) this.descriptions?.watch(row, item.description);
+            return row;
+        }));
+        nodes.push(...visible);
+        if (!rows.length) {
+            const message = document.createElement('p');
+            message.setAttribute('role', 'status'); message.textContent = t('workbench.empty');
+            nodes.push(message);
+        }
+        reconcileWindows(content, nodes);
+        if (scroll > 0) content.scrollTop = scroll;
+        restoreFocus(content, focus);
     }
     private pinnedRow(window: PinnedWindow): HTMLElement {
-        const registry = this.windows!.registry;
+        const registry = this.registry;
         const row = document.createElement('div'); row.className = 'workbench-tabs__opened-row';
-        row.dataset.openedPin = window.resource; row.hidden = !registry.matches(window);
+        row.dataset.openedPin = window.resource;
         const label = this.button(window.title, () => this.run(registry.openPin(window).then(() => this.closeOpenedDialog?.())), 'workbench-tabs__opened-label');
         decorateResourceButton(label, fileTypeIcon(window.title), window.title);
         this.openedLabel(label, window);
@@ -817,8 +892,8 @@ export class WorkbenchTabs<T> {
         }));
         return row;
     }
-    private sharedOpenedToolbar(): HTMLElement {
-        const registry = this.windows!.registry, eligible = registry.items().filter(item => item.selectableForClose && !item.pinned && registry.matches(item));
+    private openedToolbar(items: WorkbenchWindow[]): HTMLElement {
+        const registry = this.registry, eligible = items.filter(item => item.selectableForClose && !item.pinned && registry.matches(item));
         const bar = document.createElement('div'); bar.className = 'workbench-tabs__opened-toolbar';
         const all = document.createElement('input'); all.type = 'checkbox'; all.setAttribute('aria-label', t('workbench.selectAllOpened'));
         all.checked = !!eligible.length && eligible.every(item => item.selected);
@@ -826,14 +901,14 @@ export class WorkbenchTabs<T> {
         all.onchange = () => registry.selectAll(all.checked);
         const label = document.createElement('label'); label.append(all, document.createTextNode(t('workbench.selectAllOpened')));
         const close = this.button(t('workbench.closeSelected'), () => this.run(registry.closeSelected()));
-        close.dataset.action = 'close-selected-tabs'; const count = registry.items().filter(item => item.selected).length;
+        close.dataset.action = 'close-selected-tabs'; const count = items.filter(item => item.selected).length;
         decorateButton(close, FILE_BROWSER_ICONS.close, `${t('workbench.closeSelected')} (${count})`, true); close.disabled = !count;
         bar.append(label, close); return bar;
     }
-    private tabHeader(tab: WorkbenchTab<T>): HTMLElement {
+    private tabHeader(tab: WorkbenchTab<T>, id: string): HTMLElement {
         const selected = this.isCurrent(tab.id);
         const header = createWindowTab({
-            windowId: this.windowId(tab), title: tab.title, icon: tab.icon ?? fileTypeIcon(tab.title), selected,
+            windowId: id, title: tab.title, icon: tab.icon ?? fileTypeIcon(tab.title), selected,
             preview: tab.preview, context: tab.context, tooltip: tab.statusTooltip,
             status: tab.statusIcon ? {text: tab.statusIcon, label: tab.statusTooltip ?? ''} : undefined,
             state: {
@@ -867,7 +942,7 @@ export class WorkbenchTabs<T> {
             ...(tab.preview ? [{label: t('workbench.keep'), run: () => this.keep(tab.id)}] : []),
             ...(this.canCloseTab(tab) ? [{label: t('workbench.close'), run: () => this.run(this.close(tab.id))}] : []),
             {label: t('workbench.closeOthers'), disabled: !others, run: () => this.run(this.closeOthers(tab.id))},
-            {label: t('workbench.closeSaved'), run: () => this.run(this.windows?.registry.closeSaved() ?? this.closeSaved())},
+            {label: t('workbench.closeSaved'), run: () => this.run(this.registry.closeSaved())},
         ]);
     }
     private async closeOthers(keepId: string): Promise<void> {
@@ -957,12 +1032,12 @@ export class WorkbenchTabs<T> {
         this.setMaximized(false);
         if (restoreHadFocus && !this.restoreControl.isConnected) this.bar.querySelector<HTMLButtonElement>('.workbench-tabs__maximize')?.focus();
     }
-    private openedRow(tab: WorkbenchTab<T>): HTMLElement {
-        const row = document.createElement('div'); row.className = 'workbench-tabs__opened-row'; row.dataset.openedId = this.windowId(tab); row.dataset.resource = tab.id;
+    private openedRow(tab: WorkbenchTab<T>, id: string): HTMLElement {
+        const row = document.createElement('div'); row.className = 'workbench-tabs__opened-row'; row.dataset.openedId = id; row.dataset.resource = tab.id;
         row.classList.toggle('is-active', this.isCurrent(tab.id));
         const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.checked = this.selected.has(tab.id); checkbox.disabled = tab.pinned || this.isEmpty(tab);
         checkbox.setAttribute('aria-label', `${t('workbench.select')} ${tab.title}`);
-        checkbox.onchange = () => { checkbox.checked ? this.selected.add(tab.id) : this.selected.delete(tab.id); this.render(); };
+        checkbox.onchange = () => { checkbox.checked ? this.selected.add(tab.id) : this.selected.delete(tab.id); this.registry.changed(); };
         const label = this.button(tab.title, () => this.run(this.activateOpened(tab.id))); label.title = tab.id;
         decorateResourceButton(label, tab.icon ?? fileTypeIcon(tab.title), tab.title); label.className = 'workbench-tabs__opened-label'; label.title = tab.id;
         this.openedLabel(label, {...tab, scope: this.actions.navigation});
@@ -1006,42 +1081,9 @@ export class WorkbenchTabs<T> {
         }
         appendWindowTimes(text, readWindowTimes(tab));
     }
-    private filterOpened(): void {
-        for (const row of this.opened.querySelectorAll<HTMLElement>('[data-opened-id]')) {
-            const tab = this.get(row.dataset.resource!);
-            row.hidden = !tab || !this.matchesOpened(tab);
-        }
-    }
-    private matchesOpened(tab: WorkbenchTab<T>): boolean {
-        return [this.actions.navigation, tab.title, tab.context, tab.location].filter(Boolean).join('\n')
-            .toLocaleLowerCase().includes(this.openedQuery.trim().toLocaleLowerCase());
-    }
     private isOpening(): boolean { return this.opening > 0 || !!this.current && this.candidates.has(this.current); }
     private syncViewState(): void {
         this.container.dataset.workbenchView = this.isOpening() ? 'opening' : this.current && !this.isEmpty(this.current) ? 'active' : 'empty';
-    }
-    private openedToolbar(): HTMLElement {
-        if (this.windows) return this.sharedOpenedToolbar();
-        const bar = document.createElement('div'); bar.className = 'workbench-tabs__opened-toolbar';
-        const all = document.createElement('input'); all.type = 'checkbox'; all.setAttribute('aria-label', t('workbench.selectAllOpened'));
-        const eligible = this.values().filter(tab => !this.isEmpty(tab) && !tab.pinned && this.matchesOpened(tab));
-        all.checked = eligible.length > 0 && eligible.every(tab => this.selected.has(tab.id));
-        all.indeterminate = !all.checked && eligible.some(tab => this.selected.has(tab.id)); all.disabled = !eligible.length;
-        all.onchange = () => { eligible.forEach(tab => {if (all.checked) this.selected.add(tab.id); else this.selected.delete(tab.id);}); this.render(); };
-        const label = document.createElement('label'); label.append(all, document.createTextNode(t('workbench.selectAllOpened')));
-        const close = this.button(t('workbench.closeSelected'), () => this.run(this.closeSelected())); close.dataset.action = 'close-selected-tabs';
-        decorateButton(close, FILE_BROWSER_ICONS.close, `${t('workbench.closeSelected')} (${this.selected.size})`, true); close.disabled = !this.selected.size;
-        bar.append(label, close); return bar;
-    }
-    private async closeSelected(): Promise<void> {
-        let failure: unknown;
-        for (const id of [...this.selected]) if (!this.get(id)?.pinned) {
-            try { await this.close(id); } catch (error) { failure = error; }
-        }
-        if (failure) throw failure;
-    }
-    private async closeSaved(): Promise<void> {
-        for (const tab of this.displayed()) if (!tab.pinned && !tab.dirty && !tab.failed) await this.close(tab.id);
     }
     private async reopen(): Promise<void> {
         const tab = this.closed.pop(); if (!tab) return;
@@ -1055,15 +1097,13 @@ export class WorkbenchTabs<T> {
         if (!(event.ctrlKey || event.metaKey)) return;
         if (event.key === 'Tab') {
             event.preventDefault();
-            if (this.windows) {this.run(this.windows.registry.cycle(event.shiftKey ? -1 : 1)); return;}
-            const tabs = this.displayed(), index = tabs.findIndex(tab => tab.id === this.currentId);
-            const next = tabs[(index + (event.shiftKey ? tabs.length - 1 : 1)) % tabs.length];
-            if (next) this.run(this.requestActivate(next.id));
+            this.run(this.registry.cycle(event.shiftKey ? -1 : 1));
         } else if (event.shiftKey && event.key.toLowerCase() === 't') {
-            event.preventDefault(); this.run(this.windows?.registry.reopen() ?? this.reopen());
+            event.preventDefault(); this.run(this.registry.reopen());
         }
     }
     async destroy(): Promise<void> {
+        if (this.descriptionFrame !== undefined) cancelAnimationFrame(this.descriptionFrame);
         this.sidebarObserver?.disconnect(); this.barWindows.destroy();
         this.closeOpenedDialog?.();
         this.disposing = true; this.setMaximized(false); this.tabViewport.destroy();
@@ -1073,7 +1113,7 @@ export class WorkbenchTabs<T> {
         for (const view of this.navigationViews) view.destroy(); this.navigationViews.clear();
         for (const view of this.titleBars.values()) view.destroy(); this.titleBars.clear();
         this.maximizedTitleBar.destroy();
-        this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.barRow.remove(); this.body.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
+        this.pages.destroy(); this.abort.abort(); this.openedDrawer.destroy(); this.standalone.destroy(); this.navigation.remove(); this.barRow.remove(); this.body.remove(); this.opened.remove(); this.container.classList.remove('workbench-tabs');
         delete this.container.dataset.workbenchView;
         delete this.container.dataset.workbenchActivation;
         delete this.container.dataset.sidebarVisible;

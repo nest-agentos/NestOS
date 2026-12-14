@@ -3,7 +3,9 @@ import { BranchService } from '../src/session/branch-service';
 import type { SessionRegistry } from '../src/session/session-registry';
 function setup(currentBranch: string) {
     const manifest = { rootRoundId: null, children: {}, branches: { main: null, experiment: null }, branchMeta: {}, currentBranch, currentHead: null };
-    const registry = { ensureBound: () => ({ sessionId: 's', state: {} }), ensureNotGenerating: vi.fn(),
+    const state = {};
+    const registry = { ensureBound: () => ({ sessionId: 's', state }),
+        loadedBranch: () => manifest.currentBranch, ensureNotGenerating: vi.fn(),
         engine: { getManifest: async () => manifest, updateManifest: vi.fn(async (_id, updates) => Object.assign(manifest, updates)) },
         reloadSessionData: vi.fn(), eventBus: { emitSession: vi.fn() } };
     return { manifest, registry, service: new BranchService(registry as unknown as SessionRegistry) };

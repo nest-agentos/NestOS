@@ -128,6 +128,8 @@ it('opens the notes root with the authenticated capability and initial metadata 
     const setup = await client('notes-startup-setup');
     const files = await setup.services.vfs.openFileSystem(workspaceRoot('notes'));
     await files.driver.createFile({name:'startup-note.md', parentPath:'/', content:'Synthetic note'});
+    const favorites = [{path: '/startup-note.md', directory: false}];
+    await setup.backend.writeUiDocuments({'notes-workspace.favorites': favorites});
     const requests: string[] = [], url = server.origin + '/api/application', clientId = 'notes-startup';
     const fetcher: typeof fetch = async (input, init) => {
         if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
@@ -138,6 +140,7 @@ it('opens the notes root with the authenticated capability and initial metadata 
     const opened = await peer.start({prepared, deferEvents:true});
     expect(requests).toEqual(['bootstrap']);
     expect(opened.initialRead?.eventBaseline?.value).toBeDefined();
+    expect(opened.initialNotesNavigation?.documents['notes-workspace.favorites']).toEqual(favorites);
     expect(opened.initialNotesNavigation?.directory.nodes).toEqual(expect.arrayContaining([expect.objectContaining({path:'/startup-note.md'})]));
     expect(await opened.initialNotesNavigation?.files.fs.driver.getNode('/startup-note.md')).toMatchObject({type:'file'});
 });

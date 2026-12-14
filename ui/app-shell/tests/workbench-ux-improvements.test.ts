@@ -149,17 +149,24 @@ describe('ProjectQuickSwitcher and ProjectScopeFilter', () => {
             HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new Event('close')); };
         }
         try {
+            vi.stubGlobal('matchMedia', () => ({matches: true}));
             switcher.open({title: 'Create a session', projects: [alpha, beta], select: action, report: vi.fn(),
                 disabled: project => project === alpha ? 'Read only' : undefined});
             const dialog = document.querySelector<HTMLDialogElement>('dialog[aria-label="Create a session"]')!;
             const items = [...dialog.querySelectorAll<HTMLButtonElement>('.workbench-project-switcher__item')];
+            expect(dialog.querySelector('h2')?.textContent).toBe('Create a session');
+            expect(dialog.querySelector('input')).toBeNull();
+            expect(items).toHaveLength(2);
+            dialog.querySelector<HTMLButtonElement>('.workbench-project-switcher__reveal')!.click();
+            expect(dialog.querySelector('input')).toBe(document.activeElement);
+            expect(items[0]?.textContent).toContain('Read only');
             expect(items[0]?.disabled).toBe(true);
             expect(items[0]?.title).toBe('Read only');
             expect(dialog.querySelector('.workbench-project-switcher__footer')).toBeNull();
             items[1]!.click();
             expect(action).toHaveBeenCalledWith(beta);
             expect(select).not.toHaveBeenCalled();
-        } finally {switcher.destroy();}
+        } finally {switcher.destroy(); vi.unstubAllGlobals();}
     });
 
     it('toggles CollapsibleSection with count badge and switches SegmentedControl items', () => {

@@ -17,7 +17,7 @@ export function captureFocus(root: HTMLElement): FocusSnapshot | undefined {
     if (!(active instanceof HTMLElement) || !root.contains(active)) return undefined;
     const action = active.dataset.action;
     if (action) return {selector: `[data-action="${escapeAttr(action)}"]`};
-    if (active.tagName === 'SELECT') return {selector: 'select'};
+    if (active.tagName === 'SELECT') return {selector: active.closest('nav') ? 'nav select' : '.workbench-tabs__opened-toolbar select'};
     const tab = active.closest<HTMLElement>('[data-tab-id]');
     if (tab?.dataset.tabId) {
         const roleClass = [...active.classList].find(name => name.startsWith('workbench-tabs__'));
@@ -76,24 +76,25 @@ export function showTabContextMenu(event: MouseEvent, actions: readonly TabMenuA
 
 /** Enable ArrowUp/ArrowDown/Enter quick selection inside the opened-windows sheet. */
 export function bindOpenedKeyboardNavigation(dialog: HTMLDialogElement, container: HTMLElement): () => void {
-    let index = -1;
+    let focused: HTMLElement | undefined;
     const rows = () => [...container.querySelectorAll<HTMLElement>('.workbench-tabs__opened-row:not([hidden])')];
-    const mark = (next: number) => {
-        const list = rows();
-        list.forEach(row => row.classList.remove('is-focused'));
-        if (!list.length) { index = -1; return; }
-        index = ((next % list.length) + list.length) % list.length;
-        list[index].classList.add('is-focused');
-        list[index].scrollIntoView?.({block: 'nearest'});
+    const mark = (list: HTMLElement[], next: number) => {
+        focused?.classList.remove('is-focused');
+        focused = list.length ? list[(next + list.length) % list.length] : undefined;
+        focused?.classList.add('is-focused');
+        focused?.scrollIntoView?.({block: 'nearest'});
     };
     const onKeyDown = (event: KeyboardEvent) => {
-        if (event.key === 'ArrowDown') { event.preventDefault(); mark(index + 1); }
-        else if (event.key === 'ArrowUp') { event.preventDefault(); mark(index <= 0 ? rows().length - 1 : index - 1); }
-        else if (event.key === 'Enter' && document.activeElement?.tagName === 'INPUT') {
-            const target = rows()[index >= 0 ? index : 0]?.querySelector<HTMLButtonElement>('.workbench-tabs__opened-label');
-            if (target) { event.preventDefault(); target.click(); }
+        if (event.target instanceof Element && event.target.closest('select')) return;
+        if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;
+        const list = rows(), index = focused ? list.indexOf(focused) : -1;
+        if (event.key === 'ArrowDown') {event.preventDefault(); mark(list, index + 1);}
+        else if (event.key === 'ArrowUp') {event.preventDefault(); mark(list, index <= 0 ? -1 : index - 1);}
+        else if (document.activeElement?.matches('input[type=search]')) {
+            const target = list[Math.max(0, index)]?.querySelector<HTMLButtonElement>('.workbench-tabs__opened-label');
+            if (target) {event.preventDefault(); target.click();}
         }
     };
     dialog.addEventListener('keydown', onKeyDown);
-    return () => { dialog.removeEventListener('keydown', onKeyDown); rows().forEach(row => row.classList.remove('is-focused')); };
+    return () => {dialog.removeEventListener('keydown', onKeyDown); focused?.classList.remove('is-focused');};
 }

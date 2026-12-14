@@ -9,7 +9,7 @@ export function workbenchTimestamp(date: Date, locale: string = getLocale(), tod
 export function directoryPresentation(): DirectoryPresentationOptions {
     return {trace: traceDirectory, locale: getLocale(), t: (key, params) => t(key === 'clearSearch' ? 'project.search.clear' : `workbench.${key}`, params),
         icons: {up: FILE_BROWSER_ICONS.up, refresh: FILE_BROWSER_ICONS.refresh, close: FILE_BROWSER_ICONS.close,
-            search: ACTION_ICONS.search, more: FILE_BROWSER_ICONS.more, favorite: ACTION_ICONS.favorite},
+            search: ACTION_ICONS.search, more: FILE_BROWSER_ICONS.more, favorite: ACTION_ICONS.favorite, favoriteOutline: PROJECT_ACTION_ICONS.favorite},
         fileIcon: fileTypeIcon, actionIcon: directoryBulkIcon,
         entryType: entry => entry.type === 'session' ? t('workbench.session')
             : entry.name.split('.').slice(1).pop()?.toUpperCase() || t('workbench.file')};

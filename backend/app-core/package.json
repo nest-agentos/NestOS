@@ -40,6 +40,7 @@
   "dependencies": {
     "@nestos/ocr": "workspace:*",
     "@nestos/common": "workspace:*",
+    "@nestos/llm-swarm": "workspace:*",
     "@nestos/dream": "workspace:*",
     "@nestos/durable-kernel": "workspace:*",
     "@nestos/kernel-adapters": "workspace:*",

@@ -8,7 +8,7 @@ pnpm monorepo：前端包位于 `ui/`，后端包位于 `backend/`，共享应�
 | `ui/` | app-shell、app-settings、digital-twin-ui、llm-ui-adapter、mdx-adapter、ui-common-adapter |
 | `backend/` | app-core、digital-twin、superadmin、kanban-development、git-delivery、llm-context、llm-session、llm-flow、llm-tasks、kernel-adapters、tools、sanbox、sync-adapters |
 | `shared/` | app-contracts、common、app-transport |
-| `libraries/` | driver-llm、cells-driver、vfs-core、vfs-sync、vfsdriver-indexeddb、vfsdriver-local、vfs-ui、mdxeditor、llm-ui、image-parser、durable-kernel、device-tty、kanban、kanban-ui、dream-ui、mail、ui-common、terminal-ui 等 |
+| `libraries/` | driver-llm、cells-driver、vfs-core、vfs-sync、vfsdriver-indexeddb、vfsdriver-local、vfs-ui、mdxeditor、llm-ui、llm-swarm、image-parser、durable-kernel、device-tty、kanban、kanban-ui、dream-ui、mail、ui-common、terminal-ui 等 |
 | [mcp/codemcp](../mcp/codemcp/README.md) | CodeMCP Git 子模块，包含 Rust 服务、NestOS 宿主扩展、管理页和部署助手 |
 | `apps/` | web-app、tauri-app、cli、http-app、demo、node-host（共享 Node 宿主适配包） |
 
@@ -19,6 +19,9 @@ pnpm monorepo：前端包位于 `ui/`，后端包位于 `backend/`，共享应�
 ```
 llm-session ──▶ llm-flow ──▶ llm-tasks ──▶ durable-kernel ──▶ vfs-core
 （会话/持久化） （DAG 编排） （LLM 任务单元）  （执行内核）
+
+app-core ─────────▶ llm-swarm
+app-contracts ────▶ llm-swarm/contracts
 ```
 
 ### Package 清单
@@ -27,11 +30,13 @@ llm-session ──▶ llm-flow ──▶ llm-tasks ──▶ durable-kernel ─�
 |---|---|
 | `@nestos/common` | 通用工具、导航接口、日志、i18n 与图标元数据；无运行时包依赖，不再转发 LLM 契约。 |
 | `@nestos/workbench` | 工作台快照、窗口注册和排序。应用注入状态存储和业务操作。 |
-| `@nestos/workbench-ui` | 通用标签视口、图标按钮和确认详情呈现。项目、会话和总管在 app-shell 中装配。 |
+| `@nestos/ui-common` | 零运行时依赖的通用 DOM 组件和样式，包括按钮、确认详情、折叠区、分段选择、标签条和标签编辑器。 |
+| `@nestos/workbench-ui` | 工作台标签页视口、编辑器恢复、资源图标和工作流展示。通过 ui-common 兼容导出原有通用控件。 |
 | `@nestos/llm-context` | 零运行时依赖的上下文领域：Profile、装配、窗口预算、Notes、原始历史、不可变请求与内容存储端口。详见 [Context API](context-api.md)。 |
 | `@nestos/durable-kernel` | 持久化执行内核：`DurableTaskProgram`（init/reduce 状态机）、`EffectAdapter`、Task/Resource/Budget/Interaction 调度与恢复。 |
 | `@nestos/llm-tasks` | 平台无关的 LLM Durable Program 层：`llm.agent`/`llm.chat`/`llm.plan` 状态机、依赖收集（`collectDependency`/`dependenciesReady`/`dependencyWait`）、`extractNodeOutput`、分类型输入构造器、原生 v2 上下文阶段。 |
 | `@nestos/llm-flow` | DAG 编排：`DurableFlowExecutor`（route/loop/spawn/compensate/on_failure/budget）、内置插件、Flow programs、环检测（`findCycles`）、FlowDefinitionStore。 |
+| `@nestos/llm-swarm` | [蜂群编排](design/llm-swarm.md)独立库。主入口提供依赖图校验、候选调度、路由、黑板投影、交付验收、归约、子计划、重大阻断策略和离线评估。`/contracts` 提供节点、调用、控制信号和输入输出契约。无运行时包依赖。 |
 | `@nestos/llm-session` | 用户可见的会话语义 + 持久化：SessionManager、Round/Branch、SessionRepository（会话资产）、FlowEngine（Flow 定义存储）、RoundLog、SessionEventBus、UI projections。依赖 llm-flow。 |
 | `@nestos/kernel-adapters` | Kernel 能力适配器：Effect、Exec/ApprovedEffect 程序与运行时装配；`/llm` 子入口提供 VFS 模型设备、配置、费用、Skill 和 MCP 管理。 |
 | kernel-adapters `catalogs/` | LLM 设备支持目录：内置 Provider、模型能力、接口资料与价格；只经可选 `/llm/presets` 入口加载并返回独立快照，`/contracts` 提供不加载目录的纯契约。 |

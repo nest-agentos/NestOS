@@ -6,14 +6,13 @@ import { sessionCreationReason } from './session-creation-policy';
 import { fileFirst, projectDreamItem, projectItems } from './navigation-policy';
 import { remapProjectPath } from './project-paths';
 import { t, ACTION_ICONS, FILE_BROWSER_ICONS, VFS_TOOLBAR_ICONS, ENTITY_ICONS, FEEDBACK_ICONS, PROJECT_ACTION_ICONS, createModuleLogger, randomUUID } from '@nestos/common';
-import { Toast } from '@nestos/ui-common';
+import { decorateButton, Toast } from '@nestos/ui-common';
 import { ProjectSyncStatusIndicator, projectSyncIcon } from './sync/indicator';
 import type { ProjectSyncIndicator } from './sync/presentation';
 import { browserTargetFolder, folderBrowserPath, projectConversationsPath, resolveBrowserTarget, roomPath, PROJECT_SIDEBAR_PREVIEW_LIMIT } from '@nestos/app-contracts';
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
 import { ScopeSelector, findNodeById } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
-import { decorateButton } from '@nestos/workbench-ui';
 import { showProjectDefaultSettings } from './project-default-settings';
 import { ProjectQuickSwitcher, type ProjectSelection } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
@@ -110,6 +109,7 @@ export class ProjectNavigation {
             onError: actions.report,
             isOffline: id => !!this.projects.remoteMounts?.projectOffline(id),
             label: project => this.projectLabel(project),
+            cell: project => this.projectCell(project),
         });
         this.scopeFilter = new ProjectScopeFilter(scope => {
             this.updateCreation();
@@ -245,7 +245,7 @@ export class ProjectNavigation {
         this.sessionStatus.onchange = () => this.applySessionStatus();
         this.button(this.archive, t('workbench.tags.showArchived'), () => this.toggleArchive());
         this.archive.dataset.projectAction = 'toggle-archive';
-        this.archive.className = 'workbench-project-scopes__tab';
+        this.archive.className = 'workbench-segmented__item';
         this.sessionFilters.append(this.sessionStatus, this.archive);
     }
     private applySessionStatus(): void {
@@ -591,6 +591,14 @@ export class ProjectNavigation {
         this.syncStatus.update(this.project && this.actions.syncIndicator?.(this.project.project.id));
         this.updateSelector();
         this.ui()?.refreshList();
+    }
+    private projectCell(project: ProjectFolder) {
+        const remote = this.projects.remoteMounts;
+        const root = remote?.list(project.project.id).find(mount => mount.at === '/');
+        if (!root && project.project.source?.kind !== 'remote') return;
+        const id = root?.connectionId;
+        const label = (id && remote?.connectionName(id)) || root?.alias || t('workbench.projectSwitcher.unbound');
+        return {id: id ?? root?.mountId ?? 'unbound', label};
     }
     private projectLabel(project: ProjectFolder): string {
         const indicator = this.actions.syncIndicator?.(project.project.id);

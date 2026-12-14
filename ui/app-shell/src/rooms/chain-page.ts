@@ -1,13 +1,15 @@
 import {randomUUID, t} from '@nestos/common';
-import {createSwarmEmptyState} from '@nestos/workbench-ui';
+import {createSwarmEmptyState,createSwarmStatusBadge} from '@nestos/workbench-ui';
 import {archiveButton} from '../workbench/archive-button';
 import type {ApplicationBackend, RoomChainChange, RoomChainConfirmation, RoomChainPlan, RoomChainRead,
     RoomChainStage, RoomChainSummary, RoomWorkflowConfirmation, WorkflowSessionRef,WorkflowPlaybook,WorkflowRunCursor,WorkflowRunSummary} from '@nestos/app-contracts/services';
 import {benchmarkForm} from './workflow-benchmark';
+import {submitWorkflowStart} from './workflow-start';
+import {roomOperation,roomErrorCode} from './operations';
 import {SessionEvidencePicker} from './workflow-session';
-import {WorkflowRunPage} from './workflow-page';
+import {WorkflowRunPage,type RenderRoom} from './workflow-page';
 import {chainButton, chainElement, confirmStageMembers, RoomChainPlanForm} from './chain-plan';
-import type {SimpleDiscussion,RoomPage} from './page';
+import type {SimpleDiscussion} from './page';
 import type {RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
 
 type ChainBackend = Required<Pick<ApplicationBackend, 'roomChains' | 'changeRoomChain' | 'listRooms' | 'roomTargets' | 'readRoom'>>
@@ -17,7 +19,7 @@ interface Options {
     projectId: string; chainId?: string; branchId?:string;invocationId?:string;source?:WorkflowSessionRef; backend: ChainBackend;
     changed?():void;openNative?(profile:string,session:string):Promise<void>;
     open(id?: string,branch?:string): Promise<void>; title(value: string): void;
-    openRoom?(id:string):Promise<void>;renderRoom?:(id:string,readOnly:boolean)=>RoomPage;
+    openRoom?(id:string):Promise<void>;renderRoom?:RenderRoom;
     initial?:Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>;
 }
 
@@ -26,6 +28,7 @@ export class RoomChainPage {
     private readonly body = chainElement('div');
     private readonly status = chainElement('p');
     private readonly continueOperations = new Map<number, string>();
+    private readonly archiveOperations = new Map<string, string>();
     private workflow?:WorkflowRunPage;
     private legacyOnly=false;
     private benchmarkOpen=false;
@@ -36,6 +39,7 @@ export class RoomChainPage {
     private timer?: ReturnType<typeof setTimeout>;
     private observer?: MutationObserver;
     private running = false;
+    private refreshPending = false;
     private background?:Promise<void>;
     private visible = true;
     private disposed = false;
@@ -69,6 +73,7 @@ export class RoomChainPage {
     }
     async activate(): Promise<void> {
         if (this.disposed || !this.visible || this.form || this.benchmarkOpen || this.running || this.simple) return;
+        clearTimeout(this.timer);
         this.background=this.action(async () => {
             if (this.workflow) {
                 if (this.workflow.element.parentElement!==this.body) this.body.replaceChildren(this.workflow.element);
@@ -91,9 +96,11 @@ export class RoomChainPage {
     private async loadIndex(api:NonNullable<ChainBackend['roomWorkflows']>):Promise<void> {
         this.legacyOnly=false;
         try {
-            const page=await api.listRuns({...this.scope(),includeLegacy:!this.showArchived,archived:this.showArchived});
-            if (this.disposed) return;
-            if (this.showArchived) {
+            const archived=this.showArchived,scope=this.scope();
+            const page=await roomOperation('room.read','workflow-index',scope.operationId,
+                ()=>api.listRuns({...scope,includeLegacy:!archived,archived}));
+            if (this.disposed || archived!==this.showArchived) return;
+            if (archived) {
                 this.renderList([], page);
                 return;
             }
@@ -127,11 +134,13 @@ export class RoomChainPage {
         this.invalidate();
     };
     invalidate(): void {
-        if (this.workflow && this.running) {this.schedule(true);return;}
-        if (!document.hidden && !this.element.closest('[hidden]')) void this.activate();
+        if (this.disposed || !this.visible || document.hidden || this.element.closest('[hidden]')) return;
+        if (this.running) this.refreshPending = true;
+        else void this.activate();
     }
     canAutoClose(): boolean {
-        return !(this.running && !this.background) && !this.draft && !this.continueOperations.size && this.workflow?.canAutoClose() !== false;
+        return !(this.running && !this.background) && !this.draft && !this.continueOperations.size
+            && !this.archiveOperations.size && !this.simple?.hasPendingInput() && this.workflow?.canAutoClose() !== false;
     }
     async destroy(): Promise<void> {
         this.disposed = true; clearTimeout(this.timer); this.observer?.disconnect();
@@ -164,6 +173,27 @@ export class RoomChainPage {
         return this.options.backend.changeRoomChain({...request, projectId: this.options.projectId, operationId});
     }
     private scope() {return {projectId:this.options.projectId,operationId:randomUUID()};}
+    private archiveControl(api:RoomWorkflowOperatorPort,run:WorkflowRunSummary,row:HTMLElement) {
+        const archived=run.archivedAt!==undefined || this.showArchived;
+        const kind=archived?'unarchive':'archive';
+        const {runId,branchId}=run;
+        const key=JSON.stringify([runId,branchId,kind]);
+        return archiveButton(archived,()=>this.action(async()=>{
+            const operationId=this.archiveOperations.get(key) ?? randomUUID();
+            this.archiveOperations.set(key,operationId);
+            try {
+                await roomOperation('room.change',kind,operationId,
+                    ()=>api.change({projectId:this.options.projectId,operationId,runId,branchId,kind}));
+            } catch (error) {
+                if ((error as {outcome?:string})?.outcome!=='unknown') this.archiveOperations.delete(key);
+                throw error;
+            }
+            this.archiveOperations.delete(key);
+            row.remove();
+            this.options.changed?.();
+            this.invalidate();
+        }));
+    }
     private workflowRows(list:HTMLElement,page:{runs:WorkflowRunSummary[];next?:WorkflowRunCursor}) {
         const api=this.options.backend.roomWorkflows;
         for (const run of page.runs) {
@@ -171,15 +201,8 @@ export class RoomChainPage {
             const openBtn=chainButton(run.title,()=>void this.action(()=>this.options.open(run.runId,run.branchId)),'ghost');
             openBtn.classList.add('swarm-run-row__title');
             row.append(openBtn);
-            if (api) {
-                const archived=Boolean(run.archivedAt !== undefined || this.showArchived);
-                row.append(archiveButton(archived, () => this.action(async () => {
-                    await api.change({projectId:this.options.projectId,runId:run.runId,branchId:run.branchId,
-                        operationId:randomUUID(),kind:archived?'unarchive':'archive'});
-                    this.options.changed?.();
-                    await this.activate();
-                })));
-            }
+            if (run.status==='partial_completed') row.append(createSwarmStatusBadge(t('room.workflow.state.partial_completed'),'warning'));
+            if (api) row.append(this.archiveControl(api,run,row));
             list.append(row);
         }
         if (!page.next) return;
@@ -231,7 +254,7 @@ export class RoomChainPage {
             archivedBtn.textContent = t('workbench.tags.showArchived');
             archivedBtn.classList.toggle('is-active', this.showArchived);
             archivedBtn.setAttribute('aria-pressed', String(this.showArchived));
-            archivedBtn.onclick = () => { this.showArchived = !this.showArchived; void this.activate(); };
+            archivedBtn.onclick = () => { this.showArchived = !this.showArchived; this.invalidate(); };
             toolbar.append(archivedBtn);
         }
         if (api && !this.legacyOnly && this.options.projectId==='root') {
@@ -283,8 +306,9 @@ export class RoomChainPage {
         const draft = this.draft!, form = this.form!;
         const submit = chainButton(t('room.chain.confirm'), () => void this.action(async () => {
             if (this.playbook && this.options.backend.roomWorkflows) {
-                const run=await this.options.backend.roomWorkflows.change({...this.scope(),operationId:draft.operationId,kind:'start',
+                const run=await submitWorkflowStart(this.options.backend.roomWorkflows,{...this.scope(),operationId:draft.operationId,kind:'start',
                     runId:draft.id,branchId:draft.id,playbook:this.playbook,initialInput:draft.plan.input.trim()?draft.plan.input:undefined,evidenceEntryIds:[],...this.sessionSelection(),confirmDigest:draft.confirmation.digest});
+                draft.id=run.runId;draft.operationId=run.operationId;
                 if (!this.disposed) {this.options.changed?.();await this.options.open(run.runId,run.branchId);this.backToList();}
                 return;
             }
@@ -332,10 +356,8 @@ export class RoomChainPage {
     }
     private renderRun(run: RoomChainSummary): void {
         this.options.title(run.title);
-        clearTimeout(this.timer);
-        if (this.visible && run.admitted && run.stages.some(stage => stage.status === 'running' || stage.status === 'pending')
-            && !run.stages.some(stage => stage.status === 'blocked' || stage.status === 'waiting'))
-            this.timer = setTimeout(() => this.invalidate(), 2500);
+        this.schedule(run.admitted && run.stages.some(stage => stage.status === 'running' || stage.status === 'pending')
+            && !run.stages.some(stage => stage.status === 'blocked' || stage.status === 'waiting'));
         const view = JSON.stringify(run);
         if (this.view === view) return;
         this.view = view;
@@ -356,12 +378,15 @@ export class RoomChainPage {
         return row;
     }
     private continue(id: string, stage: number): Promise<void> {
-        const operationId = this.continueOperations.get(stage) ?? randomUUID();
-        this.continueOperations.set(stage, operationId);
         return this.action(async () => {
-            this.renderRun(await this.change({kind: 'continue', id, stage}, operationId));
-            clearTimeout(this.timer);
-            if (this.visible) this.timer = setTimeout(() => this.invalidate(), 750);
+            const operationId = this.continueOperations.get(stage) ?? randomUUID();
+            this.continueOperations.set(stage, operationId);
+            const run = await roomOperation('room.change','continue',operationId,
+                ()=>this.change({kind: 'continue', id, stage}, operationId));
+            this.continueOperations.delete(stage);
+            if (this.disposed) return;
+            this.renderRun(run);
+            this.schedule(true,750);
         });
     }
     private artifact(id: string, stage?: number): HTMLElement {
@@ -398,10 +423,13 @@ export class RoomChainPage {
         this.status.textContent = '';
         try {await work();}
         catch (error) {
-            const failure=error as {code?:string;details?:{workflowCode?:string}};
-            const code=failure?.details?.workflowCode ?? failure?.code;
+            const code=roomErrorCode(error,'ROOM_CHAIN_FAILED');
             this.status.textContent = code==='CONFIRM_DIGEST_DRIFT' || code === 'ROOM_CHAIN_CONFIRMATION_CHANGED' || code === 'ROOM_CHAIN_GROUP_CHANGED'
-                ? t('room.chain.changed') : t('room.chain.error', {code: code ?? 'ROOM_CHAIN_FAILED'});
-        } finally {this.running = false; this.element.removeAttribute('aria-busy');}
+                ? t('room.chain.changed') : t('room.chain.error', {code});
+        } finally {
+            this.running = false; this.element.removeAttribute('aria-busy');
+            if (this.refreshPending) this.schedule(true,0);
+            this.refreshPending = false;
+        }
     }
 }

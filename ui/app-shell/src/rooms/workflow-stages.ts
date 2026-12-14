@@ -20,7 +20,8 @@ const ACTIVE_UPSTREAM = new Set<DisplayStatus>([
 const HALTED_UPSTREAM = new Set<DisplayStatus>(['blocked', 'upstream_blocked', 'canceled', 'canceling']);
 
 export function displayStatusTone(status?: DisplayStatus): SwarmTone {
-    if (status === 'completed' || status === 'partial_completed') return 'success';
+    if (status === 'completed') return 'success';
+    if (status === 'partial_completed') return 'warning';
     if (status === 'blocked') return 'danger';
     if (status === 'waiting_approval' || status === 'paused_human' || status === 'paused_auth') return 'warning';
     if (status === 'running' || status === 'queued') return 'info';

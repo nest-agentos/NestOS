@@ -1,6 +1,5 @@
 import { ACTION_ICONS, escapeHTML, t } from '@nestos/common';
-import {renderDetailList} from '@nestos/workbench-ui';
-import {Modal} from '@nestos/ui-common';
+import {Modal, renderDetailList} from '@nestos/ui-common';
 import type {
     PendingConfirmationRecord,
     SuperadminPort,

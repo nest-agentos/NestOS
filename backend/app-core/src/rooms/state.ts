@@ -1,3 +1,4 @@
+import {nextRoomSpeaker} from '@nestos/llm-swarm';
 import type {RoomChange, RoomMember, RoomProgress, RoomReason, RoomReferencePreview, RoomScope, RoomTarget, RoomView} from '@nestos/app-contracts/services';
 import {
     artifact, canConclude, conclusionPolicyOf, discussionTranscript, fail, findMember, findModerator,
@@ -135,7 +136,7 @@ function continueRoom(request: Extract<RoomChange, {kind: 'continue'}>, room: Ro
     if (request.speaker && !member) return fail('ROOM_MENTION_UNKNOWN');
     if (!member) {
         const lastAi = [...room.messages].reverse().find(item => item.speaker !== 'user')?.speaker;
-        const candidate = lastAi ? nextSpeaker(room, lastAi, undefined, [key(lastAi)]) : undefined;
+        const candidate = lastAi ? nextRoomSpeaker(room.settings, lastAi, undefined, [key(lastAi)]) : undefined;
         member = (candidate ? findMember(room.settings, candidate) : undefined)
             ?? findModerator(room.settings)
             ?? room.settings.members[0];
@@ -200,7 +201,7 @@ export function settle(room: RoomRecord, scope: RoomScope, result: RoomTurnResul
     if (published.turns >= room.settings.maxTurns) return stop(published, 'turn-limit');
     if (run.synthesizing && !(reply && reply.next) && conclusionPolicyOf(room.settings) !== 'turn-limit-only') return stop(published, 'concluded');
     const visited = [...new Set([...run.visited, key(run.speaker)])];
-    const next = nextSpeaker(room, run.speaker, reply ? reply.next : undefined, visited);
+    const next = nextRoomSpeaker(room.settings, run.speaker, reply ? reply.next : undefined, visited);
     return next ? start(published, {...run, speaker: next, visited, synthesizing: false}, published.turns) : stop(published, 'concluded');
 }
 
@@ -260,33 +261,6 @@ function continueBatch(room: RoomRecord, run: RoomRun, batch: NonNullable<RoomRu
     }
     if (room.turns >= room.settings.maxTurns) return stop(room, 'turn-limit');
     return start(room, {...run, speaker, batch: {...batch, remaining}}, room.turns);
-}
-
-function nextSpeaker(room: RoomRecord, current: string, requested: string | undefined, visited: string[]): string | undefined {
-    const mode = speakingModeOf(room.settings);
-    if (mode === 'round-robin') return nextRoundRobin(room, current, visited);
-    if (mode === 'moderator') return nextModerator(room, current, requested, visited);
-    const explicit = requested && findMember(room.settings, requested);
-    if (explicit && key(explicit.alias) !== key(current)) return explicit.alias;
-    return room.settings.members.find(member => !visited.includes(key(member.alias)))?.alias;
-}
-
-function nextRoundRobin(room: RoomRecord, current: string, visited: string[]): string | undefined {
-    const unvisited = room.settings.members.find(member => !visited.includes(key(member.alias)));
-    if (unvisited) return unvisited.alias;
-    if (conclusionPolicyOf(room.settings) !== 'turn-limit-only') return undefined;
-    const index = room.settings.members.findIndex(member => key(member.alias) === key(current));
-    return room.settings.members[(index + 1) % room.settings.members.length]?.alias;
-}
-
-function nextModerator(room: RoomRecord, current: string, requested: string | undefined, visited: string[]): string | undefined {
-    const moderator = findModerator(room.settings);
-    if (!moderator) return room.settings.members.find(member => !visited.includes(key(member.alias)))?.alias;
-    if (key(current) !== key(moderator.alias)) return moderator.alias;
-    const explicit = requested && findMember(room.settings, requested);
-    if (explicit && key(explicit.alias) !== key(current)) return explicit.alias;
-    const unvisited = room.settings.members.find(member => key(member.alias) !== key(moderator.alias) && !visited.includes(key(member.alias)));
-    return unvisited?.alias;
 }
 
 function publish(room: RoomRecord, speaker: string, reply: ReturnType<typeof readReply>, result: RoomTurnResult,
