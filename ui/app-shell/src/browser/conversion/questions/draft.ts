@@ -10,7 +10,7 @@ const marker=/^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:第\s*)?(\d{1,3})(?:\s*题|[、．:�
 const labels=/^\s*(?:#{1,6}\s*)?(?:\*\*)?[【\[]?(答案|正确答案|解析|解答(?!题)|分析|我的作答|提示|错因)[】\]]?[:：]?\s*(?:\*\*)?\s*/;
 const sections:Record<string,StudyField>={答案:'answer',正确答案:'answer',解析:'explanation',解答:'explanation',分析:'explanation',我的作答:'attempt',提示:'hint',错因:'cause'};
 export function fresh(sheet:Sheet,number:string):Draft{
-    return {...emptyCard(randomUUID(),number),pending:true,selected:false,failed:sheet.failed,flag:false,uncertain:false,page:sheet.page,
+    return {...emptyCard(randomUUID(),number),pending:false,selected:false,failed:sheet.failed,flag:false,uncertain:false,page:sheet.page,
         source:sourceLink(sheet)};
 }
 function append(d:Draft,key:StudyField,text:string){
@@ -59,7 +59,7 @@ export function splitSheets(sheets:Sheet[],role:Role='question'){
 export function mergeRows(a:Draft,b:Draft) {
     for(const key of studyFields)if(b[key]&&b[key]!==a[key])append(a,key,b[key]);
     a.original=[a.original,b.original].filter(Boolean).join('\n\n');a.failed ||= b.failed;
-    a.pending=true;a.uncertain ||= b.uncertain;a.flag ||= b.flag;
+    a.uncertain ||= b.uncertain;a.flag ||= b.flag;
 }
 export function splitRow(row:Draft,offset?:number) {
     const text=row.question;
@@ -68,7 +68,7 @@ export function splitRow(row:Draft,offset?:number) {
     const common=text.slice(0,positions[0]).trim();
     return positions.map((start,i)=>{
         const question=[common,text.slice(start,positions[i+1]).trim()].filter(Boolean).join('\n\n');
-        const next={...row,question,id:i?randomUUID():row.id,number:row.number+'('+(i+1)+')',pending:true};
+        const next={...row,question,id:i?randomUUID():row.id,number:row.number+'('+(i+1)+')',pending:false};
         if(offset!==undefined&&i)next.answer=next.attempt=next.explanation='';
         if(offset===undefined)for(const key of ['attempt','answer','explanation'] as const){
             const pieces=row[key].split(/(?:^|\s)[（(]\d+[)）]/);
@@ -86,7 +86,7 @@ export function pair(rows:Draft[],other:Draft[],role:Role){
         if(!match[role]&&!(role==='answer'&&match.explanation))continue;
         row[role]=match[role];
         if(role==='answer'&&!row.explanation)row.explanation=match.explanation;
-        row.pending=true;count++;
+        count++;
     }
     return count;
 }

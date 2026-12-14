@@ -1,3 +1,4 @@
+import {referenceViewer} from '../browser/reference-viewer';
 import {bookPlugin} from '../browser/conversion/questions/entry';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import {conversionItem, type ConvertFile} from '../browser/conversion/entry';
@@ -137,10 +138,13 @@ export class Workbench {
                     create: async container => {
                         const writable = !config.uiOptions?.readOnly && !config.editorConfig?.readOnly && config.editorConfig?.canCreateEntries !== false;
                         const [module, prompts] = await Promise.all([import('@nestos/mdx-adapter'), writable ? config.studyGeneration?.loadPrompts?.() : undefined]);
-                        return this.studyEditor=await module.createStudyEditor(container, this.engine, path => this.openFileInternal(path), writable ? {
+                        return this.studyEditor=await module.createStudyEditor(container, this.engine, path => this.openFileInternal(path), {
+                            bindSources:referenceViewer(this.engine),
+                            ...writable ? {
+                            editCard:(path,id)=>this.openFileInternal(path,'edit','question:'+id),
                             creation: {generation: config.studyGeneration?.generation, prompts: {...prompts,...config.studyGeneration?.prompts}, sources: config.studyGeneration?.sources, recovery: config.studyGeneration?.recovery,
                                 label: t('editor.studyCreate'), documents: {save: draft => this.createStudyFile(draft)}},
-                        } : {});
+                        } : {}});
                     } } satisfies import('../browser/editor-connector').VirtualView] : [])],
                 windows: config.windows, defaultWindowId: config.defaultWindowId,
                 navigationLabel: config.uiOptions?.title ?? t('project.files'),
@@ -347,9 +351,9 @@ export class Workbench {
         }
     }
 
-    private async openFileInternal(nodeId: string, mode?: 'edit' | 'render'): Promise<void> {
+    private async openFileInternal(nodeId: string, mode?: 'edit' | 'render',elementId?:string): Promise<void> {
         if (nodeId === '/') { await this.openDirectory(nodeId); return; }
-        await this.lifecycleUnsubscribe.openResource(nodeId, mode);
+        await this.lifecycleUnsubscribe.openResource(nodeId, mode,elementId);
         if (!this.config.defaultWindowId) this.config.onSessionChange?.(nodeId);
         if (this.navigationVisible) this.vfsUI.setSelection([nodeId]);
     }

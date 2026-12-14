@@ -32,7 +32,7 @@ export class SourcePreview {
     private visit?:AbortController;
     private url?:string;
 
-    constructor(private dialog:HTMLDialogElement,private source:Source,private signal:AbortSignal,private operationId:string) {
+    constructor(private dialog:HTMLDialogElement,private source:Source,private signal:AbortSignal,private operationId:string,initialPage=1) {
         const panel=document.createElement('section'),tools=document.createElement('div');
         panel.className='document-conversion__original';
         panel.setAttribute('aria-label',t('convert.original'));
@@ -45,7 +45,7 @@ export class SourcePreview {
         dialog.classList.add('document-conversion--preview');
         dialog.append(panel);
         signal.addEventListener('abort',()=>this.release(),{once:true});
-        this.show(1);
+        this.show(initialPage);
     }
 
     private navigation(tools:HTMLElement) {

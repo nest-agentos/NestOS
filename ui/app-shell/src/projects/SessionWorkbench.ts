@@ -1101,6 +1101,14 @@ export class SessionWorkbench implements WorkspaceController {
                 return node.path;
             },
             open:async path=>{await this.openResource(path);},
+            edit:async(path,cardId)=>{
+                await this.openResource(path);
+                if(this.active!==path||this.closed)return;
+                const editor=this.editor;
+                await editor?.switchToMode('edit');
+                await editor?.navigateTo({elementId:'question:'+cardId});
+                editor?.focus();
+            },
         }));
     }
     private projectEntryMenu(item: VFSNodeUI, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {

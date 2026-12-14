@@ -47,7 +47,6 @@ class Book {
     private form=el('section');
     private list=el('ul');
     private include=el('input');
-    private confirmSelected=btn(t('convert.cards.checked'),()=>this.confirmRows());
     private title=el('input');
     private status=el('output');
     private save=btn(t('convert.saveFile'),()=>void this.run('save',()=>this.persist()));
@@ -127,7 +126,7 @@ class Book {
         this.controls.append(top,area);
         bottom.append(this.status,btn(t('convert.cancel'),close),this.save);
         this.root.append(this.controls,bottom);document.body.append(this.root);this.root.showModal();
-        this.status.textContent=t('convert.cards.pending');this.select(0);
+        this.select(0);
     }
     private properties(){
         const signal=this.life.signal,path=pathUtils.dirname(this.input.sources[0]!.path);
@@ -154,17 +153,11 @@ class Book {
         }));
         return button;
     }
-    private confirmRows(){
-        for(const row of this.rows){
-            if(row.selected&&!row.failed&&!row.inferred&&!missingFigure(row)&&row.question.trim())row.pending=false;
-        }
-        this.select(this.index);
-    }
     private scope(){
         const box=el('div');
         const select=(fn:(r:Draft)=>boolean)=>{this.rows.forEach(r=>r.selected=fn(r));this.refresh();};
         box.append(btn(t('convert.cards.all'),()=>select(()=>true)),btn(t('convert.cards.none'),()=>select(()=>false)),
-            btn(t('convert.cards.only'),()=>select(r=>r.flag)),this.confirmSelected);
+            btn(t('convert.cards.only'),()=>select(r=>r.flag)));
         return box;
     }
     private pairing(){
@@ -207,7 +200,6 @@ class Book {
         const count=this.rows.filter(r=>r.selected).length;
         this.save.textContent=t('convert.saveFile')+' ('+count+')';
         this.save.disabled=this.busy||!count;
-        this.confirmSelected.disabled=!count;
     }
     private updateItem(row:Draft,i:number,repeated:boolean){
         let item=this.list.children.item(i);
@@ -225,7 +217,7 @@ class Book {
         const label=(row.number||'·')+'  '+preview;
         toggle.checked=row.selected;
         toggle.setAttribute('aria-label',t('convert.cards.choose')+' '+label);
-        view.textContent=(warning?'⚠ ':'')+(row.flag?'✗ ':'')+(row.pending?'':'✓ ')+label;
+        view.textContent=(warning?'⚠ ':'')+(row.flag?'✗ ':'')+label;
         view.title=label;
         view.setAttribute('aria-current',String(i===this.index));
     }
@@ -237,8 +229,7 @@ class Book {
         this.include.type='checkbox';
         this.include.onchange=()=>{row.selected=this.include.checked;this.refresh();};
         box.append(field(t('convert.cards.number'),number),field(t('convert.cards.choose'),this.include),
-            check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.refresh();}),
-            check(t('convert.cards.review'),!row.pending,v=>{row.pending=!v;if(v)row.inferred=false;this.refresh();}));
+            check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.refresh();}));
         this.form.replaceChildren(box);
         if(!this.input.image&&/\.pdf$/i.test(this.input.sheets[0]!.name))this.form.append(this.originalPage());
         if(missingFigure(row))this.form.append(el('small',t('convert.cards.missingFigure')));
@@ -274,7 +265,7 @@ class Book {
             btn(t('convert.cards.merge'),()=>{
                 const next=this.rows[this.index+1];
                 if(next){const merged={...row};mergeRows(merged,next);this.replace([merged],2);}
-            }),btn(t('convert.cards.copy'),()=>this.replace([row,{...row,id:randomUUID(),pending:true}])),
+            }),btn(t('convert.cards.copy'),()=>this.replace([row,{...row,id:randomUUID(),pending:false}])),
             btn(t('convert.cards.undo'),()=>{if(this.prior){this.rows=this.prior;this.prior=undefined;this.select(Math.min(this.rows.length-1,this.index));}}));
         this.form.append(tools);
     }
@@ -298,7 +289,7 @@ class Book {
                 if((error as {recovery?:string}).recovery==='pending'){this.pending.set(row.id,ids);button.textContent=t('convert.cards.recover');}
                 throw error;
             }
-            box.replaceChildren(result,btn(t('convert.cards.apply'),()=>{row.cause=result.value;row.pending=true;this.select(this.index);}));
+            box.replaceChildren(result,btn(t('convert.cards.apply'),()=>{row.cause=result.value;this.select(this.index);}));
         }));
         box.append(button);return box;
     }

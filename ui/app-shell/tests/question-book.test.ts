@@ -8,7 +8,7 @@ const sheet={page:1,name:'a.pdf',content:'1. Hello\nA\n2. World\n答案：B'};
 it('keeps handwriting separate, pairs unique numbers and preserves continuation pages',()=>{
  const rows=splitSheets([{...sheet,blocks:[{kind:'printed',text:'1. Hello'},{kind:'handwriting',text:'A'}]},
     {...sheet,page:2,content:'解析：abc'}]);
- expect(rows[0]).toMatchObject({question:'Hello',attempt:'A',uncertain:true,pending:true});
+ expect(rows[0]).toMatchObject({question:'Hello',attempt:'A',uncertain:true,pending:false});
  mergeRows(rows[1]!,rows[2]!);
  expect(rows[1]!.explanation).toBe('abc');
  const other=splitSheets([{...sheet,content:'1. C\n2. D'}],'answer');
@@ -23,7 +23,7 @@ it('retains the shared stem and creates independent IDs for numbered parts',()=>
  expect(parts.map(r=>r.answer)).toEqual(['x','y']);
  expect(parts[1]!.question).toContain('@asset/x.png');
  expect(new Set(parts.map(r=>r.id)).size).toBe(2);
- expect(()=>serialize(d,true)).toThrow('OCR_CARD_CLOZE');
+ expect(()=>serialize({...d,answer:''},true)).toThrow('OCR_CARD_CLOZE');
 });
 it('resumes after an attachment failure without an extra document or premature registration',async()=>{
  const {manager}=await createVFS({rootBackend:new MemoryBackend()}),fs=await manager.openFileSystem('/');
@@ -41,13 +41,14 @@ it('resumes after an attachment failure without an extra document or premature r
  await writer.save(options);
  expect(await fs.driver.exists('/.nestos/cloze-srs.seq')).toBe(true);
  const content=await fs.driver.readContent('/study.md',{encoding:'utf-8'});
+ expect(content).not.toContain('status="pending"');
  expect(extractStudyCards({kind:'document',title:'study',id:'/study.md'},{content,revision:'1'})).toHaveLength(2);
 });
 it('keeps whole fallback pages in the prompt even on an answer sheet and scopes each preview',()=>{
  const failed={...sheet,failed:true,content:'OCR_EMPTY\n![original](@asset/page-3.jpg)'};
  const [one,two,fallback]=splitSheets([sheet,failed],'answer');
  expect(one!.original).not.toContain('World');expect(two!.original).toContain('World');
- expect(fallback!.pending).toBe(true);
+ expect(fallback!.pending).toBe(false);
  expect(fallback!.question).toBe(failed.content);expect(fallback!.answer).toBe('');
 });
 
@@ -76,7 +77,7 @@ it('suggests bounded missing or clipped page-leading numbers and flags missing f
     const pages=['5. A','stem\nA. a\nB. b\nC. c\nD. d\n7. B\n22. C','3. 如图\n24. D'];
     const data=pages.map((content,i)=>({...sheet,page:i+1,content}));
     const rows=splitSheets(readPaper('a.md',paperMarkdown(data)));
-    expect(rows.filter(r=>r.inferred&&r.pending).map(r=>r.number)).toEqual(['6','23']);
+    expect(rows.filter(r=>r.inferred).map(r=>r.number)).toEqual(['6','23']);
     expect(rows.filter(missingFigure).map(r=>r.number)).toEqual(['23']);
     expect(splitSheets([data[0]!,{...data[1]!,page:4}]).some(r=>r.inferred)).toBe(false);
 });

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import {Blob} from 'node:buffer';
+import {localReference} from '../src/browser/reference-viewer';
 import {expect,it,vi} from 'vitest';
 import {DocumentJob} from '@nestos/ocr';
 import {PageDraft} from '../src/browser/conversion/page-draft';
@@ -79,4 +80,11 @@ it.each([false,true])('reuses the initial color filter on page retries (%s)',asy
         expect(preview).toHaveBeenCalledWith(2,'ocr',expect.anything(),expect.objectContaining({monochrome}));
         life.abort();await done;
     }finally{life.abort();dialogs.showModal=show;dialogs.close=close;}
+});
+
+it('resolves local source pages without following external paths',()=>{
+    const doc='/dev/book.md';
+    expect(localReference(doc,'./%E8%AF%95%E5%8D%B7.pdf#page=4')).toEqual({path:'/dev/试卷.pdf',page:4,pdf:true});
+    for(const href of ['a.pdf#page=0','..%2Fx.pdf','javascript:x.pdf','https://example.com/x.pdf'])
+        expect(localReference(doc,href)).toBeUndefined();
 });

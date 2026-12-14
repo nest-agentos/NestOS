@@ -90,7 +90,7 @@ interface EditorLifecycle {
     setVisible(visible: boolean): Promise<void>;
     createEntry(path: string, type: 'file' | 'directory'): Promise<void>;
     openDirectory(path: string): Promise<void>;
-    openResource(path: string, mode?: 'edit' | 'render'): Promise<void>;
+    openResource(path: string, mode?: 'edit' | 'render', elementId?:string): Promise<void>;
     getActiveResourceId(): string | null;
     assertRecovery(): void;
     captureRecovery(): unknown;
@@ -445,7 +445,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         selectionWork = openSelection(resourceItem(node));
         await selectionWork;
     }
-    async function openResource(path: string, mode?: 'edit' | 'render'): Promise<void> {
+    async function openResource(path: string, mode?: 'edit' | 'render', elementId?:string): Promise<void> {
         const virtual = options.virtualViews?.find(view => view.id === path);
         if (virtual) {
             selectionWork = select({ item: { id: path, type: 'file', icon: virtual.icon, version: '1',
@@ -455,7 +455,9 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             return;
         }
         await openPhysicalResource(path);
-        if (mode && tabs.current?.id === path) {await tabs.current.value?.editor?.switchToMode(mode); tabs.current.value?.editor?.focus();}
+        if (mode && tabs.current?.id === path) {await tabs.current.value?.editor?.switchToMode(mode);
+            if(elementId&&tabs.current?.id===path)await tabs.current.value?.editor?.navigateTo({elementId});
+            if(tabs.current?.id===path)tabs.current.value?.editor?.focus();}
     }
     const refreshDirectory = async () => {if (!closed && visible && tabs.current) await refreshDirectoryList(tabs.current.panel);};
     return Object.assign(dispose, {refreshDirectory, assertRecovery: () => tabs.assertRecovery(), captureRecovery: () => tabs.captureRecovery(), restoreRecovery: (state: unknown) => tabs.restoreRecovery(state), suspendForRecovery: () => {recovering = true; tabs.suspendForRecovery();}, createEntry, openDirectory, openResource, getActiveResourceId: () => tabs.current?.value?.node.id ?? null, async whenReady(): Promise<void> { await selectionWork; }, async setVisible(next: boolean): Promise<void> {

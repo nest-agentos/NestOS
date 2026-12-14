@@ -41,7 +41,7 @@ export function lineRoles(sheet:Sheet){
     return roles;
 }
 
-/** Suggest only gaps bounded by two adjacent pages. Never approve an inferred number. */
+/** Suggest only gaps bounded by two adjacent pages. Keep an explicit warning on the suggestion. */
 export function guessNumber(previous:Draft|undefined,rows:Draft[],role:Role){
     const [first,second]=rows;
     if(!previous?.number||!first||!second||previous.page+1!==first.page)return;
@@ -49,7 +49,7 @@ export function guessNumber(previous:Draft|undefined,rows:Draft[],role:Role){
     if(n<2||Number(second.number)!==n+1||first.number===String(n))return;
     const suffix=first.number&&String(n).endsWith(first.number);
     if(!suffix&&(first.number||!choices.test(first[role])))return;
-    first.number=String(n);first.inferred=first.pending=true;
+    first.number=String(n);first.inferred=true;
 }
 
 /** A diagram labelled for a different question may appear above its stem. */

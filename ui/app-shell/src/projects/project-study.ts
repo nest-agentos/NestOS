@@ -1,3 +1,5 @@
+import {referenceViewer} from '../browser/reference-viewer';
+import {bindOriginals} from '../browser/conversion/questions/entry';
 import {ACTION_ICONS,getLocale,sha256HexSync,t} from '@nestos/common';
 import {folderBrowserPath,projectRelativePath,workspacePath} from '@nestos/app-contracts';
 import type {ProjectFileAccess,ProjectService} from '@nestos/app-contracts/services';
@@ -14,8 +16,10 @@ export interface ProjectStudyContext {
     projects:ProjectService;files?:ProjectFileAccess;storage:StudyStorage;signal:AbortSignal;
     create?(parentPath:string,name:string,content:string):Promise<string>;
     open(path:string):Promise<void>;
+    edit?(path:string,cardId:string):Promise<void>;
 }
 interface Source {
+    bindSources:StudyHost["bindSources"];
     read(path:string):Promise<string>;
     assets:NonNullable<StudyHost['assets']>;
     dispose?():Promise<void>;
@@ -23,6 +27,7 @@ interface Source {
 async function source(ctx:ProjectStudyContext,folder:string,signal:AbortSignal):Promise<Source>{
     const files=ctx.files,route=(id:string)=>folderBrowserPath(folder)+'/@files'+projectRelativePath(id);
     if(files)return {
+        bindSources:referenceViewer((id,signal)=>files.readBytes(route(id),{signal})),
         read:async id=>{
             const data=await files.read(route(id),signal);
             if(data.kind!=='text')throw new FSError('EINVAL','Expected Markdown');
@@ -33,6 +38,7 @@ async function source(ctx:ProjectStudyContext,folder:string,signal:AbortSignal):
     };
     const owner=await ctx.projects.openWorkspace(folder);
     return {
+        bindSources:referenceViewer(owner.fs),
         read:async id=>{
             const node=await owner.fs.driver.getNode(id,{signal});
             if(!node||node.type!=='file')throw new FSError('ENOENT','Document missing');
@@ -51,7 +57,7 @@ function libraryHost(store:ProjectStudyStore,files:Source,open:(id:string)=>Prom
         const content=await files.read(id);
         return {content,revision:sha256HexSync(content)};
     };
-    return {store:path=>store.store(path),assets:files.assets,open,locale:getLocale(),
+    return {store:path=>store.store(path),assets:files.assets,bindSources:files.bindSources,open,locale:getLocale(),
         async list(){
             prepared.clear();
             const paths=await store.paths();
@@ -122,6 +128,11 @@ export class ProjectStudy {
         });
         if(this.ctx.create&&this.ctx.projects.workspaceAccess(project)==='rw'){
             let notify:Parameters<NonNullable<StudyHost['watch']>>[0]|undefined;
+            if(this.ctx.edit)host.editCard=async(file,cardId)=>{
+                const latest=await projects.get(id);
+                await this.ctx.edit!(folderBrowserPath(latest.path)+'/@files'+projectRelativePath(file),cardId);
+                dismiss();
+            };
             host.watch=listener=>{notify=listener;return ()=>{notify=undefined;};};
             host.creation=this.creation(id,()=>notify?.({type:'sources'}));
         }
@@ -154,6 +165,12 @@ export class ProjectStudy {
     private actions(id:string,store:ProjectStudyStore,options:MDxAdapterOptions):MDxPlugin{
         const signal=options.signal??this.ctx.signal;
         return {name:'host:project-study',install:context=>{
+            const files=this.ctx.files;
+            const release=files&&bindOriginals(async(path,active)=>{
+                const project=await this.ctx.projects.get(id);
+                active.throwIfAborted();
+                return files.readBytes(folderBrowserPath(project.path)+'/@files'+projectRelativePath(path),{signal:active});
+            },context);
             context.registerTitleBarButton?.({id:'study',icon:ACTION_ICONS.anki,title:t('editor.study'),
                 onClick:async({editor}:{editor:MDxEditor})=>{
                     try{await editor.flushPendingSave();await this.show(id,context.getDocumentPath());}
@@ -165,6 +182,7 @@ export class ProjectStudy {
                     const {editStudyProperties}=await import('../browser/study-properties');
                     await editStudyProperties({signal,defaults:async()=>({}),registered:(p,text)=>store.track(p,text)},editor,path,()=>context.getDocumentPath());
                 }});
+            return release;
         }};
     }
 }

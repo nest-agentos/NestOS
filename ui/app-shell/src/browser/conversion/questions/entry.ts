@@ -1,3 +1,4 @@
+import {referenceViewer,type ReadReference} from '../../reference-viewer';
 import {ACTION_ICONS,t} from '@nestos/common';
 import type {MDxEditor,MDxPlugin,StudyGeneration} from '@nestos/mdxeditor';
 import type {IFileSystem} from '@nestos/vfs-core';
@@ -5,6 +6,7 @@ import type {IFileSystem} from '@nestos/vfs-core';
 export interface NotebookHost {fs:IFileSystem;signal:AbortSignal;generation?:StudyGeneration;study?(path:string):Promise<void>;open(path:string):Promise<void>}
 export function bookPlugin(host:NotebookHost):MDxPlugin{
     return {name:'host:study-book',install(context){
+        const release=bindOriginals(host.fs,context);
         if(host.study)context.registerTitleBarButton?.({id:'study',icon:ACTION_ICONS.anki,title:t('editor.study'),
             visibleInMenu:()=>/\.(md|markdown|mind|mdx)$/i.test(context.getDocumentPath()??''),
             onClick:async({editor}:{editor:MDxEditor})=>{
@@ -29,5 +31,17 @@ export function bookPlugin(host:NotebookHost):MDxPlugin{
                 try{await (await import('./dialog')).fromNote({...host,path},text);}
                 catch{context.notify(t('convert.error'),'error');}
             }});
+        return release;
     }};
+}
+
+export function bindOriginals(source:IFileSystem|ReadReference,context:Parameters<MDxPlugin['install']>[0]){
+    const bind=referenceViewer(source);
+    let life=new AbortController();
+    const off=context.on('domUpdated',({element}:{element:HTMLElement})=>{
+        life.abort();life=new AbortController();
+        const path=context.getDocumentPath();
+        if(path)element.querySelectorAll<HTMLElement>('.mdx-question .mdx-solution .mdx-question-source').forEach(node=>bind(node,path,life.signal));
+    });
+    return ()=>{off();life.abort();};
 }
