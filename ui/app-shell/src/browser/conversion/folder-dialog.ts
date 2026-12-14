@@ -3,6 +3,7 @@ import {recognitionCode} from '@nestos/ocr';
 import {pathUtils} from '@nestos/vfs-core';
 import {FolderJob,folderImage,folderTarget,planFolder,type FolderPlan} from './folder';
 import type {Host} from './dialog';
+import {conversionHeading} from './conversion-heading';
 import {Proofreader} from './proofreader';
 import {SourcePreview} from './source-preview';
 import './dialog.css';
@@ -21,6 +22,7 @@ class BatchDialog {
     private mode=node('select');
     private title=node('input');
     private mono=node('input');
+    private help=node('p',t('convert.batchHelp'));
     private summary=node('p');
     private status=node('p');
     private files=node('ol');
@@ -56,9 +58,8 @@ class BatchDialog {
         this.open.hidden=this.save.hidden=this.bar.hidden=this.start.hidden=true;
         const controls=node('div');
         controls.className='document-conversion__controls';
-        this.dialog.append(controls);
-        controls.append(node('h2',t('convert.batchTitle')),node('small',path),this.fields,
-            node('p',t('convert.batchHelp')),this.files,this.summary,this.bar,this.status,this.proof.panel,footer);
+        this.dialog.append(conversionHeading(t('convert.batchTitle'),path,this.title),controls);
+        controls.append(this.fields,this.help,this.files,this.summary,this.bar,this.status,this.proof.panel,footer);
         document.body.append(this.dialog);this.dialog.showModal();
         try {
             this.plan=await planFolder(fs,path,this.life.signal);
@@ -75,7 +76,7 @@ class BatchDialog {
         this.mode.add(new Option(t('convert.batchMany'),'multiple'));
         this.title.value=(pathUtils.basename(this.host.path)||t('convert.batchRoot'))+'.md';
         this.mono.type='checkbox';
-        this.fields.append(field(t('convert.batchMode'),this.mode),field(t('convert.target'),this.title),field(t('convert.color'),this.mono));
+        this.fields.append(field(t('convert.batchMode'),this.mode),field(t('convert.color'),this.mono));
         this.mode.onchange=()=>{this.describe();this.list();};
         this.title.oninput=()=>this.describe();
         this.start.hidden=false;this.start.onclick=()=>void this.run();
@@ -88,7 +89,8 @@ class BatchDialog {
     }
     private describe() {
         const {images,targets,occupied}=this.plan;
-        this.title.parentElement!.hidden=!this.combined;
+        this.title.disabled=false;this.title.readOnly=!this.combined;
+        this.title.hidden=!this.combined;
         const count=this.combined?images.length:targets.size;
         this.summary.textContent=t('convert.batchCount',{count,skip:images.length-count});
         this.start.disabled=count===0;
@@ -135,7 +137,7 @@ class BatchDialog {
         if(this.busy)return;
         const started=performance.now();
         this.ready=undefined;
-        this.busy=true;this.start.disabled=this.fields.disabled=true;this.actions();
+        this.busy=true;this.start.disabled=this.fields.disabled=this.title.disabled=true;this.actions();
         this.cancel.textContent=t('convert.batchStop');
         let code:string|undefined;
         try {
@@ -152,7 +154,7 @@ class BatchDialog {
             this.status.textContent=t(this.message(code))+' ('+code+')';
             if(code==='EEXIST'&&!this.job?.written.size)this.job=undefined;
         }finally{
-            this.busy=this.start.disabled=false;this.fields.disabled=!!this.job;
+            this.busy=this.start.disabled=false;this.fields.disabled=this.title.disabled=!!this.job;
             this.cancel.textContent=t('convert.close');this.actions();
             const result=this.life.signal.aborted?'cancelled':code?'failure':'success';
             log.info('folder.convert',{operation:'folder.convert',operationId:this.operationId,stage:'convert',code,result,
@@ -177,7 +179,7 @@ class BatchDialog {
         this.start.hidden=!failed;
         this.start.textContent=job.pendingRequests>failed?t('convert.retrySplit',{count:job.pendingRequests}):t('convert.batchRetry');
         if(!saved || this.life.signal.aborted)return;
-        this.fields.hidden=this.bar.hidden=true;
+        this.fields.hidden=this.bar.hidden=this.help.hidden=true;
         this.proof.show(job.sheets);
         if(!failed&&!job.sheets.has(this.selected))this.original.show(job.sheets.keys().next().value!);
         try {await this.host.refresh();}catch{this.status.textContent=t('convert.batchRefresh');}

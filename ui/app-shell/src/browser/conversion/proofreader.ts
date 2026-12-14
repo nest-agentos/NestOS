@@ -31,7 +31,11 @@ export class Proofreader {
     private urls=new Map<string,Promise<string>>();
     private renderer:MDxRenderer;
     private index=1;
-    private timer?:number;
+    private editing=false;
+    private dirty=true;
+    private switches=document.createElement('div');
+    private preview=document.createElement('button');
+    private edit=document.createElement('button');
     private generation=0;
     private page=0;
 
@@ -47,12 +51,19 @@ export class Proofreader {
         this.field.setAttribute('aria-label',t('convert.preview'));
         this.field.spellcheck=false;
         this.field.oninput=()=>this.input();
-        this.panel.append(this.title,this.view,this.field);
+        this.preview.textContent=t('convert.render');
+        this.edit.textContent=t('convert.edit');
+        this.preview.type=this.edit.type='button';
+        this.preview.onclick=()=>this.mode(false);
+        this.edit.onclick=()=>this.mode(true);
+        this.switches.className='document-conversion__switches';
+        this.switches.append(this.preview,this.edit,this.title);
+        this.panel.append(this.switches,this.view,this.field);
         signal.addEventListener('abort',()=>{this.clear();this.renderer.destroy();},{once:true});
     }
     private clear() {
         this.generation++;this.page++;
-        window.clearTimeout(this.timer);
+        this.dirty=true;
         this.renderer.cancelPending();
         for(const url of this.urls.values())void url.then(v=>{if(v)URL.revokeObjectURL(v);});
         this.urls.clear();
@@ -60,6 +71,7 @@ export class Proofreader {
     }
     reset(){
         this.clear();
+        this.editing=false;
         this.edits.clear();
         this.sheets=new Map();
         this.panel.hidden=true;
@@ -76,23 +88,33 @@ export class Proofreader {
         if(this.panel.hidden)return;
         this.clear();
         const text=this.edits.get(i)??this.sheets.get(i);
-        this.field.hidden=this.view.hidden=text===undefined;
         this.field.value=text??'';
         this.field.scrollTop=this.view.scrollTop=0;
+        this.mode(this.editing);
+    }
+    private mode(editing:boolean){
+        const available=this.sheets.has(this.index);
+        this.editing=editing;
+        this.field.hidden=!available||!editing;
+        this.view.hidden=!available||editing;
+        this.preview.disabled=this.edit.disabled=!available;
+        this.preview.setAttribute('aria-pressed',String(!editing));
+        this.edit.setAttribute('aria-pressed',String(editing));
         this.label();
-        if(text!==undefined)void this.render();
+        if(!this.view.hidden&&this.dirty){
+            this.dirty=false;
+            void this.render();
+        }
     }
     private label(){
         const count=this.edits.size;
-        this.title.textContent=this.field.hidden?t('convert.omitted'):t('convert.compare',{index:this.index})
-            +(count?' · '+t('convert.edited',{count}):'');
+        this.title.textContent=!this.sheets.has(this.index)?t('convert.omitted'):count?t('convert.edited',{count}):'';
     }
     private input() {
         if(this.field.value===this.sheets.get(this.index))this.edits.delete(this.index);
         else this.edits.set(this.index,this.field.value);
         this.label();this.changed();
-        window.clearTimeout(this.timer);
-        this.timer=window.setTimeout(()=>void this.render(),200);
+        this.dirty=true;
     }
     private async url(name:string) {
         if(!this.sheets.get(this.index)?.includes('@asset/'+name+')'))return '';

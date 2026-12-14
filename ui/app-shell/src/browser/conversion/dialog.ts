@@ -4,6 +4,7 @@ import {DocumentJob, pageRange, recognitionCode, type DocumentMode, type PageSou
 import type {OcrConfigurationControls} from '../../configuration/ocr-controls';
 import {checkSource,checkTarget,ConversionOutput,fileTarget,outputName} from './files';
 import {documentParts} from './partial';
+import {conversionHeading} from './conversion-heading';
 import {Proofreader} from './proofreader';
 import {SourcePreview} from './source-preview';
 import './dialog.css';
@@ -40,7 +41,7 @@ class Conversion {
     private range=element('input');
     private mono=element('input');
     private advice=element('p');
-    private status=element('p');
+    private status=element('div');
     private bar=element('progress');
     private actions=element('footer');
     private retry?:HTMLButtonElement;
@@ -62,9 +63,8 @@ class Conversion {
     private get pdf(){return this.file.type==='application/pdf';}
     constructor(private host:Host) {}
     async show() {
-        const heading=element('h2',t('convert.title'));
         this.dialog.className='document-conversion';
-        this.dialog.setAttribute('aria-label',heading.textContent!);
+        this.dialog.setAttribute('aria-label',t('convert.title'));
         this.dialog.oncancel=e=>{e.preventDefault();if(!this.saving)this.cancel();};
         this.status.setAttribute('role','status');
         this.title.value=outputName(this.host.path);
@@ -72,9 +72,8 @@ class Conversion {
         this.bar.hidden=true;
         const controls=element('div');
         controls.className='document-conversion__controls';
-        this.dialog.append(controls);
-        controls.append(heading,element('small',this.host.path.split('/').pop()),field(t('convert.target'),this.title),
-            this.fields,this.advice,this.bar,this.status,this.proof.panel,this.actions);
+        this.dialog.append(conversionHeading(t('convert.title'),this.host.path,this.title),controls);
+        controls.append(this.fields,this.advice,this.bar,this.status,this.proof.panel,this.actions);
         this.host.signal.addEventListener('abort',()=>this.close(),{once:true,signal:this.signal});
         document.body.append(this.dialog);
         this.dialog.showModal();
@@ -217,7 +216,7 @@ class Conversion {
         if (job.failed.size) return this.incomplete(job,started);
         this.original.show(job.options.pages[0]!);
         this.advice.textContent='';
-        this.status.textContent=t('convert.review',{count:total,figures:this.output!.figures.size});
+        this.status.textContent='';
         this.saveButtons();
     }
     private async review(job:DocumentJob) {
@@ -231,7 +230,8 @@ class Conversion {
     private incomplete(job:DocumentJob,started:number) {
         const [first,code]=job.failed.entries().next().value!;
         this.original.show(first);
-        this.status.textContent=t('convert.failed',{count:job.completed.size});
+        const details=element('details'),summary=element('summary',t('convert.failed',{count:job.failed.size}));
+        details.append(summary,element('span',t(job.options.mode==='local'?'convert.keepLocal':'convert.keep')));
         const failed=Array.from(job.failed,([page,reason])=>{
             const label=this.pdf?t('convert.page',{index:page}):this.source.name;
             const row=element('span');
@@ -239,16 +239,17 @@ class Conversion {
             row.append(button(label,()=>this.original.inspect(page)),' ',t(key)+' ('+reason+')');
             return row;
         });
-        this.status.append(...failed);
+        details.append(...failed);
+        this.status.replaceChildren(details);
         log.warn('document.convert',{operation:'document.convert',operationId:this.operationId,stage:'pages',result:'partial',code,failed:failed.length,durationMs:Math.round(performance.now()-started)});
         this.partialButtons(job);
     }
     private partialButtons(job:DocumentJob){
         const code=job.failed.values().next().value;
-        this.advice.textContent=t(job.options.mode==='local'?'convert.keepLocal':'convert.keep');
+        this.advice.textContent='';
         const retry=this.retry=this.retryButton(job);
         const save=button(t('convert.save'),()=>void this.run('save',()=>this.save()));
-        this.buttons(button(t('convert.restart'),()=>this.restart()),save,retry);
+        this.buttons(button(t('convert.restart'),()=>this.restart()),retry,save);
         if(code==='OCR_NO_CONNECTION'||code==='OCR_FAILED')this.configButton();
     }
     private retryButton(job:DocumentJob) {
@@ -259,6 +260,7 @@ class Conversion {
             await this.process();
         }));
         if ([...job.failed.values()].includes('OCR_TRUNCATED'))retry.textContent=t('convert.retrySplit',{count:job.pendingRequests});
+        retry.title=t(mode==='local'?'convert.keepLocal':'convert.keep');
         return retry;
     }
     private failureHint(job:DocumentJob,reason:string):LocaleKey {

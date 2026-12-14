@@ -41,3 +41,29 @@ it('allows retry after a preview read error',async()=>{
     await vi.waitFor(()=>expect(dialog.querySelector('img')?.alt).toBe('photo'));
     life.abort();
 });
+
+it('switches between a rendered page and its editable Markdown without losing other pages',async()=>{
+    const {Proofreader}=await import('../src/browser/conversion/proofreader');
+    const life=new AbortController();
+    const proof=new Proofreader(life.signal,'test',async()=>undefined,vi.fn());
+    const field=proof.panel.querySelector('textarea')!;
+    const output=proof.panel.querySelector<HTMLElement>('.document-conversion__render')!;
+    const [render,edit]=proof.panel.querySelectorAll('button');
+    proof.show(new Map([[1,'first'],[3,'third']]));
+    expect(field.hidden).toBe(true);
+    expect(render!.getAttribute('aria-pressed')).toBe('true');
+    edit!.click();
+    expect(output.hidden).toBe(true);
+    field.value='**updated**';
+    field.dispatchEvent(new Event('input'));
+    proof.select(2);
+    expect(field.hidden&&output.hidden).toBe(true);
+    proof.select(3);
+    expect(field.value).toBe('third');
+    proof.select(1);
+    expect(field.value).toBe('**updated**');
+    render!.click();
+    await vi.waitFor(()=>expect(output.querySelector('strong')?.textContent).toBe('updated'));
+    expect(proof.content).toBe('**updated**\n\nthird');
+    life.abort();
+});
