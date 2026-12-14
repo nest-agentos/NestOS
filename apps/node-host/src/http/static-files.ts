@@ -33,7 +33,7 @@ export async function serveStatic(response: ServerResponse, method: string, dire
     if (!inside(root, target) || !inside(root, await realpath(target))) throw new FSError('EACCES', 'Static path is outside the UI root');
     const info = await stat(target);
     if (!info.isFile()) throw new FSError('ENOENT', 'Static file not found');
-    const encoded = /\.(html|js|css|json|svg)$/.test(target) ? encoding(acceptEncoding) : undefined;
+    const encoded = /\.(html|m?js|css|json|svg)$/.test(target) ? encoding(acceptEncoding) : undefined;
     const { body, etag } = await asset(target, `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`, encoded);
     const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[\w.]+$/.test(target);
     const unchanged = ifNoneMatch?.split(',').some(value => value.trim().replace(/^W\//, '') === etag || value.trim() === '*');
@@ -50,7 +50,7 @@ function inside(root: string, target: string): boolean {
 }
 function mime(file: string): string {
     const types: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
-        '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
+        '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.svg': 'image/svg+xml', '.woff2': 'font/woff2',
         '.woff': 'font/woff', '.ttf': 'font/ttf', '.png': 'image/png', '.jpg': 'image/jpeg', '.ico': 'image/x-icon' };
     return types[path.extname(file)] ?? 'application/octet-stream';
 }

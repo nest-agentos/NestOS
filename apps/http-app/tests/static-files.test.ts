@@ -17,10 +17,10 @@ it('reuses compressed hashed assets and honors conditional requests', async () =
     const headers = first.writeHead.mock.calls[0][1]; expect(headers['Cache-Control']).toContain('immutable');
     expect(gunzipSync(first.end.mock.calls[0][0]).toString()).toContain('cached');
     const second = response(); await serveStatic(second as unknown as ServerResponse, 'GET', directory, '/assets/app-abcdefgh.js', true, headers.ETag);
-    expect(second.writeHead.mock.calls[0][0]).toBe(304); expect(second.end).toHaveBeenCalledWith(undefined);
+    expect(second.writeHead.mock.calls[0][0]).toBe(304); expect(second.end).toHaveBeenCalledWith();
     expect(gzip).toHaveBeenCalledOnce();
     const plain = response(); await serveStatic(plain as unknown as ServerResponse, 'HEAD', directory, '/assets/app-abcdefgh.js', false);
-    expect(plain.writeHead.mock.calls[0][1].ETag).not.toBe(headers.ETag); expect(plain.end).toHaveBeenCalledWith(undefined);
+    expect(plain.writeHead.mock.calls[0][1].ETag).not.toBe(headers.ETag); expect(plain.end).toHaveBeenCalledWith();
 });
 it('revalidates HTML and refreshes cached bytes after a deployment', async () => {
     await writeFile(path.join(directory, 'index.html'), '<title>before</title>');
@@ -42,11 +42,17 @@ it('negotiates Brotli and keeps validators separate for each wire representation
     const gzipReply = response(); await serveStatic(gzipReply as unknown as ServerResponse, 'GET', directory, '/assets/app-abcdefgh.js', 'br;q=0,gzip;q=1', headers.ETag);
     expect(gzipReply.writeHead.mock.calls[0][0]).toBe(200); expect(gzipReply.writeHead.mock.calls[0][1]['Content-Encoding']).toBe('gzip');
     const head = response(); await serveStatic(head as unknown as ServerResponse, 'HEAD', directory, '/assets/app-abcdefgh.js', 'br', headers.ETag);
-    expect(head.writeHead.mock.calls[0][0]).toBe(304); expect(head.end).toHaveBeenCalledWith(undefined);
+    expect(head.writeHead.mock.calls[0][0]).toBe(304); expect(head.end).toHaveBeenCalledWith();
 });
 it.each(['br;q=0,gzip;q=0', 'br;q=invalid', '*;q=0', 'identity;q=1,br;q=0.5'])('does not apply an excluded encoding: %s', async accept => {
     await writeFile(path.join(directory, 'index.html'), '<title>Identity</title>');
     const reply = response(); await serveStatic(reply as unknown as ServerResponse, 'GET', directory, '/', accept);
     expect(reply.writeHead.mock.calls[0][1]['Content-Encoding']).toBeUndefined();
     expect(reply.end.mock.calls[0][0].toString()).toBe('<title>Identity</title>');
+});
+it('serves ECMAScript module workers with a JavaScript MIME type',async()=>{
+    await writeFile(path.join(directory,'assets/worker-abcdefgh.mjs'),'export {}');
+    const result=response();
+    await serveStatic(result as unknown as ServerResponse,'GET',directory,'/assets/worker-abcdefgh.mjs',false);
+    expect(result.writeHead.mock.calls[0][1]['Content-Type']).toContain('text/javascript');
 });

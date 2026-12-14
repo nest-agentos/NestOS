@@ -47,7 +47,7 @@ async function render(page:PDFPageProxy,signal:AbortSignal): Promise<Blob> {
 }
 
 export async function pdfSource(file:Blob,signal:AbortSignal):Promise<PageSource> {
-    GlobalWorkerOptions.workerSrc=worker;
+    GlobalWorkerOptions.workerSrc=worker+"?module=1";
     const data=await file.arrayBuffer();
     signal.throwIfAborted();
     const task=getDocument({data,isEvalSupported:false,useWasm:false,verbosity:0});
