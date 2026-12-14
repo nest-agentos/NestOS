@@ -135,3 +135,18 @@
 .page-manual footer button{padding-inline:10px}
 .document-conversion__switches .page-actions{gap:2px}
 @media(max-width:530px){.page-actions button{font-size:12px}.document-conversion__switches .page-actions button{padding-inline:5px}}
+
+.document-conversion footer:has(.conversion-more){flex-wrap:nowrap;gap:6px;align-items:center}
+.document-conversion footer:has(.conversion-more)>button,.conversion-more summary{padding:7px 9px;white-space:nowrap;font-size:13px}
+.conversion-more{position:relative;margin-right:auto}
+.conversion-more summary{cursor:pointer;list-style:none}
+.conversion-more summary::after{content:" ▾"}
+.conversion-more>div{position:absolute;bottom:100%;left:0;z-index:2;width:min(225px,60vw);padding:9px;display:grid;gap:6px;background:var(--bg-primary,white);border:1px solid var(--border-color,#aaa6);border-radius:10px;box-shadow:0 4px 18px #0002}
+.document-conversion .conversion-more>div>button{text-align:left;background:transparent!important;color:inherit!important;border:none;font-size:14px}
+.document-conversion .conversion-more>div>button:hover{background:#8882!important}
+.document-conversion__controls{container-type:inline-size}
+@container(max-width:460px){
+    .document-conversion footer:has(.conversion-more){gap:2px}
+    .document-conversion footer:has(.conversion-more)>button,.conversion-more summary{padding:9px 3px;font-size:12px}
+    .conversion-more summary::after{content:none}
+}

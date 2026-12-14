@@ -47,7 +47,7 @@ class Book {
     private list=el('select');
     private title=el('input');
     private status=el('output');
-    private save=btn(t('convert.save'),()=>void this.run('save',()=>this.persist()));
+    private save=btn(t('convert.saveFile'),()=>void this.run('save',()=>this.persist()));
     private life=new AbortController();
     private crops=new Map<string,File>();
     private imports=new Map<string,{path:string;name:string}>();
@@ -189,7 +189,7 @@ class Book {
             return new Option(label,String(i));
         }));
         this.list.selectedIndex=this.index;
-        this.save.textContent=t('convert.save')+' ('+this.rows.filter(r=>r.selected).length+')';
+        this.save.textContent=t('convert.saveFile')+' ('+this.rows.filter(r=>r.selected).length+')';
     }
     private select(index:number){
         this.index=index;this.active='question';this.refresh();

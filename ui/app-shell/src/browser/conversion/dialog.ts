@@ -157,7 +157,7 @@ class Conversion {
         this.advice.textContent=guidance(this.mode.value,this.options);
     }
     private restart(){
-        if((!this.proof.edits.size&&!this.undos.size)||window.confirm(t('convert.discard')))this.reset();
+        if(window.confirm(t('convert.resetTip')))this.reset();
     }
     private reset() {
         this.undos.clear();this.job=undefined;this.output=undefined;this.proof.reset();this.retry=undefined;
@@ -171,8 +171,16 @@ class Conversion {
         }));
     }
     private buttons(...choices:HTMLButtonElement[]) {
-        this.actions.replaceChildren(button(t('convert.cancel'),()=>this.cancel()),...choices);
-        if(this.output&&!this.output.created&&choices.length)this.actions.lastChild!.before(this.stash);
+        const cancel=button(t('convert.cancel'),()=>this.cancel());
+        this.actions.replaceChildren(cancel,...choices);
+        if(!this.output||this.output.created||!choices.length)return;
+        const menu=element('details'),items=element('div');
+        menu.className='conversion-more';
+        items.append(button(t('convert.restart'),()=>this.restart()),this.stash,element('small',t('convert.draftTip')));
+        menu.append(element('summary',t('convert.moreActions')),items);
+        menu.addEventListener('focusout',e=>{if(e.relatedTarget&&!menu.contains(e.relatedTarget as Node))menu.open=false;});
+        menu.onkeydown=e=>{if(e.key==='Escape'){e.preventDefault();menu.open=false;}};
+        cancel.after(menu);
     }
     private async run(stage:string,task:()=>Promise<void>) {
         if(this.busy || this.signal.aborted)return;
@@ -375,8 +383,8 @@ class Conversion {
         const code=job.failed.values().next().value;
         this.advice.textContent='';
         const retry=this.retry=this.retryButton(job);
-        const save=button(t('convert.save'),()=>void this.run('save',()=>this.save()));
-        this.buttons(button(t('convert.restart'),()=>this.restart()),retry,...this.cardsButton(),save);
+        const save=button(t('convert.saveFile'),()=>void this.run('save',()=>this.save()));
+        this.reviewActions(save,retry);
         if(code==='OCR_NO_CONNECTION'||code==='OCR_FAILED')this.configButton();
     }
     private retryButton(job:DocumentJob) {
@@ -387,7 +395,7 @@ class Conversion {
             await this.process();
         }));
         if ([...job.failed.values()].includes('OCR_TRUNCATED'))retry.textContent=t('convert.retrySplit',{count:job.pendingRequests});
-        retry.title=t(mode==='local'?'convert.keepLocal':'convert.keep');
+        retry.title=t('convert.retryTip',{count:job.pendingRequests});
         return retry;
     }
     private failureHint(job:DocumentJob,reason:string):LocaleKey {
@@ -417,13 +425,16 @@ class Conversion {
     }
     private saveButtons() {
         this.proof.locked=!!this.output?.created;
-        const back=button(t('convert.back'),()=>this.restart());
-        back.hidden=!!this.output?.created;
-        const save=button(t('convert.save'),()=>void this.run('save',()=>this.save()));
+        const save=button(t('convert.saveFile'),()=>void this.run('save',()=>this.save()));
         save.disabled=!this.proof.pages().size;
         if(save.disabled)this.advice.textContent=t('convert.keepAll');
         if(this.book.checked&&!save.disabled)this.advice.textContent=t('convert.cards.checkFirst');
-        this.buttons(back,...(save.disabled?[]:this.cardsButton()),save);
+        this.reviewActions(save);
+    }
+    private reviewActions(save:HTMLButtonElement,...other:HTMLButtonElement[]){
+        save.title=t('convert.save');
+        const cards=save.disabled?[]:this.cardsButton();
+        this.buttons(...other,...(this.book.checked?[save,...cards]:[...cards,save]));
     }
     private async save() {
         const {fs,open,path}=this.host;
