@@ -8,7 +8,7 @@ const caption=/^\s*第\s*(\d{1,3})\s*题\s*$/;
 const choices=/(?:^|\n)\s*A[.．、][\s\S]*?B[.．、][\s\S]*?C[.．、][\s\S]*?D[.．、]/;
 const exam=/[一二三四五六七八九十]+\s*[.．、]\s*(?:选择|填空|解答|判断|计算)题/;
 
-export function paperRole(name:string,sheets:Sheet[]):Role{
+export function paperRole(name:string,sheets:Sheet[]):'answer'|'question'{
     if(!/答案|参考解答|answer\b/i.test(name))return 'question';
     if(sheets.some(s=>choices.test(s.content)||exam.test(s.content)&&/小题|每题/.test(s.content)))return 'question';
     return 'answer';
