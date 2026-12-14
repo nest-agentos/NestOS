@@ -67,3 +67,13 @@ function threadResource(address: string): string | undefined {
 function threadResourceId(source: string, subject: string): string {
     return threadPrefix + encodeURIComponent(JSON.stringify([source, subject]));
 }
+
+/** Decode visible Unicode for display and sharing, preserving delimiters and literal percent escapes. */
+export function readableWorkspaceHash(hash: string): string {
+    return hash.replace(/%[c-f][0-9a-f](?:%[89ab][0-9a-f]){1,3}/gi, bytes => {
+        try {
+            const char = decodeURIComponent(bytes);
+            return /^[\p{L}\p{M}\p{N}\p{S}\p{P}]$/u.test(char) ? char : bytes;
+        } catch {return bytes;}
+    });
+}

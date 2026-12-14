@@ -1,4 +1,5 @@
-import {formatDateTime} from '@nestos/ui-common';
+import {copyText, formatDateTime} from '@nestos/ui-common';
+import {readableWorkspaceHash} from '@nestos/app-contracts/routing';
 import {compareFileContents} from './file-compare';
 import {ACTION_ICONS, FILE_BROWSER_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {MDxEditor} from '@nestos/mdxeditor';
@@ -24,6 +25,7 @@ export function mountFileMenu(container: HTMLElement, editor: MDxEditor, options
             durationMs: Date.now() - started, ...(error ? {code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'FILE_READ_FAILED'} : {})};
         if (error) log.warn('file.menu', data); else log.info('file.menu', data);
     };
+    if (/^https?:$/.test(location.protocol)) mountPageLink(container, status, lifetime.signal, report);
     const details = async () => {
         const path = getPath(), read = ++generation, operationId = randomUUID(), started = Date.now(); if (!path) return;
         try {
@@ -88,4 +90,25 @@ export function mountFileMenu(container: HTMLElement, editor: MDxEditor, options
         }; info.append(backup);
     }
     container.append(status); return () => {lifetime.abort(); ++generation;};
+}
+
+function mountPageLink(container: HTMLElement, status: HTMLElement, signal: AbortSignal,
+    report: (action: string, id: string, started: number, error?: unknown) => void): void {
+    const button = document.createElement('button'), label = document.createElement('span');
+    button.type = 'button'; button.dataset.pageLink = ''; button.dataset.mdxMenuKeepOpen = '';
+    button.className = 'mdx-editor-titlebar__button mdx-file-menu__icon';
+    button.innerHTML = ACTION_ICONS.link;
+    label.textContent = button.title = t('editor.file.copyLink');
+    label.className = 'mdx-editor-titlebar__action-label';
+    button.append(label); container.append(button);
+    button.addEventListener('click', async () => {
+        const id = randomUUID(), started = Date.now();
+        const url = location.origin + location.pathname + readableWorkspaceHash(location.hash);
+        const ok = await copyText(url).catch(() => false);
+        if (!signal.aborted) {
+            status.style.overflowWrap = 'anywhere';
+            status.textContent = [t(ok ? 'editor.copySuccess' : 'editor.copyFailed'), url].join(' ');
+        }
+        report('copyLink', id, started, ok ? undefined : {code: 'CLIPBOARD_WRITE_FAILED'});
+    }, {signal});
 }

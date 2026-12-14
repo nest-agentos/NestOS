@@ -4,4 +4,4 @@ export {resolveBrowserTarget} from './session/browser-routes';
 export {remoteSessionPath} from './session/browser-routes';
 export {workbenchHash, workbenchHarnessTarget, workbenchSessionProject, workbenchUrlResource} from './session/workbench-url';
 export {isProjectDreamResource, projectDreamResource, projectIdFromDreamResource} from './session/workbench-url';
-export {workspaceHash, workspaceUrlResource} from './workspace-url';
+export {workspaceHash, workspaceUrlResource, readableWorkspaceHash} from './workspace-url';

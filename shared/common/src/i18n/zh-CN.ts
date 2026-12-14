@@ -5573,6 +5573,7 @@ export const zhCN = {
     'editor.file.noBackup': '暂无刷新前副本',
     'editor.plantuml.invalid': 'PlantUML 需要 @startuml 和 @enduml。请补全后重试；原源码保留如下。',
     'editor.plantuml.failed': 'PlantUML 服务或网络不可用，请检查网络、服务地址和图表语法后重试；原源码保留如下。',
+    'editor.file.copyLink': '复制页面链接',
     'editor.file.info': '文件信息',
     'editor.file.created': '创建时间',
     'editor.file.modified': '修改时间',

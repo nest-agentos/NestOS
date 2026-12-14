@@ -73,3 +73,17 @@ it('keeps labelled reload and file details in More',()=>{
     expect(f.container.querySelector('[data-file-refresh]')).not.toBeNull();
     const info=f.container.querySelector('summary')!;expect(info.querySelector('svg')).not.toBeNull();expect(info.querySelector('span')?.textContent).toBeTruthy();
 });
+
+it('copies the active Unicode route without the page query or decoding filename delimiters', async () => {
+    const saved = location.href, writeText = vi.fn(async () => {});
+    vi.stubGlobal('navigator', {clipboard: {writeText}});
+    try {
+        history.replaceState(null, '', '/?temp=1#/notes/old.md');
+        const {container} = fixture();
+        history.replaceState(null, '', '/?temp=1#/notes/数学题%23.md');
+        container.querySelector<HTMLButtonElement>('[data-page-link]')!.click();
+        const url = location.origin + '/#/notes/数学题%23.md';
+        await vi.waitFor(() => expect(container.textContent).toContain(url));
+        expect(writeText).toHaveBeenCalledWith(url);
+    } finally {history.replaceState(null, '', saved); vi.unstubAllGlobals();}
+});

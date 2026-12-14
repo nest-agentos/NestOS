@@ -1,4 +1,4 @@
-import {workspaceHash} from '@nestos/app-contracts/routing';
+import {readableWorkspaceHash, workspaceHash} from '@nestos/app-contracts/routing';
 import {expect, it} from 'vitest';
 import {parseWorkspaceHash} from '../src/navigation/workspace-hash';
 
@@ -27,4 +27,13 @@ it.each(['workbench', 'private', 'notes', 'kanban', 'toolbox', 'emails'])('uses 
     expect(hash).toBe('#/' + slug);
     expect(parseWorkspaceHash(hash, 'start')).toEqual({slug, resource: slug === 'workbench' ? '/' : undefined});
     expect(parseWorkspaceHash(hash + '/%2F', 'start')).toEqual({slug, resource: '/'});
+});
+
+it('shares readable filenames without unescaping syntax, control characters or literal escapes', () => {
+    const path = '/目录/数学题 ?#%2F.md';
+    const hash = readableWorkspaceHash(workspaceHash('notes', path));
+    expect(hash).toBe('#/notes/目录/数学题%20%3F%23%252F.md');
+    expect(parseWorkspaceHash(new URL(hash, 'https://example.org').hash, 'start').resource).toBe(path);
+    expect(readableWorkspaceHash('%E2%80%AE%A0%FF%AB%2F')).toBe('%E2%80%AE%A0%FF%AB%2F');
+    expect(readableWorkspaceHash('%E2%80%AE')).toBe('%E2%80%AE');
 });
