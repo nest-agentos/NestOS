@@ -61,15 +61,28 @@ export async function sendFigures(host:TutorHost,backend:ApplicationBackend,sess
     return recoverGenerationResult(backend,sessionId,id,signal,()=>false);
 }
 export function showTutor(host:TutorHost,id:string,url:string,signal:AbortSignal){
+    const existing=document.querySelector<HTMLDialogElement>('dialog.tutor-session');
+    if(existing)existing.close();
     const dialog=document.createElement('dialog'),bar=document.createElement('header'),body=document.createElement('div');
+    const title=document.createElement('strong'),actions=document.createElement('div');
     const full=document.createElement('a'),close=document.createElement('button'),life=new AbortController();
+    const wide=typeof matchMedia==='function'?matchMedia('(min-width: 900px)'):{matches:false,addEventListener:()=>{}};
     dialog.className='tutor-session';dialog.setAttribute('aria-label',t('tutor.chat'));
+    title.textContent=t('tutor.tabExplain');
     full.href=url;full.textContent=t('tutor.open');full.target='_blank';full.rel='noopener';
     close.type='button';close.textContent=t('convert.close');close.onclick=()=>dialog.close();
-    bar.append(full,close);dialog.append(bar,body);document.body.append(dialog);
+    actions.className='tutor-session__actions';actions.append(full,close);
+    bar.append(title,actions);dialog.append(bar,body);document.body.append(dialog);
+    const present=()=>{
+        if(dialog.open)dialog.close();
+        const dock=wide.matches;
+        dialog.classList.toggle('tutor-session--docked',dock);
+        if(dock)dialog.show();else dialog.showModal();
+    };
+    wide.addEventListener('change',present,{signal:life.signal});
     signal.addEventListener('abort',()=>dialog.close(),{once:true,signal:life.signal});
-    dialog.onclose=()=>{life.abort();dialog.remove();};
-    dialog.showModal();
+    dialog.onclose=()=>{if(!dialog.isConnected)return;life.abort();dialog.remove();};
+    present();
     void mount(host,id,body,life.signal);
 }
 async function mount(host:TutorHost,id:string,body:HTMLElement,signal:AbortSignal){

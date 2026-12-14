@@ -1,4 +1,4 @@
-import {studyExplanationKey} from '@nestos/mdxeditor';
+import {studyExplanationKey,studyStartKey} from '@nestos/mdxeditor';
 import {referenceViewer,type ReadReference} from '../../reference-viewer';
 import {ACTION_ICONS,t} from '@nestos/common';
 import type {MDxEditor,MDxPlugin,StudyGeneration} from '@nestos/mdxeditor';
@@ -8,6 +8,12 @@ export interface NotebookHost {bindExplanation?:import('@nestos/mdxeditor').Stud
 export function bookPlugin(host:NotebookHost):MDxPlugin{
     return {name:'host:study-book',install(context){
         if(host.bindExplanation)context.provide(studyExplanationKey,host.bindExplanation);
+        if(host.study)context.provide(studyStartKey,async()=>{
+            const editor=context.pluginManager.editorInstance as MDxEditor|undefined;
+            const path=context.getDocumentPath();if(!path)return;
+            try{await editor?.flushPendingSave();await host.study!(path);}
+            catch{context.notify(t('studyMeta.load'),'error');}
+        });
         const release=bindOriginals(host.fs,context);
         if(host.study)context.registerTitleBarButton?.({id:'study',icon:ACTION_ICONS.anki,title:t('editor.study'),
             visibleInMenu:()=>/\.(md|markdown|mind|mdx)$/i.test(context.getDocumentPath()??''),
@@ -16,14 +22,14 @@ export function bookPlugin(host:NotebookHost):MDxPlugin{
                 try{await editor.flushPendingSave();await host.study!(path);}
                 catch{context.notify(t('studyMeta.load'),'error');}
             }});
-        context.registerTitleBarButton?.({id:'study-properties',icon:ACTION_ICONS.filter,title:t('studyMeta.title'),
+        context.registerTitleBarButton?.({id:'study-properties',icon:ACTION_ICONS.info,title:t('studyMeta.title'),
             visibleInMenu:()=>/\.(md|markdown|mind|mdx)$/i.test(context.getDocumentPath()??''),
             onClick:async({editor}:{editor:MDxEditor})=>{
                 const path=context.getDocumentPath();
                 if(!path||editor.config.readOnly)return;
                 await (await import('../../study-properties')).documentProperties(host,editor,path,()=>context.getDocumentPath());
             }});
-        context.registerTitleBarButton?.({id:'study-book',icon:ACTION_ICONS.anki,title:t('convert.cards.book'),
+        context.registerTitleBarButton?.({id:'study-book',icon:ACTION_ICONS.promptList,title:t('convert.cards.book'),
             visibleInMenu:()=>/\.md$/i.test(context.getDocumentPath()??''),
             onClick:async({editor}:{editor:MDxEditor})=>{
                 const path=context.getDocumentPath();if(!path)return;

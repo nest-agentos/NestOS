@@ -136,24 +136,24 @@ class Conversion {
         this.mono.type='checkbox';
         this.mono.onchange=()=>this.toggleFilter();
         this.mode.onchange=()=>{this.previousMode='';this.changeMode();};
-        if(this.pdf)this.pdfFields();
+        const options=element('details');
+        options.className='conversion-options';
+        options.append(element('summary',t('convert.options')));
+        if(this.pdf)this.pdfFields(options);
         const filter=field(t('convert.color'),this.mono);
         filter.append(element('small',t('convert.filterMode')));
-        this.fields.append(filter);
-        if(this.host.study){
-            this.book.type='checkbox';
-            this.fields.append(field(t('convert.cards.paperMode'),this.book));
-        }
+        options.append(filter);
+        this.fields.append(options);
         this.reset();
     }
-    private pdfFields() {
+    private pdfFields(target:HTMLElement) {
         pdfModes(this.mode,this.options!);
         this.range.placeholder=t('convert.all');
         this.range.onchange=()=>{
             try {this.original.show(pageRange(this.range.value,this.pages.count)[0]!);}
             catch { /* The submit action reports invalid ranges. */ }
         };
-        this.fields.append(field(t('convert.mode'),this.mode),field(t('convert.range',{count:this.pages.count}),this.range));
+        target.append(field(t('convert.mode'),this.mode),field(t('convert.range',{count:this.pages.count}),this.range));
     }
     private previousMode='';
     private toggleFilter(){
@@ -232,13 +232,14 @@ class Conversion {
         else if(stage==='save')this.saveButtons();
         else this.reset();
         const message=stage==='resume'?'convert.draftError':this.output?.created?'convert.partial':messages[code]??'convert.error';
-        this.status.textContent=t(message)+' ('+code+')';
+        this.status.textContent=t(message);
         if(code==='EEXIST')this.title.select();
         if(code==='OCR_NO_CONNECTION'||code==='OCR_FAILED')this.configButton();
     }
     private configButton() {
         this.actions.prepend(button(t('convert.config'),()=>{
-            this.close();void this.host.ocr.configure();
+            this.ready=undefined;
+            void this.host.ocr.configure();
         }));
     }
     private async convert() {
@@ -395,7 +396,7 @@ class Conversion {
             const label=this.pdf?t('convert.page',{index:page}):this.source.name;
             const row=element('span');
             const key=this.failureHint(job,reason);
-            row.append(button(label,()=>this.original.inspect(page)),' ',t(key)+' ('+reason+')');
+            row.append(button(label,()=>this.original.inspect(page)),' ',t(key));
             return row;
         });
         details.append(...failed);
@@ -445,7 +446,7 @@ class Conversion {
     }
     private cardsButton(){
         if(!this.host.study||this.output?.created)return [];
-        return [button(t(this.book.checked?'convert.cards.next':'convert.cards.book'),()=>void this.cards())];
+        return [button(t('convert.bookNext'),()=>void this.cards())];
     }
     private saveButtons() {
         this.proof.locked=!!this.output?.created;

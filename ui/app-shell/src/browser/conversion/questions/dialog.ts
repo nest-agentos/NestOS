@@ -13,6 +13,7 @@ import {outputName} from '../files';
 import './book.css';
 
 const log=createModuleLogger('question-book');
+const PRIMARY_FIELDS:readonly StudyField[]=['question','answer','explanation','cause'];
 interface Target {fs:IFileSystem;path:string;signal:AbortSignal;generation?:StudyGeneration;open(path:string):Promise<void>}
 interface Input {monochrome?:boolean;metadata?:StudyMetadata;sources:FSNode[];sheets:Sheet[];asset:Assets;image?:(page:number)=>Promise<Blob>;done?():void}
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='')=>{const node=document.createElement(tag);node.textContent=text;return node;};
@@ -46,7 +47,6 @@ class Book {
     private info=el('small');
     private form=el('section');
     private list=el('ul');
-    private include=el('input');
     private title=el('input');
     private status=el('output');
     private save=btn(t('convert.saveFile'),()=>void this.run('save',()=>this.persist()));
@@ -73,7 +73,8 @@ class Book {
     private each=false;
     private cloze=false;
     private busy=false;
-    private active:StudyField='question';
+    private dirty=false;
+    private moreOpen=false;
     private operationId=randomUUID();
     private pending=new Map<string,{draftId:string;operationId:string}>();
     private get row(){return this.rows[this.index]!;}
@@ -97,31 +98,41 @@ class Book {
         select.add(new Option(t('convert.cards.key'),'answer'));
         select.value=this.role;
         select.onchange=()=>{
-            if(!window.confirm(t('convert.cards.reparse'))){select.value=this.role;return;}
+            if(this.dirty&&!window.confirm(t('convert.cards.reparse'))){select.value=this.role;return;}
             this.role=select.value==='answer'?'answer':'question';
-            this.rows=this.parseRows();this.prior=undefined;this.select(0);
+            this.rows=this.parseRows();this.prior=undefined;this.dirty=false;this.select(0);
         };
         return select;
     }
+    private headerOptions(){
+        const menu=el('details');menu.className='book-options';
+        menu.append(el('summary',t('convert.cards.saveOptions')));
+        const box=el('div');
+        const filter=check(t('convert.color'),this.orig.monochrome,v=>{
+            this.orig.monochrome=v;this.select(this.index);
+        });
+        filter.append(el('small',t('convert.filterMode')));
+        box.append(check(t('convert.cards.each'),false,v=>{this.each=v;this.dirty=true;}),
+            check(t('convert.cards.cloze'),false,v=>{this.cloze=v;this.dirty=true;}),filter);
+        menu.append(box);return menu;
+    }
     show(){
-        const close=()=>{if(!this.busy&&window.confirm(this.writer.created?t('convert.cards.keep'):t('convert.discard')))this.close();};
+        const close=()=>{
+            if(this.busy)return;
+            if((this.dirty||this.writer.created)&&!window.confirm(this.writer.created?t('convert.cards.keep'):t('convert.discard')))return;
+            this.close();
+        };
         this.root.className='question-book';this.root.oncancel=e=>{e.preventDefault();close();};
         this.root.setAttribute('aria-label',t('convert.cards.bookTitle'));
         this.host.signal.addEventListener('abort',()=>this.close(),{once:true,signal:this.life.signal});
         const top=el('header'),bottom=el('footer'),area=el('div'),panel=el('section');
         this.title.value=outputName(this.host.path).slice(0,-3)+'-'+t('convert.cards.bookTitle')+'.md';
         this.title.setAttribute('aria-label',t('convert.cards.bookTitle'));
-        top.append(el('strong',t('convert.cards.bookTitle')),this.title,btn(t('studyMeta.title'),()=>void this.properties()),check(t('convert.cards.each'),false,v=>this.each=v),
-            check(t('convert.cards.cloze'),false,v=>this.cloze=v));
-        const filter=check(t('convert.color'),this.orig.monochrome,v=>{
-            this.orig.monochrome=v;this.select(this.index);
-        });
-        filter.append(el('small',t('convert.filterMode')));
-        top.append(filter);
+        this.title.oninput=()=>{this.dirty=true;};
+        top.append(el('strong',t('convert.cards.bookTitle')),this.title,btn(t('studyMeta.title'),()=>void this.properties()),this.headerOptions());
         this.list.className='book-questions';
         this.list.setAttribute('aria-label',t('convert.cards.select'));
-
-        panel.append(this.rolePicker(),this.list,this.info,this.scope(),this.pairing());
+        panel.append(this.rolePicker(),this.scope(),this.list,this.info,this.pairing());
         area.className='book-area';area.append(panel,this.orig.panel,this.form);
         this.controls.append(top,area);
         bottom.append(this.status,btn(t('convert.cancel'),close),this.save);
@@ -132,12 +143,12 @@ class Book {
         const signal=this.life.signal,path=pathUtils.dirname(this.input.sources[0]!.path);
         return studyPropertiesDialog({mode:'book',signal,name:this.title.value,current:this.metadata,
             defaults:studyFolder(this.host.fs,path,signal).then(d=>d.effective),
-            save:async meta=>{this.metadata=meta;this.select(this.index);}});
+            save:async meta=>{this.metadata=meta;this.dirty=true;this.select(this.index);}});
     }
     private close(){this.life.abort();this.root.close();this.root.remove();}
     private originalPage(){
         const {fs,path}=this.host,source=this.input.sheets[0]!;
-        const button=btn(t('convert.cards.openPage',{page:this.row.page}),()=>void this.run('original',async()=>{
+        return btn(t('convert.cards.openPage',{page:this.row.page}),()=>void this.run('original',async()=>{
             const signal=this.life.signal;
             const file=pathUtils.join(pathUtils.dirname(path),source.name);
             const node=await fs.driver.getNode(file,{signal});
@@ -146,16 +157,13 @@ class Book {
             const {pdfSource}=await import('../pdf-source');
             const pdf=await pdfSource(new Blob([bytes],{type:'application/pdf'}),signal);
             if(this.input.sheets.some(s=>s.page>pdf.count))throw new Error('OCR_PAGE_RANGE');
-            this.input.sources.push(node);
-            this.input.image=pdf.image;
-            this.orig.useImage(pdf.image);
-            this.select(this.index);
+            this.input.sources.push(node);this.input.image=pdf.image;
+            this.orig.useImage(pdf.image);this.select(this.index);
         }));
-        return button;
     }
     private scope(){
-        const box=el('div');
-        const select=(fn:(r:Draft)=>boolean)=>{this.rows.forEach(r=>r.selected=fn(r));this.refresh();};
+        const box=el('div');box.className='book-scope';
+        const select=(fn:(r:Draft)=>boolean)=>{this.rows.forEach(r=>r.selected=fn(r));this.dirty=true;this.refresh();};
         box.append(btn(t('convert.cards.all'),()=>select(()=>true)),btn(t('convert.cards.none'),()=>select(()=>false)),
             btn(t('convert.cards.only'),()=>select(r=>r.flag)));
         return box;
@@ -180,6 +188,7 @@ class Book {
             const k=kinds[role.selectedIndex]!;
             const count=pair(this.rows,splitSheets(readPaper(source?.name??'',readFrontMatter(content).body),k),k);
             if(count&&source)this.input.sources.push(source);
+            if(count)this.dirty=true;
             this.status.textContent=t('convert.cards.matched',{count,missing:this.rows.length-count});
             this.select(this.index);
         }));
@@ -196,7 +205,6 @@ class Book {
         this.info.textContent=missing.length||repeated.size?t('convert.cards.numbering',{missing:missing.join(', ')||'–',repeat:[...repeated].join(', ')||'–'}):'';
         while(this.list.children.length>this.rows.length)this.list.lastElementChild!.remove();
         this.rows.forEach((row,i)=>this.updateItem(row,i,repeated.has(Number(row.number))));
-        this.include.checked=this.row.selected;
         const count=this.rows.filter(r=>r.selected).length;
         this.save.textContent=t('convert.saveFile')+' ('+count+')';
         this.save.disabled=this.busy||!count;
@@ -207,7 +215,7 @@ class Book {
             item=el('li');
             const toggle=el('input');
             toggle.type='checkbox';
-            toggle.onchange=()=>{this.rows[i]!.selected=toggle.checked;this.refresh();};
+            toggle.onchange=()=>{this.rows[i]!.selected=toggle.checked;this.dirty=true;this.refresh();};
             item.append(toggle,btn('',()=>this.select(i)));
             this.list.append(item);
         }
@@ -222,56 +230,60 @@ class Book {
         view.setAttribute('aria-current',String(i===this.index));
     }
     private select(index:number){
-        this.index=index;this.active='question';this.refresh();
+        this.index=index;this.refresh();
         const row=this.row,box=el('div');
         const number=el('input');number.value=row.number;number.size=5;
-        number.oninput=()=>{row.inferred=false;row.number=number.value;this.refresh();};
-        this.include.type='checkbox';
-        this.include.onchange=()=>{row.selected=this.include.checked;this.refresh();};
-        box.append(field(t('convert.cards.number'),number),field(t('convert.cards.choose'),this.include),
-            check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.refresh();}));
+        number.oninput=()=>{row.inferred=false;row.number=number.value;this.dirty=true;this.refresh();};
+        box.append(field(t('convert.cards.number'),number),
+            check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.dirty=true;this.refresh();}));
         this.form.replaceChildren(box);
         if(!this.input.image&&/\.pdf$/i.test(this.input.sheets[0]!.name))this.form.append(this.originalPage());
         if(missingFigure(row))this.form.append(el('small',t('convert.cards.missingFigure')));
         if(row.inferred)this.form.append(el('small',t('convert.cards.inferred')));
         if(row.uncertain)this.form.append(el('small',t('convert.cards.hand')));
-        const props=el('details');
-        props.append(el('summary',t('studyMeta.override')));
-        for(const key of studyFields){
-            const override=studyProperties.some(k=>k===key);
-            this.addField(row,key,override?props:this.form);
-        }
-        this.form.append(props);
+        for(const key of PRIMARY_FIELDS)this.addField(row,key,this.form);
+        this.form.append(this.extraFields(row));
         if(this.host.generation)this.form.append(this.ai(row,this.host.generation));
         this.form.scrollTop=0;
         const sheet=this.input.sheets.find(s=>s.page===row.page)!;
-        void this.orig.show({...sheet,content:row.original??sheet.content},task=>void this.run('crop',async()=>{
-            const file=await task();this.crops.set(file.name,file);
-            row[this.active]+='\n\n![figure](@asset/'+file.name+')';this.select(index);
+        void this.orig.show({...sheet,content:row.original??sheet.content},(targetField,task)=>void this.run('crop',async()=>{
+            const file=await task();this.crops.set(file.name,file);this.dirty=true;
+            row[targetField]+=(row[targetField]?'\n\n':'')+'![figure](@asset/'+file.name+')';
+            this.select(index);
         })).catch(()=>{this.status.textContent=t('convert.error');});
     }
+    private extraFields(row:Draft){
+        const extra=el('details');extra.className='book-more-fields';
+        const secondary=studyFields.filter(k=>!PRIMARY_FIELDS.includes(k));
+        const filled=secondary.filter(k=>Boolean(row[k]?.trim())).length;
+        extra.open=this.moreOpen;extra.ontoggle=()=>{this.moreOpen=extra.open;};
+        extra.append(el('summary',filled?`${t('convert.cards.moreFields')} (${filled})`:t('convert.cards.moreFields')));
+        for(const key of secondary)this.addField(row,key,extra);
+        return extra;
+    }
     private addField(row:Draft,key:StudyField,target:HTMLElement){
-        const input=el('textarea');input.value=row[key];input.rows=key==='question'?6:key==='explanation'?4:2;
+        const input=el('textarea');input.value=row[key];input.rows=key==='question'?5:key==='explanation'?3:2;
         input.dataset.field=key;
-        input.onfocus=()=>this.active=key;
-        input.oninput=()=>{row[key]=input.value;if(key==='question')this.refresh();};
+        input.oninput=()=>{row[key]=input.value;this.dirty=true;if(key==='question')this.refresh();};
         const prop=studyProperties.find(k=>k===key);
         if(prop){input.placeholder=this.metadata[prop]??'';input.rows=1;}
         target.append(field(t(`convert.cards.${key}`),input));
         if(key!=='question')return;
-        const tools=el('div');
-        tools.append(btn(t('convert.cards.split'),()=>this.replace(splitRow(row,input.selectionStart))),
+        const tools=el('details');tools.className='book-split-tools';
+        tools.append(el('summary',t('convert.cards.splitTools')));
+        const bar=el('div');
+        bar.append(btn(t('convert.cards.split'),()=>this.replace(splitRow(row,input.selectionStart))),
             btn(t('convert.cards.subs'),()=>this.replace(splitRow(row))),
             btn(t('convert.cards.merge'),()=>{
                 const next=this.rows[this.index+1];
                 if(next){const merged={...row};mergeRows(merged,next);this.replace([merged],2);}
             }),btn(t('convert.cards.copy'),()=>this.replace([row,{...row,id:randomUUID(),pending:false}])),
             btn(t('convert.cards.undo'),()=>{if(this.prior){this.rows=this.prior;this.prior=undefined;this.select(Math.min(this.rows.length-1,this.index));}}));
-        this.form.append(tools);
+        tools.append(bar);this.form.append(tools);
     }
     private replace(parts:Draft[],count=1){
         if(!parts.length){this.status.textContent=t('convert.cards.break');return;}
-        this.prior=this.rows.map(r=>({...r}));this.rows.splice(this.index,count,...parts);this.select(this.index);
+        this.dirty=true;this.prior=this.rows.map(r=>({...r}));this.rows.splice(this.index,count,...parts);this.select(this.index);
     }
     private ai(row:Draft,gen:StudyGeneration){
         const box=el('div'),result=el('textarea');
@@ -289,7 +301,7 @@ class Book {
                 if((error as {recovery?:string}).recovery==='pending'){this.pending.set(row.id,ids);button.textContent=t('convert.cards.recover');}
                 throw error;
             }
-            box.replaceChildren(result,btn(t('convert.cards.apply'),()=>{row.cause=result.value;this.select(this.index);}));
+            box.replaceChildren(result,btn(t('convert.cards.apply'),()=>{row.cause=result.value;this.dirty=true;this.select(this.index);}));
         }));
         box.append(button);return box;
     }
@@ -309,7 +321,7 @@ class Book {
         }catch(error){
             const code=recognitionCode(error);
             const label=stage==='original'?'convert.cards.originalError':code==='OCR_CARD_BLANK'?'convert.cards.blank':code==='OCR_CARD_CLOZE'?'convert.cards.clozeHint':code==='EEXIST'?'convert.conflict':'convert.error';
-            this.status.textContent=(this.writer.created?t('convert.cards.index',{count:this.writer.created}):'')+t(label)+' ('+code+')';
+            this.status.textContent=(this.writer.created?t('convert.cards.index',{count:this.writer.created}):'')+t(label);
             log.warn('book.create',{...meta,result:'failure',code,durationMs:Date.now()-started});
         }finally{this.busy=false;this.save.disabled=!this.rows.some(r=>r.selected);this.controls.disabled=!!this.writer.created;}
     }

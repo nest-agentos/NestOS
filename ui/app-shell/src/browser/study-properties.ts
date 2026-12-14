@@ -25,7 +25,7 @@ function failure(value:unknown,stage:string){
     const code=raw&&/^[A-Z][A-Z_0-9]{1,62}$/.test(raw)?raw:'STUDY_PROPERTIES_FAILED';
     const message=code==='FRONT_MATTER_INVALID'?'studyMeta.invalid':code.endsWith('_CHANGED')?'studyMeta.changed'
         :stage==='read'?'studyMeta.load':'studyMeta.failure';
-    return {code,label:t(message)+' ('+code+')'};
+    return {code,label:t(message)};
 }
 function values(form:HTMLFormElement,mode:Options['mode']):StudyMetadata{
     const data=new FormData(form),result:StudyMetadata={};
@@ -46,7 +46,7 @@ function fields(options:Options,grid:HTMLElement,defaults:StudyMetadata){
     }
     if(mode!=='folder'){
         const {holder,input}=field('type',t('studyMeta.type'));
-        input.value=current.type??'';input.placeholder='mistake-book';grid.append(holder);
+        input.value=current.type??'';input.placeholder=t('convert.cards.bookTitle');grid.append(holder);
     }
     const {holder,input}=field('tags',t('studyMeta.tags'));
     input.value=current.tags?.join(', ')??'';input.placeholder=t('studyMeta.tagsHint');

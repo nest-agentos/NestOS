@@ -1,4 +1,4 @@
-import {studyExplanationKey} from '@nestos/mdxeditor';
+import {studyExplanationKey,studyStartKey} from '@nestos/mdxeditor';
 import {referenceViewer} from '../browser/reference-viewer';
 import {bindOriginals} from '../browser/conversion/questions/entry';
 import {ACTION_ICONS,getLocale,sha256HexSync,t} from '@nestos/common';
@@ -115,7 +115,7 @@ export class ProjectStudy {
         };
         return {label:t('editor.studyCreate'),documents:{save}};
     }
-    async show(id:string,path?:string){
+    async show(id:string,path?:string,autoStart=false){
         const {projects,signal}=this.ctx;
         const project=await projects.get(id);
         signal.throwIfAborted();
@@ -146,7 +146,7 @@ export class ProjectStudy {
             void view.destroy().finally(()=>files.dispose?.());
         };
         signal.addEventListener('abort',dismiss,{once:true});close.onclick=dismiss;
-        if(path)await view.selectDocument(path);
+        if(path)await view.selectDocument(path,autoStart);
     }
     editor(id:string,options:MDxAdapterOptions):MDxAdapterOptions{
         if(options.target?.kind!=='file'||options.contentFormat!=='markdown')return options;
@@ -169,6 +169,11 @@ export class ProjectStudy {
         const signal=options.signal??this.ctx.signal;
         return {name:'host:project-study',install:context=>{
             if(this.ctx.bindExplanation)context.provide(studyExplanationKey,this.ctx.bindExplanation);
+            context.provide(studyStartKey,async()=>{
+                const editor=context.pluginManager.editorInstance as MDxEditor|undefined;
+                try{await editor?.flushPendingSave();await this.show(id,context.getDocumentPath(),true);}
+                catch{context.notify(t('studyMeta.load'),'error');}
+            });
             const files=this.ctx.files;
             const release=files&&bindOriginals(async(path,active)=>{
                 const project=await this.ctx.projects.get(id);
@@ -180,7 +185,7 @@ export class ProjectStudy {
                     try{await editor.flushPendingSave();await this.show(id,context.getDocumentPath());}
                     catch{context.notify(t('studyMeta.load'),'error');}
                 }});
-            if(!options.readOnly)context.registerTitleBarButton?.({id:'study-properties',icon:ACTION_ICONS.filter,title:t('studyMeta.title'),
+            if(!options.readOnly)context.registerTitleBarButton?.({id:'study-properties',icon:ACTION_ICONS.info,title:t('studyMeta.title'),
                 onClick:async({editor}:{editor:MDxEditor})=>{
                     const path=context.getDocumentPath();if(!path)return;
                     const {editStudyProperties}=await import('../browser/study-properties');

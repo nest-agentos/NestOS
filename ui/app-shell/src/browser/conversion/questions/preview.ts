@@ -1,9 +1,12 @@
 import {randomUUID,t} from '@nestos/common';
 import {openRaster,type Box} from '@nestos/ocr';
+import type {StudyField} from '@nestos/mdxeditor';
 import type {Assets} from './save';
 import type {Sheet} from './draft';
 import {filterImage} from '../color-filter';
 import {Proofreader} from '../proofreader';
+
+const CROP_TARGETS:readonly StudyField[]=['question','answer','explanation'];
 
 export class Originals {
     private url?:string;
@@ -18,7 +21,7 @@ export class Originals {
     monochrome=false;
     useImage(image:(page:number)=>Promise<Blob>){this.image=image;}
     private clear(){if(this.url)URL.revokeObjectURL(this.url);}
-    async show(sheet:Sheet,crop:(task:()=>Promise<File>)=>void){
+    async show(sheet:Sheet,crop:(field:StudyField,task:()=>Promise<File>)=>void){
         this.clear();
         const version=++this.version;
         this.panel.replaceChildren();
@@ -30,17 +33,34 @@ export class Originals {
         const blob=await this.image(sheet.page);
         if(this.signal.aborted||version!==this.version)return;
         const img=document.createElement('img'),box=document.createElement('div'),frame=document.createElement('div');
+        const picker=document.createElement('div');
+        picker.className='book-crop-picker';picker.hidden=true;
         frame.className='book-image';box.hidden=true;
         const preview=this.monochrome?await filterImage(blob,this.signal,true):blob;
         if(this.signal.aborted||version!==this.version)return;
         img.alt=sheet.name;img.src=this.url=URL.createObjectURL(preview);img.draggable=false;
         frame.append(img,box);
-        this.panel.append(t('convert.cards.inspect'),frame);
-        drag(img,box,area=>crop(async()=>{
+        const hint=document.createElement('small');hint.textContent=t('convert.cards.inspect');
+        this.panel.append(hint,picker,frame);
+        drag(img,box,area=>showCropPicker(picker,box,field=>crop(field,async()=>{
             const raster=await openRaster(blob,this.signal);
             try{return await raster.crop(area,randomUUID()+'.png');}finally{raster.close();}
-        }));
+        })));
     }
+}
+function showCropPicker(picker:HTMLElement,box:HTMLElement,choose:(field:StudyField)=>void){
+    picker.replaceChildren();
+    const label=document.createElement('span');label.textContent=t('convert.cards.cropTo');
+    picker.append(label);
+    for(const field of CROP_TARGETS){
+        const b=document.createElement('button');b.type='button';b.textContent=t(`convert.cards.${field}`);
+        b.onclick=()=>{picker.hidden=true;box.hidden=true;choose(field);};
+        picker.append(b);
+    }
+    const cancel=document.createElement('button');cancel.type='button';cancel.textContent=t('convert.cancel');
+    cancel.onclick=()=>{picker.hidden=true;box.hidden=true;};
+    picker.append(cancel);
+    picker.hidden=false;
 }
 function drag(img:HTMLImageElement,outline:HTMLElement,done:(area:Box)=>void){
     let start:number[]|undefined;
