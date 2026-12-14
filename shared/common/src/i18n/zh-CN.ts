@@ -4730,7 +4730,7 @@ export const zhCN = {
     'workbench.startWithAgent': '使用 {name} 新建会话',
     'workbench.agentDetails': '查看 {name} 的详情与项目入口',
     'workbench.maximize': '全屏显示',
-    'workbench.restore': '恢复',
+    'workbench.restore': '退出全屏',
     'workbench.resizeSections': '调整侧栏分区高度',
     'workbench.resizeSidebar': '调整侧栏宽度',
     'workbench.closeSaved': '关闭已保存标签（保留固定项）',

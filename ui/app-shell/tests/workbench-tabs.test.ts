@@ -172,6 +172,9 @@ it('moves restore and pin into the active title bar and restores from the button
         expect(navigation.hidden).toBe(true);
         const restore = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__restore')!;
         const pin = titleBar.querySelector<HTMLButtonElement>('.workbench-tabs__title-pin')!;
+        expect(pin.nextElementSibling).toBe(restore);
+        expect(pin.parentElement?.dataset.windowControls).toBe('true');
+        expect(restore.querySelector('rect')).toBeNull();
         expect(pin.parentElement?.nextElementSibling).toBe(menu);
         expect(inactiveTitle.querySelector('.workbench-tabs__restore')).toBeNull();
         expect(container.querySelectorAll('.workbench-tabs__restore')).toHaveLength(1);
@@ -181,6 +184,7 @@ it('moves restore and pin into the active title bar and restores from the button
         expect(container.querySelector('.workbench-tabs__bar')).toBe(bar);
         expect(navigation.hidden).toBe(false);
         expect(restore.isConnected).toBe(false);
+        expect(titleBar.querySelector('[data-window-controls]')).toBeNull();
         expect(document.activeElement).toBe(button);
         button.click();
         draft.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));

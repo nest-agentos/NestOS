@@ -4729,7 +4729,7 @@ export const en: LocaleStrings = {
     'workbench.startWithAgent': 'Start a conversation with {name}',
     'workbench.agentDetails': 'View details and projects for {name}',
     'workbench.maximize': 'Show full screen',
-    'workbench.restore': 'Restore',
+    'workbench.restore': 'Exit full screen',
     'workbench.resizeSections': 'Resize sidebar sections',
     'workbench.resizeSidebar': 'Resize sidebar',
     'workbench.closeSaved': 'Close saved tabs (keep pinned)',

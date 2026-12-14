@@ -962,7 +962,9 @@ export class WorkbenchTabs<T> {
     private syncTitleBarControls(): void {
         const tab = this.current, fallback = this.maximizedTitleBar;
         const maximized = this.container.dataset.maximized === 'true', header = this.activeTitleBar();
+        const previousParent = this.restoreControl.parentElement;
         if (!tab || (!maximized && !header?.inlineWindowControls)) {
+            previousParent?.removeAttribute('data-window-controls');
             this.restoreControl.remove(); this.pinControl.remove(); fallback.element.hidden = true;
             return;
         }
@@ -970,12 +972,14 @@ export class WorkbenchTabs<T> {
         fallback.element.hidden = !!header;
         if (!header) fallback.update(this.titleBarState());
         this.syncWindowControl(maximized);
-        if (this.restoreControl.parentElement !== actions) {
+        if (previousParent !== actions) {
+            previousParent?.removeAttribute('data-window-controls');
             const focused = document.activeElement;
-            const control = [this.restoreControl, this.pinControl].find(button => button === focused);
-            actions.append(this.restoreControl, this.pinControl);
+            const control = [this.pinControl, this.restoreControl].find(button => button === focused);
+            actions.append(this.pinControl, this.restoreControl);
             control?.focus();
         }
+        actions.dataset.windowControls = 'true';
         const label = t(tab.pinned ? 'workbench.unpin' : 'workbench.pin');
         this.pinControl.title = label;
         this.pinControl.setAttribute('aria-label', label);
