@@ -139,3 +139,7 @@
 	path = mcp/codemcp
 	url = https://github.com/nest-agentos/codemcp.git
 	branch = main
+[submodule "libraries/ocr"]
+	path = libraries/ocr
+	url = git@github.com:nest-agentos/ocr.git
+	branch = main

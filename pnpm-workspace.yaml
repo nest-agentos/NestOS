@@ -43,6 +43,7 @@ overrides:
   "@nestos/driver-llm": "workspace:*"
   "@nestos/mdxeditor": "workspace:*"
   "@nestos/image-parser": "workspace:*"
+  "@nestos/ocr": "workspace:*"
   "@nestos/cells-driver": "workspace:*"
   "@nestos/vfs-core": "workspace:*"
   "@nestos/vmmmanager": "workspace:*"

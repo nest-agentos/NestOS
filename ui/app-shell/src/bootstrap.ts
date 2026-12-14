@@ -207,9 +207,16 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         icon: ACTION_ICONS.entertainmentView,
     });
 
-    const defaultEditorFactory = createEditorSwapFactory(createDocumentChatFactory(baseEditorFactory, services, backend, options.ui.prepareChatSubmission, request => handleNavigationRequest(request)), backend);
-    const chatFromFile = createFileChatHandler(backend, request => handleNavigationRequest(request));
     const ocr = createOcrControls(() => backend.ocr(), agentService, request => handleNavigationRequest(request));
+    const documentFactory: EditorFactory = (container, config) => {
+        if (config.target?.kind !== 'file' || config.readOnly) return baseEditorFactory(container, config);
+        const defaults = config.defaultPluginOptions;
+        const upload = defaults?.['interaction:upload'] as object | undefined;
+        return baseEditorFactory(container, {...config, defaultPluginOptions: {...defaults,
+            'interaction:upload': {reviewImage: ocr.reviewImage, ...upload}}});
+    };
+    const defaultEditorFactory = createEditorSwapFactory(createDocumentChatFactory(documentFactory, services, backend, options.ui.prepareChatSubmission, request => handleNavigationRequest(request)), backend);
+    const chatFromFile = createFileChatHandler(backend, request => handleNavigationRequest(request));
     cleanupFns.push(() => ocr.dispose());
     const deletionDialog = new ConfigurationDeletionDialog(services.configuration, undefined, ocr.deletionImpact);
     const settings = createSettingsAccess(backend, () => workspaces, {

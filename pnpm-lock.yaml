@@ -35,6 +35,7 @@ overrides:
   '@nestos/driver-llm': workspace:*
   '@nestos/mdxeditor': workspace:*
   '@nestos/image-parser': workspace:*
+  '@nestos/ocr': workspace:*
   '@nestos/cells-driver': workspace:*
   '@nestos/vfs-core': workspace:*
   '@nestos/vmmmanager': workspace:*
@@ -715,6 +716,9 @@ importers:
       '@nestos/mail':
         specifier: workspace:*
         version: link:../../libraries/mail
+      '@nestos/ocr':
+        specifier: workspace:*
+        version: link:../../libraries/ocr
       '@nestos/superadmin':
         specifier: workspace:*
         version: link:../superadmin
@@ -1540,6 +1544,18 @@ importers:
         specifier: ^3.2.4
         version: 3.2.4(@types/debug@4.1.13)(@types/node@20.19.43)(jiti@1.21.7)(jsdom@27.4.0)(tsx@4.20.6)(yaml@2.8.2)
 
+  libraries/ocr:
+    devDependencies:
+      tsup:
+        specifier: ^8.5.0
+        version: 8.5.1(@microsoft/api-extractor@7.55.1(@types/node@25.2.3))(jiti@1.21.7)(postcss@8.5.16)(tsx@4.20.6)(typescript@5.9.3)(yaml@2.8.2)
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^3.2.4
+        version: 3.2.4(@types/debug@4.1.13)(@types/node@25.2.3)(jiti@1.21.7)(jsdom@27.4.0)(tsx@4.20.6)(yaml@2.8.2)
+
   libraries/terminal-ui:
     dependencies:
       '@xterm/addon-fit':
@@ -1933,6 +1949,9 @@ importers:
       '@nestos/mail':
         specifier: workspace:*
         version: link:../../libraries/mail
+      '@nestos/ocr':
+        specifier: workspace:*
+        version: link:../../libraries/ocr
       '@nestos/ui-common':
         specifier: workspace:*
         version: link:../../libraries/ui-common

@@ -3,7 +3,7 @@ import {type OcrSettingsState,type OcrControls} from '@nestos/app-contracts/serv
 import { OcrAccess } from './ocr-access';
 import { editOcrPrompt } from './ocr-prompt-dialog';
 import type { OcrService } from '@nestos/app-contracts/services';
-import { escapeHTML, randomUUID, t, type NavigationRequest } from '@nestos/common';
+import { createModuleLogger, getLocale, escapeHTML, randomUUID, t, type NavigationRequest } from '@nestos/common';
 import { type IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import {Modal, Toast, type EditorTarget} from '@nestos/ui-common-adapter';
 
@@ -22,6 +22,23 @@ export function createOcrControls(load: () => Promise<OcrService>, agents: IAgen
     };
     const configure = (): Promise<boolean> => pending ??= resource.get().then(service => showConfiguration(service, openSettings)).finally(() => { pending = undefined; });
     return {
+        reviewImage: async (image, source, signal) => {
+            const {reviewImage} = await import('@nestos/ocr');
+            const operationId = randomUUID(), started = performance.now(), logger = createModuleLogger('image-ocr');
+            const record = (result: string, code?: string) => logger.info('ocr.review', {
+                operationId, operation: 'ocr.review', stage: source, result, code, durationMs: Math.round(performance.now() - started),
+            });
+            signal.throwIfAborted();
+            const parts = await reviewImage({image, source, signal, locale: getLocale(),
+                prepare: async active => {
+                    const ready = await (await resource.get()).ready(); active.throwIfAborted();
+                    return ready || configure();
+                },
+                recognize: async (blob, mode, active) => (await resource.get()).recognize(blob, active, mode),
+                onError: code => record('failure', code)});
+            record(parts ? 'success' : 'cancelled');
+            return parts;
+        },
         configure, label: async () => (await resource.get()).label(),
         readSettings: async () => configurationState(await resource.get()),
         saveSettings: async value => { const service = await resource.get(); await service.save({ ...await service.readSettings(), ...value }); },

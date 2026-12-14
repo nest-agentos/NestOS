@@ -38,6 +38,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@nestos/ocr": "workspace:*",
     "@nestos/common": "workspace:*",
     "@nestos/dream": "workspace:*",
     "@nestos/durable-kernel": "workspace:*",

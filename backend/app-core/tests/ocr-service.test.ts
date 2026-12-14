@@ -159,3 +159,13 @@ it('edits the existing recognition prompt and only restores a deleted prompt on 
     expect(await service.preparePromptEditor()).toBe(id);
     expect(await service.ready()).toBe(true);
 });
+
+it('requests a layout only in explicit layout mode without changing the configured prompt', async () => {
+    const {service,chat} = await setup();
+    await service.save({...service.snapshot(),connectionId:'ocr'});
+    const image = new Blob(['test'],{type:'image/png'});
+    await service.recognize(image,undefined,'layout');
+    await service.recognize(image);
+    expect(JSON.stringify(chat.mock.calls[0][1].messages)).toContain('handwriting');
+    expect(JSON.stringify(chat.mock.calls[1][1].messages)).not.toContain('handwriting');
+});

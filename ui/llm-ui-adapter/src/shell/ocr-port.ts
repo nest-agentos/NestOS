@@ -6,6 +6,7 @@ import type {OcrPort} from '@nestos/llm-ui';
 export function chatOcrPort(controls: OcrControls | undefined, read: NonNullable<OcrPort['read']>): OcrPort | undefined {
     if (!controls) return;
     const log = createModuleLogger('chat-ocr');
-    return {recognize: (image, signal) => controls.recognize(image, signal), read,
+    return {reviewLayout: controls.reviewImage ? (file, signal) => controls.reviewImage!(file, 'chat', signal) : undefined,
+        recognize: (image, signal) => controls.recognize(image, signal), read,
         onDiagnostic: event => {if (event.result === 'failure') log.warn('chat.ocr', event); else log.info('chat.ocr', event);}};
 }

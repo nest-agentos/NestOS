@@ -1,3 +1,4 @@
+import {layoutPrompt} from '@nestos/ocr';
 import { t } from '@nestos/common';
 import { resolveModelId, hasConnectionCredentials, type IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import { type ModelTier, type LLMProvider, type ILLMService, type ConnectionMeta } from '@nestos/driver-llm/contracts';
@@ -97,18 +98,20 @@ export class OcrService {
         try { await this.ensureSettings(); await this.resolveConnection(this.settings.connectionId); await this.resolvePrompt(this.settings.systemPromptId); return true; }
         catch { return false; }
     }
-    async recognize(image: Blob, signal?: AbortSignal): Promise<string> {
+    async recognize(image: Blob, signal?: AbortSignal, mode: 'text' | 'layout' = 'text'): Promise<string> {
         signal?.throwIfAborted();
         const settings = await this.readSettings();
         const [connection, prompt] = await Promise.all([this.resolveConnection(settings.connectionId), this.resolvePrompt(settings.systemPromptId)]);
         signal?.throwIfAborted();
+        const instructions = mode === 'layout' ? [...prompt.content, layoutPrompt] : prompt.content;
         const response = await this.llm.chat(connection.connection.id, {
-            model: connection.modelId,
-            messages: [...prompt.content.map(content => ({ role: 'system' as const, content })), {
+            model: connection.modelId, signal,
+            messages: [...instructions.map(content => ({ role: 'system' as const, content })), {
                 role: 'user', content: t('ocr.request'),
                 attachments: [{ type: 'image', source: image, mimeType: image.type || 'image/jpeg' }],
             }], maxTokens: 4096,
         });
+        signal?.throwIfAborted();
         return response.choices?.[0]?.message?.content ?? '';
     }
     private async resolveConnection(id?: string): Promise<OcrConnection> {

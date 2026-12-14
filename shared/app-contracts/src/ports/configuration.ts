@@ -141,7 +141,7 @@ export interface OcrService {
     save(settings: OcrSettings): Promise<void>;
     label(): Promise<string>;
     ready(): Promise<boolean>;
-    recognize(image: Blob, signal?: AbortSignal): Promise<string>;
+    recognize(image: Blob, signal?: AbortSignal, mode?: 'text' | 'layout'): Promise<string>;
 }
 
 export interface OcrSettings {
@@ -195,6 +195,7 @@ export interface OcrSettingsState {
 
 /** Host-owned recognition and configuration ports for settings and chat adapters. */
 export interface OcrControls {
+    reviewImage?(image: File, source: 'document' | 'paste' | 'chat', signal: AbortSignal): Promise<Array<string | File> | null>;
     readSettings(): Promise<OcrSettingsState>;
     saveSettings(value: OcrSettingsState['value']): Promise<void>;
     openSettings(target: 'models' | 'prompt'): Promise<void>;

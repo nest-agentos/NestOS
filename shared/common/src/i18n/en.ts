@@ -5504,6 +5504,8 @@ export const en: LocaleStrings = {
     'ocr.tier.standard': 'Standard',
     'ocr.tier.optimal': 'Optimal',
     'ocr.saved': 'Saved for all sessions',
+    'ocr.layout': 'Image to Markdown',
+    'ocr.insertFailed': 'Could not insert OCR results. Check the image, file permissions and document version.',
     'ocr.section': 'Image text recognition',
     'ocr.configure': "Text recognition settings",
     'ocr.connection': "Default text recognition connection",

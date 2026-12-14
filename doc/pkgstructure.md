@@ -50,6 +50,7 @@ llm-session ──▶ llm-flow ──▶ llm-tasks ──▶ durable-kernel ─�
 | `@nestos/llm-ui-adapter` | NestOS 的 Session/Task/Flow/VFS 接线与原产品编辑器兼容入口。 |
 | `@nestos/vfs-ui` | 独立文件/资源浏览 UI：目录导航、通用目录内容页（排序、多选、创建时间列）、标签、内容大纲；依赖 vfs-core 和零依赖 UI 基础库 ui-common，通过公开接口注入数据源、动作、展示和持久化。 |
 | `@nestos/mdxeditor` | 独立 CodeMirror 6 编辑器（[独立仓库](https://github.com/nest-agentos/mdxeditor)，源码工作区接入），不依赖其他内部包；宿主通过公共附件、存储、导航和保存接口注入能力。 |
+| `@nestos/ocr` | [图文识别](../libraries/ocr/README.md)提供结构化版面、印刷体与手写分类、裁图和校对。app-core 使用现有 OCR 模型，app-shell 为 Markdown 图片和聊天附件注入校对能力。 |
 | `@nestos/mdx-adapter` | NestOS 编辑器适配：VFS/namespace/Session 校验、文件格式、插件元数据、笔记挖空复习状态的共享 seqfile（路径作用域、评分时按卡写入）、附件管理 UI、文件聊天引用及会话打印。 |
 | `@nestos/ui-common-adapter` | 通用编辑器宿主契约、应用设置基类与保存/恢复基础设施；导航、弹窗和浏览器工具由独立 ui-common 提供。 |
 | `@nestos/app-settings` | 设置 UI 与导航投影、看板和梦境的模型默认值表单、看板设置编辑器。技能文件系统、持久化、标签和维护用例归 app-core，Web 快照归宿主。 |

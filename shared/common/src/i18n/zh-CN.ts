@@ -5504,6 +5504,8 @@ export const zhCN = {
     'ocr.tier.standard': '标准',
     'ocr.tier.optimal': '最优',
     'ocr.saved': '已保存，所有会话共用',
+    'ocr.layout': '图文识别',
+    'ocr.insertFailed': '无法插入识别结果，请检查图片、附件权限及文档是否已变化。',
     'ocr.section': '图片文字识别',
     'ocr.configure': "文字识别设置",
     'ocr.connection': "文字识别默认连接",
