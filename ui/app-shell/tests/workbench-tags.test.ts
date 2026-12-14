@@ -306,6 +306,27 @@ describe('ResourceTagStore and tag workbench index', () => {
         expect(launchChip?.status).toBe('attention');
     });
 
+    it('opens active sessions for the project chips selected at click time', async () => {
+        const showActiveSessions = vi.fn(async () => {});
+        const drawer = new TagDrawer({
+            store: new ResourceTagStore(createMemoryBackend()), showActiveSessions, showDream: true,
+            projects: async () => [makeProject('p1', 'Core'), makeProject('p2', 'Other')],
+            open: async () => {}, report: vi.fn(),
+        });
+        const click = (selector: string) => drawer.element.querySelector<HTMLButtonElement>(selector)!.click();
+        try {
+            drawer.setVisible(true);
+            drawer.setExpanded(true);
+            click('[data-action="toggle-filters"]');
+            await vi.waitFor(() => expect(drawer.element.querySelector('[data-tag-id="@project:p1"]')).toBeTruthy());
+            for (const id of [projectTagId('p1'), projectTagId('p2'), TAG_ID_ALL_PROJECTS]) {
+                click(`[data-tag-id="${id}"]`);
+                click('[data-action="recent-sessions"]');
+            }
+            expect(showActiveSessions.mock.calls).toEqual([[['p1']], [['p1', 'p2']], [[]]]);
+        } finally {drawer.destroy();}
+    });
+
     it('lazily loads TagDrawer only when visible and expanded, and filters by attention strip', async () => {
         const backend = createMemoryBackend();
         const store = new ResourceTagStore(backend);

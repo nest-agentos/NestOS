@@ -11,6 +11,7 @@ const log = createModuleLogger('recent-session-picker');
 
 type Options = {
     projects: ProjectFolder[];
+    activeProjectIds?: string[];
     initialProjectIds?: string[];
     initialState?: SessionMonitorState;
     onStateChange?(state: SessionMonitorState): void;
@@ -204,10 +205,11 @@ class RecentSessionPicker {
         this.monitorHost.append(this.buildHeader(t('workbench.monitor.heading')));
         this.notice.textContent = t('workbench.monitor.loadingActive');
         try {
-            const ids = [...this.names.keys()];
+            const selected = this.options.activeProjectIds;
+            const ids = selected?.length ? selected.filter(id => this.names.has(id)) : [...this.names.keys()];
             const result = ids.length ? await read(ids) : {sessions: [], failures: []};
             if (revision !== this.revision) return;
-            this.renderActive(result);
+            this.renderActive(result, new Set(ids));
             log.debug('session-monitor.overview', {operationId, stage: 'open', result: result.failures.length ? 'partial' : 'success',
                 count: result.sessions.length, code: result.failures[0]?.code, durationMs: Math.round(performance.now() - started)});
         } catch (error) {
@@ -220,8 +222,8 @@ class RecentSessionPicker {
         }
     }
 
-    private renderActive({sessions, failures}: RecentProjectSessions) {
-        const active = sessions.filter(item => this.names.has(item.projectId) && isActiveMonitorPhase(item.phase));
+    private renderActive({sessions, failures}: RecentProjectSessions, scope: Set<string>) {
+        const active = sessions.filter(item => scope.has(item.projectId) && isActiveMonitorPhase(item.phase));
         const details = failures.map(({projectId, code}) => [this.names.get(projectId), code].filter(Boolean).join(' ')).join(' · ');
         const warning = details ? t('workbench.monitor.partial', {details}) : '';
         if (!active.length) {

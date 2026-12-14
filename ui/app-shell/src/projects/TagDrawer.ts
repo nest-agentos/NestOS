@@ -35,7 +35,7 @@ export interface TagDrawerOptions {
     store: ResourceTagStore;
     projects(): Promise<readonly ProjectFolder[]>;
     readPage?(query: WorkbenchTagQuery): Promise<WorkbenchTagPage>;
-    showActiveSessions?(): Promise<void>;
+    showActiveSessions?(projectIds: string[]): Promise<void>;
     recentSessions?(projectIds: string[]): Promise<readonly RecentProjectSession[]>;
     listRooms?(projectId: string): Promise<readonly RoomSummary[]>;
     localStatus?(path: string): {attention?: AttentionLevel; statusText?: string} | undefined;
@@ -362,7 +362,8 @@ export class TagDrawer {
         };
         const {showActiveSessions, chooseProject: choose} = this.options;
         if (showActiveSessions) {
-            const recent = add('recent-sessions', ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'), showActiveSessions);
+            const recent = add('recent-sessions', ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'),
+                () => showActiveSessions(this.selectedProjectIds()));
             const hint = document.createElement('small');
             hint.textContent = t('workbench.monitor.overviewHint');
             recent.lastElementChild!.append(hint);
@@ -637,6 +638,10 @@ export class TagDrawer {
         return active.length ? active : [TAG_ID_ALL];
     }
 
+    private selectedProjectIds(): string[] {
+        return activeTagIds(this.state).filter(id => id.startsWith('@project:')).map(id => id.slice('@project:'.length));
+    }
+
     private projectChipSelection(): string[] {
         const active = activeTagIds(this.state).filter(id => id.startsWith('@project:'));
         return active.length ? active : [TAG_ID_ALL_PROJECTS];
@@ -894,7 +899,7 @@ export class TagDrawer {
         this.updateBulkFooter();
         const showFileProjects = Boolean(this.filesBrowser && this.state.kind === 'file' && !this.filesBrowser.isBrowsingDirectory());
         if (showFileProjects) {
-            const selectedProjects = new Set(activeTagIds(this.state).filter(id => id.startsWith('@project:')).map(id => id.slice(9)));
+            const selectedProjects = new Set(this.selectedProjectIds());
             this.filesBrowser!.updateProjectOverview(this.knownProjects, selectedProjects, entries.length > 0);
             if (!this.filesBrowser!.projectList.hidden) this.list.append(this.filesBrowser!.projectList);
         }

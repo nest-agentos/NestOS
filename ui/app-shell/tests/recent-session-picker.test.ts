@@ -138,21 +138,24 @@ it('persists and sanitizes monitor state lazily via SessionMonitorStateStore', a
     expect(await store.load()).toEqual({projectIds: ['p1'], sessions: [], dense: false, attentionFirst: true});
 });
 
-it('opens live sessions across projects without replacing the saved selection', () => withDialogMock(async () => {
+it.each([
+    {activeProjectIds: [], expected: ['A', 'B']},
+    {activeProjectIds: ['B', 'missing'], expected: ['B']},
+])('opens live sessions for $activeProjectIds without replacing the saved selection', ({activeProjectIds, expected}) => withDialogMock(async () => {
     const controller = new AbortController(), onStateChange = vi.fn();
     const projects = ['A', 'B'].map(name => ({name, project: {id: name}} as ProjectFolder));
-    const readActive = vi.fn(async () => ({failures: [{projectId: 'A', code: 'ETIMEDOUT'}], sessions: [
+    const readActive = vi.fn(async () => ({failures: [{projectId: 'B', code: 'ETIMEDOUT'}], sessions: [
         {path: '/new', projectId: 'B', title: 'New', phase: 'running' as const, activityAt: 1},
         {path: '/old', projectId: 'B', title: 'Done', phase: 'completed' as const, activityAt: 2},
     ]}));
     const transcript = vi.fn(async () => []);
-    showRecentSessionPicker({projects, signal: controller.signal, read: vi.fn(), readActive, onStateChange, transcript,
+    showRecentSessionPicker({projects, signal: controller.signal, read: vi.fn(), readActive, activeProjectIds, onStateChange, transcript,
         initialState: {projectIds: ['A'], sessions: [{sessionId: 'saved', path: '/saved', title: 'Saved', projectId: 'A'}]},
         observe: () => () => {}, open: async () => {}, report: vi.fn()});
     try {
         const dialog = document.querySelector('dialog')!;
         await vi.waitFor(() => expect(transcript).toHaveBeenCalledExactlyOnceWith([{sessionId: 'new'}]));
-        expect(readActive).toHaveBeenCalledExactlyOnceWith(['A', 'B']);
+        expect(readActive).toHaveBeenCalledExactlyOnceWith(expected);
         expect(dialog.querySelector('.recent-session-picker__notice')?.textContent).toContain('ETIMEDOUT');
         dialog.querySelector<HTMLButtonElement>('[data-action="my-sessions"]')!.click();
         await vi.waitFor(() => expect(transcript).toHaveBeenLastCalledWith([{sessionId: 'saved'}]));

@@ -488,7 +488,7 @@ export class SessionWorkbench implements WorkspaceController {
                 },
                 readPage: this.backend.readWorkbenchTags ? query => this.backend.readWorkbenchTags!(query) : undefined,
                 showActiveSessions: this.backend.readRecentProjectSessions && this.backend.readSessionMonitor
-                    ? () => this.showRecentSessions(true) : undefined,
+                    ? ids => this.showRecentSessions(ids) : undefined,
                 recentSessions: this.backend.readRecentProjectSessions
                     ? async ids => (await this.backend.readRecentProjectSessions!(ids)).sessions : undefined,
                 listRooms: this.backend.listRooms
@@ -2664,7 +2664,7 @@ export class SessionWorkbench implements WorkspaceController {
             opening: this.opening,
         }));
     }
-    private async showRecentSessions(active = false): Promise<void> {
+    private async showRecentSessions(activeProjectIds?: string[]): Promise<void> {
         if (this.monitorDialog?.open) {this.monitorDialog.focus(); return;}
         const [{showRecentSessionPicker}, initialState, projects, send] = await Promise.all([
             import('./recent-session-picker'), import('./session-monitor-state').then(({SessionMonitorStateStore}) =>
@@ -2679,7 +2679,8 @@ export class SessionWorkbench implements WorkspaceController {
             onStateChange: next => {void this.monitorStateStore!.save(next);},
             onClose: () => {this.monitorDialog = undefined;},
             read: ids => this.backend.readRecentProjectSessions!(ids),
-            readActive: active ? ids => this.backend.readRecentProjectSessions!(ids, {activeOnly: true}) : undefined,
+            activeProjectIds,
+            readActive: activeProjectIds ? ids => this.backend.readRecentProjectSessions!(ids, {activeOnly: true}) : undefined,
             transcript: requests => this.backend.readSessionMonitor!(requests),
             observe: changed => this.observeMonitor(changed),
             send,
