@@ -60,3 +60,31 @@ it('does not create a chat if saving the current file fails', async () => {
         expect(chat).not.toHaveBeenCalled(); expect(editor.isDirty()).toBe(true);
     } finally { save.mockResolvedValue(undefined); await editor.destroy(); }
 });
+
+it('keeps the file AI action outside the overflow menu in preview', async () => {
+    const {editor, button} = await setup('render');
+    try {
+        expect(button).toBeTruthy();
+        expect(button.closest('details')).toBeNull();
+    } finally {await editor.destroy();}
+});
+
+it('renders default diagrams in read-only notes and respects exclusions', async () => {
+    const mount = document.createElement('div');
+    document.body.append(mount);
+    const embed = vi.fn(async () => ({finalize: vi.fn()}));
+    vi.stubGlobal('vegaEmbed', embed);
+    for (const disabled of [false, true]) {
+        const editor = await defaultEditorFactory(mount, {
+            target: {kind: 'file', path: '/note.mind'}, contentFormat: 'markdown', readOnly: true,
+            plugins: disabled ? ['-plantuml', '-vega'] : [],
+            initialContent: '```puml\nA -> B\n```\n\n```vega-lite\n{"mark":"point"}\n```',
+            defaultPluginOptions: {plantuml: {serverUrl: 'https://example.invalid/uml'}},
+        });
+        try {
+            await vi.waitFor(() => expect(mount.querySelectorAll('.mdx-plantuml-container img')).toHaveLength(disabled ? 0 : 1));
+            expect(mount.querySelector('[data-button-id="ai-action"]')).toBeNull();
+            expect(embed).toHaveBeenCalledTimes(1);
+        } finally {await editor.destroy();}
+    }
+});

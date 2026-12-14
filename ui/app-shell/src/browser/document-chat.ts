@@ -1,3 +1,4 @@
+import {fileContentFormat} from './file-format';
 import type {AiChatPluginOptions} from '@nestos/mdxeditor';
 import {folderBrowserPath, projectRelativePath, sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
@@ -20,7 +21,7 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
                 options.target?.kind === 'session' ? {sessionId: options.target.sessionId} : undefined)}}};
         const target = options.target;
         const isSession = target?.kind === 'session';
-        if (!prepare || !target || !isSession && (target.kind !== 'file' || options.contentFormat === 'text' || !/\.(md|mdx|markdown)$/i.test(target.path))) return factory(container, options);
+        if (!prepare || !target || !isSession && (target.kind !== 'file' || (options.resolveContentFormat?.(target.path) ?? options.contentFormat ?? fileContentFormat(target.path).contentFormat) !== 'markdown')) return factory(container, options);
         let documentPath = target.kind === 'file' ? target.path : `session:${target.kind === 'session' ? target.sessionId : ''}`, editor: IEditor | undefined;
         const supplied = options.defaultPluginOptions?.['interaction:ai-chat'] as {
             association?: Association; host?: AiChatHost; storedAnchors?: boolean; savedContent?: () => string;

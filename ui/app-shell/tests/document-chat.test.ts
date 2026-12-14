@@ -103,3 +103,16 @@ it('starts a new Session from the frozen multi-content selection and reuses its 
     expect(f.backend.createSessionDraft).toHaveBeenCalledOnce(); expect(f.prepare).toHaveBeenCalledOnce();
     expect(f.navigate).toHaveBeenCalledWith(expect.objectContaining({target: 'chat', resourceId: expect.stringContaining(initial.expectedSessionId)}));
 });
+
+it('uses the navigation document format for AI without opening a session', async () => {
+    const base = vi.fn(async () => ({})) as unknown as EditorFactory;
+    const prepare = vi.fn(), execute = vi.fn();
+    const factory = createDocumentChatFactory(base, {commandBus: {execute}} as any, {} as any, prepare, vi.fn());
+    for (const [path, contentFormat] of [['/note.mind', undefined], ['/custom', 'markdown'], ['/source.md', 'text']] as const) {
+        await factory(document.createElement('div'), {target: {kind: 'file', path}, contentFormat});
+        const options = vi.mocked(base).mock.calls.at(-1)![1];
+        expect(!!options.plugins?.some(p => Array.isArray(p) && p[0] === 'interaction:ai-chat')).toBe(contentFormat !== 'text');
+    }
+    expect(prepare).not.toHaveBeenCalled();
+    expect(execute).not.toHaveBeenCalled();
+});

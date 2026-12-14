@@ -59,6 +59,7 @@ function pluginDefaults(options: MDxAdapterOptions, path?: string, getPath: () =
         onSidebarToggle: titlebar.onSidebarToggle ?? (options.hostContext ? () => options.hostContext!.toggleSidebar() : undefined),
         saveCallback: async (editor: MDxEditor) => { await editor.save(); },
         overflowActions: titlebar.overflowActions ?? true,
+        inlineActions: titlebar.inlineActions ?? ['copy-content', 'ai-action'],
         // Public ordering contract: the panel keeps its buttons, the host only declares order.
         actionOrder: titlebar.actionOrder ?? MORE_MENU_ORDER,
         mountMoreMenu: (container: HTMLElement, editor: MDxEditor, primary: HTMLElement) => {
