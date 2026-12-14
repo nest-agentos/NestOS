@@ -62,3 +62,32 @@ it('keeps native matches from later pages and prioritizes attention over a full 
     expect(list).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledOnce();
 });
+
+it('ranks blocked roots before recent replies and excludes children before truncation', async () => {
+    const list = async () => ({sessions: [
+        {id: 'child', parentSessionId: 'done', title: 'Child', updatedAt: 999, statusDetails: {activeFlags: ['blocked']}},
+        {id: 'root', title: 'Blocked', updatedAt: 1, statusDetails: {activeFlags: ['blocked']}},
+        {id: 'done', title: 'Reply', updatedAt: 100, lastTurnResult: 'completed'},
+        {id: 'input', title: 'Input', updatedAt: 60, statusDetails: {activeFlags: ['waitingOnUserInput']}},
+        ...Array.from({length: 30}, (_, i) => ({id: 'r' + i, title: 'Running', updatedAt: i + 40, status: 'active'})),
+    ]});
+    const client = {list, close: async () => {}, profiles: async () => ({profiles: [
+        {id: 'agent', kind: 'codex', projectRuntime: true, capabilities: {history: true}},
+    ]})};
+    const listSummaryPage = vi.fn(async () => ({items: [
+        {id: 'child', parentSessionId: 'local', title: 'Local child', updatedAt: 300},
+        {id: 'local', title: 'Local', updatedAt: 90},
+    ]}));
+    const services = {
+        projects: {list: async () => [{path: '/p', project: {id: 'p'}}],
+            remoteMounts: {list: () => [{at: '/', connectionId: 'c', serverProjectId: 'p'}], projectHarness: async () => client}},
+        sessionRepository: {listFolders: async () => [{path: '/p'}], listSummaryPage},
+        kernel: {kernel: {sessionActivity: async () => ({lastActivityAt: 10})}},
+    };
+    const result = await readRecentProjectSessions(services as unknown as Parameters<typeof readRecentProjectSessions>[0],
+        ['p'], {recentOverview: true});
+    expect(result.failures).toEqual([]);
+    expect(listSummaryPage).toHaveBeenCalledWith('/p', expect.objectContaining({rootsOnly: true}));
+    expect(result.sessions).toHaveLength(25);
+    expect(result.sessions.slice(0, 4).map(row => row.title)).toEqual(['Blocked', 'Reply', 'Local', 'Running']);
+});

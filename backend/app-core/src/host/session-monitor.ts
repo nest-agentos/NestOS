@@ -132,7 +132,6 @@ export function mergeNativeMonitorState(
     const latestAt = Math.max(
         typeof session.updatedAt === 'number' && session.updatedAt > 0 ? session.updatedAt : 0,
         typeof observation?.activity?.updatedAt === 'number' && observation.activity.updatedAt > 0 ? observation.activity.updatedAt : 0,
-        typeof observation?.updatedAt === 'number' && observation.updatedAt > 0 ? observation.updatedAt : 0,
     );
     return {phase, ...(activity ? {activity} : {}), ...(latestAt > 0 ? {activityAt: latestAt} : {})};
 }

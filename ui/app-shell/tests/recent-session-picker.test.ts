@@ -147,6 +147,7 @@ it.each([
     const readActive = vi.fn(async () => ({failures: [{projectId: 'B', code: 'ETIMEDOUT'}], sessions: [
         {path: '/new', projectId: 'B', title: 'New', phase: 'running' as const, activityAt: 1},
         {path: '/old', projectId: 'B', title: 'Done', phase: 'completed' as const, activityAt: 2},
+        {path: '/blocked', projectId: 'B', title: 'Blocked', phase: 'blocked' as const, activityAt: 0},
     ]}));
     const transcript = vi.fn(async () => []);
     showRecentSessionPicker({projects, signal: controller.signal, read: vi.fn(), readActive, activeProjectIds, onStateChange, transcript,
@@ -154,7 +155,7 @@ it.each([
         observe: () => () => {}, open: async () => {}, report: vi.fn()});
     try {
         const dialog = document.querySelector('dialog')!;
-        await vi.waitFor(() => expect(transcript).toHaveBeenCalledExactlyOnceWith([{sessionId: 'new'}]));
+        await vi.waitFor(() => expect(transcript).toHaveBeenCalledExactlyOnceWith([{sessionId: 'blocked'}, {sessionId: 'old'}, {sessionId: 'new'}]));
         expect(readActive).toHaveBeenCalledExactlyOnceWith(expected);
         expect(dialog.querySelector('.recent-session-picker__notice')?.textContent).toContain('ETIMEDOUT');
         dialog.querySelector<HTMLButtonElement>('[data-action="my-sessions"]')!.click();

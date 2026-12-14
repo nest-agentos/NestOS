@@ -1,4 +1,4 @@
-import {sessionMonitorBatchSize} from '@nestos/app-contracts';
+import {compareRecentSessions, sessionMonitorBatchSize} from '@nestos/app-contracts';
 import type {SessionMonitorInterest, SessionMonitorPage, SessionMonitorPhase, SessionMonitorResult} from '@nestos/app-contracts/services';
 import {ACTION_ICONS, createModuleLogger, FILE_BROWSER_ICONS, getLocale, randomUUID, t} from '@nestos/common';
 import {createChatComposerInput, createOutputView, type ComposerInputHandle} from '@nestos/llm-ui-adapter/independent';
@@ -28,6 +28,7 @@ export interface SessionMonitorOptions {
     onClose?: () => void;
     send?: SendMonitorInstruction;
     initialDense?: boolean;
+    recentOverview?: boolean;
     initialAttentionFirst?: boolean;
     onSessionsChange?(sessions: MonitoredSession[]): void;
     onPreferencesChange?(prefs: {dense: boolean; attentionFirst: boolean}): void;
@@ -314,7 +315,7 @@ class SessionMonitor {
         private readonly options: SessionMonitorOptions) {
         this.attentionFirst = !!options.initialAttentionFirst;
         this.dense = !!options.initialDense;
-        this.sortButton = button(t('workbench.monitor.sortAttention'), () => this.toggleAttentionSort(), 'session-monitor__tool');
+        this.sortButton = button(t(options.recentOverview ? 'workbench.monitor.sortBlocked' : 'workbench.monitor.sortAttention'), () => this.toggleAttentionSort(), 'session-monitor__tool');
         this.sortButton.dataset.action = 'sort-attention';
         this.sortButton.setAttribute('aria-pressed', String(this.attentionFirst));
         this.densityButton = button(t('workbench.monitor.denseLayout'), () => this.toggleDensity(), 'session-monitor__tool');
@@ -551,7 +552,19 @@ class SessionMonitor {
         this.syncPresentation();
     }
 
+    private sortCards() {
+        const cards = [...this.cards.values()];
+        if (!this.options.recentOverview) {
+            for (const card of cards) card.element.style.order = this.attentionFirst ? String(monitorPhasePriority(card.phase)) : '';
+            return;
+        }
+        const key = (card: MonitorCard) => ({phase: card.phase, activityAt: card.session.activityAt, path: card.session.path});
+        cards.sort((a, b) => compareRecentSessions(key(a), key(b), this.attentionFirst));
+        cards.forEach((card, index) => {card.element.style.order = String(index);});
+    }
+
     private syncPresentation() {
+        this.sortCards();
         const counts: Record<'all' | MonitorFilterGroup, number> = {all: this.cards.size, attention: 0, running: 0, failed: 0, completed: 0, idle: 0};
         let shown = 0;
         const canDismiss = this.cards.size > 1 || !!this.options.onSessionsChange || !!this.options.onBack;
@@ -560,7 +573,6 @@ class SessionMonitor {
             counts[group]++;
             const match = this.filter === 'all' || group === this.filter;
             card.element.hidden = !match;
-            card.element.style.order = this.attentionFirst ? String(monitorPhasePriority(card.phase)) : '';
             card.setDismissible(canDismiss);
             if (match) shown++;
         }

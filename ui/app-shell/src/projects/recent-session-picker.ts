@@ -1,4 +1,4 @@
-import {resolveBrowserTarget, sessionMonitorLimit} from '@nestos/app-contracts';
+import {compareRecentSessions, resolveBrowserTarget, sessionMonitorLimit} from '@nestos/app-contracts';
 import type {ProjectFolder, RecentProjectSession, RecentProjectSessions, SessionMonitorInterest, SessionMonitorResult} from '@nestos/app-contracts/services';
 import {ACTION_ICONS, FILE_BROWSER_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
@@ -223,7 +223,7 @@ class RecentSessionPicker {
     }
 
     private renderActive({sessions, failures}: RecentProjectSessions, scope: Set<string>) {
-        const active = sessions.filter(item => scope.has(item.projectId) && isActiveMonitorPhase(item.phase));
+        const active = sessions.filter(item => scope.has(item.projectId)).sort(compareRecentSessions);
         const details = failures.map(({projectId, code}) => [this.names.get(projectId), code].filter(Boolean).join(' ')).join(' · ');
         const warning = details ? t('workbench.monitor.partial', {details}) : '';
         if (!active.length) {
@@ -601,6 +601,7 @@ class RecentSessionPicker {
                 onClose: this.close,
                 send: this.options.send,
                 initialDense: this.dense,
+                recentOverview: active,
                 initialAttentionFirst: active || this.attentionFirst,
                 onSessionsChange: active ? undefined : remaining => this.handleSessionsChanged(remaining),
                 onPreferencesChange: prefs => {

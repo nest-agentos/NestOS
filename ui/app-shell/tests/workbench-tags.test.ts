@@ -862,6 +862,9 @@ describe('ResourceTagStore and tag workbench index', () => {
 
             // Attention & project filters stay collapsed by default to save vertical space
             const filterToggle = drawer.element.querySelector<HTMLButtonElement>('[data-action="toggle-filters"]')!;
+            expect(filterToggle.querySelector('svg')).not.toBeNull();
+            expect(filterToggle.getAttribute('aria-label')).toBeTruthy();
+            expect(filterToggle.title).toBeTruthy();
             const filterPanel = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__filters')!;
             expect(filterPanel.hidden).toBe(true);
             filterToggle.click();

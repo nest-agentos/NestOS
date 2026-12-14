@@ -192,6 +192,14 @@ it('opens the active overview from the tags menu without switching the sidebar o
     const id = await f.runtime.projects.sessions.create('Active chat', await f.runtime.projects.sessionFolder(project));
     const session = await f.runtime.kernel.kernel.createSession({id, storage: sessionDirectoryStorage(id)});
     await session.submit({program: {kind: 'flow.aggregate', version: '1'}, input: null, deferStart: true});
+    const folder = await f.runtime.projects.sessionFolder(project);
+    const reply = await f.runtime.projects.sessions.create('Latest reply', folder);
+    await new RoundLog(f.runtime.sessionRepository, reply).append('main', {
+        id: 'done', sessionId: reply, historyParentIds: [], status: 'completed', origin: 'user',
+        executions: [], createdAt: Date.now(), input: [], output: [{role: 'assistant', content: 'Finished answer'}],
+    });
+    const child = await f.runtime.projects.sessions.create('Hidden child', folder);
+    await f.runtime.sessionRepository.updateManifest(child, {parentSessionId: reply});
     const menu = f.sidebar.querySelector<HTMLDetailsElement>('.workbench-tags-drawer__menu')!;
     const buttons = menu.querySelectorAll<HTMLButtonElement>('button');
     expect(buttons[0].dataset.action).toBe('recent-sessions');
@@ -199,7 +207,9 @@ it('opens the active overview from the tags menu without switching the sidebar o
     menu.open = true;
     buttons[0].click();
     expect(menu.open).toBe(false);
-    await vi.waitFor(() => expect(document.querySelector('.session-monitor__card-title')?.textContent).toBe('Active chat'));
+    await vi.waitFor(() => expect(document.querySelector('.session-monitor__grid')?.textContent ?? '').toContain('Finished answer'), {timeout: 5000});
+    const titles = [...document.querySelectorAll('.session-monitor__card-title')].map(card => card.textContent);
+    expect(titles).toEqual(['Latest reply', 'Active chat']);
     expect(f.sidebar.querySelector('[aria-selected="true"][data-sidebar-view="tags"]')).not.toBeNull();
     expect(f.factory).not.toHaveBeenCalled();
     document.querySelector<HTMLButtonElement>('dialog [data-action="close"]')!.click();

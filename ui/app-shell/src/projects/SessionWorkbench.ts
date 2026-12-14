@@ -2680,7 +2680,7 @@ export class SessionWorkbench implements WorkspaceController {
             onClose: () => {this.monitorDialog = undefined;},
             read: ids => this.backend.readRecentProjectSessions!(ids),
             activeProjectIds,
-            readActive: activeProjectIds ? ids => this.backend.readRecentProjectSessions!(ids, {activeOnly: true}) : undefined,
+            readActive: activeProjectIds ? ids => this.backend.readRecentProjectSessions!(ids, {recentOverview: true}) : undefined,
             transcript: requests => this.backend.readSessionMonitor!(requests),
             observe: changed => this.observeMonitor(changed),
             send,

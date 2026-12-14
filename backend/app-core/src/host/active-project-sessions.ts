@@ -1,4 +1,4 @@
-import {folderBrowserPath, resolveBrowserTarget, sessionMonitorLimit, tagAttention} from '@nestos/app-contracts';
+import {compareRecentSessions, folderBrowserPath, resolveBrowserTarget, sessionMonitorLimit, tagAttention} from '@nestos/app-contracts';
 import type {LocalApplicationServices, ProjectFolder, RecentProjectSession, RecentProjectSessions} from '@nestos/app-contracts/services';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {FSError, type FSNode} from '@nestos/vfs-core';
@@ -13,7 +13,7 @@ import {mergeNativeMonitorState, phaseFromLocalActivity} from './session-monitor
 const log = createModuleLogger('active-project-sessions');
 const pageSize = 50;
 const priority = {attention: 0, running: 1, failed: 2, idle: 3};
-type Context = {services: LocalApplicationServices; result: RecentProjectSessions; signal: AbortSignal; scanned: number};
+type Context = {recentOverview: boolean; services: LocalApplicationServices; result: RecentProjectSessions; signal: AbortSignal; scanned: number};
 
 function recordFailure(ctx: Context, projectId: string, error: unknown) {
     const raw = (error as {code?: unknown})?.code;
@@ -26,9 +26,9 @@ function recordFailure(ctx: Context, projectId: string, error: unknown) {
 function collect(ctx: Context, rows: Array<RecentProjectSession | undefined>) {
     const sessions = ctx.result.sessions;
     for (const row of rows) {
-        if (row && tagAttention(row.phase) !== 'idle' && !sessions.some(item => item.path === row.path)) sessions.push(row);
+        if (row && (ctx.recentOverview || tagAttention(row.phase) !== 'idle') && !sessions.some(item => item.path === row.path)) sessions.push(row);
     }
-    sessions.sort((a, b) => priority[tagAttention(a.phase)] - priority[tagAttention(b.phase)]
+    sessions.sort(ctx.recentOverview ? compareRecentSessions : (a, b) => priority[tagAttention(a.phase)] - priority[tagAttention(b.phase)]
         || b.activityAt - a.activityAt || a.path.localeCompare(b.path));
     // One extra match lets the client distinguish exactly full from truncated.
     sessions.splice(sessionMonitorLimit + 1);
@@ -41,17 +41,20 @@ async function localSessions(ctx: Context, projectId: string, folder: string) {
     if (!read) throw new FSError('ECAPABILITY', 'Session activity unavailable');
     do {
         ctx.signal.throwIfAborted();
-        const page = await sessionRepository.listSummaryPage(folder, {cursor, limit: pageSize, includeParentTitles: false});
+        const page = await sessionRepository.listSummaryPage(folder, {cursor, limit: pageSize, rootsOnly: ctx.recentOverview, includeParentTitles: false});
         ctx.scanned += page.items.length;
         const rows = await mapConcurrent(page.items, 4, async item => {
+            if (ctx.recentOverview && item.parentSessionId) return;
             if (item.archivedAt !== undefined || isRoomExecutionSession(item.id)) return;
             ctx.signal.throwIfAborted();
             try {
-                const activity = await read(item.id);
+                const activity = await read(item.id).catch(error => {
+                    if (ctx.recentOverview && ['ENOENT', 'SESSION_NOT_FOUND'].includes(error?.code)) return undefined;
+                    throw error;
+                });
                 const phase = phaseFromLocalActivity(activity);
-                if (tagAttention(phase) === 'idle') return;
                 return {projectId, path: folderBrowserPath(folder) + '/' + item.id, title: item.title, phase,
-                    activityAt: activity.lastActivityAt ?? item.updatedAt, createdAt: item.createdAt};
+                    activityAt: ctx.recentOverview ? Math.max(activity?.lastActivityAt ?? 0, item.updatedAt) : activity?.lastActivityAt ?? item.updatedAt, createdAt: item.createdAt};
             } catch (error) {
                 if ((error as {code?: string})?.code !== 'SESSION_NOT_FOUND') recordFailure(ctx, projectId, error);
             }
@@ -63,6 +66,7 @@ async function localSessions(ctx: Context, projectId: string, folder: string) {
 
 function nativeRow(ctx: Context, projectId: string, row: FSNode): RecentProjectSession | undefined {
     const target = resolveBrowserTarget(row.path), meta = row.metadata;
+    if (ctx.recentOverview && meta.remoteParentSessionId) return;
     if (target.kind !== 'remote' || !target.nativeSessionId || !target.profileId || target.archived) return;
     const observation = ctx.services.projects.remoteMounts?.sessionStatus?.get(projectId, target.profileId, target.nativeSessionId);
     const {phase, activityAt} = mergeNativeMonitorState({
@@ -112,9 +116,9 @@ async function readSources(ctx: Context, ids: string[]) {
     await mapConcurrent(reads, 4, run => run());
 }
 
-export async function readActiveProjectSessions(services: LocalApplicationServices, ids: string[]): Promise<RecentProjectSessions> {
+export async function readActiveProjectSessions(services: LocalApplicationServices, ids: string[], recentOverview = false): Promise<RecentProjectSessions> {
     const operationId = randomUUID(), started = performance.now();
-    const ctx: Context = {services, signal: AbortSignal.timeout(3200), result: {sessions: [], failures: []}, scanned: 0};
+    const ctx: Context = {recentOverview, services, signal: AbortSignal.timeout(3200), result: {sessions: [], failures: []}, scanned: 0};
     try {
         await readSources(ctx, ids);
         const {sessions, failures} = ctx.result;

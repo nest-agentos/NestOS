@@ -40,9 +40,10 @@ function recentSessionErrorCode(error: unknown): string {
 }
 
 export async function readRecentProjectSessions(services: LocalApplicationServices, projectIds: string[],
-    options?: {summaryOnly?: true; activeOnly?: true}): Promise<RecentProjectSessions> {
+    options?: {summaryOnly?: true; activeOnly?: true; recentOverview?: true}): Promise<RecentProjectSessions> {
     if (!Array.isArray(projectIds) || !projectIds.length || projectIds.some(id => typeof id !== 'string' || !id || id.length > 256))
         throw new FSError('EINVAL', 'Invalid project selection');
+    if (options?.recentOverview === true) return readActiveProjectSessions(services, projectIds, true);
     if (options?.activeOnly === true) return readActiveProjectSessions(services, projectIds);
     const projects = new Map((await services.projects.list()).map(item => [item.project.id, item]));
     const deadline = options?.summaryOnly === true ? AbortSignal.timeout(sessionPickerDeadlineMs) : undefined;

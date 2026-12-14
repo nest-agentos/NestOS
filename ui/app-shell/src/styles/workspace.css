@@ -2112,6 +2112,15 @@
     align-items: center;
     justify-content: center;
 }
+.workbench-tags-drawer__toggle {
+    min-width: 32px;
+    gap: 4px;
+    padding-inline: 6px;
+}
+.workbench-tags-drawer__toggle svg {
+    width: 18px;
+    height: 18px;
+}
 .workbench-tags-drawer__toggle.is-active {
     border-color: var(--primary-color, #4f46e5);
     color: var(--primary-color, #4f46e5);
@@ -3231,6 +3240,7 @@
         min-height: 44px;
     }
     .workbench-tags-drawer__superadmin,
+    .workbench-tags-drawer__toggle,
     .workbench-tags-drawer__menu > summary {
         min-width: 44px;
     }

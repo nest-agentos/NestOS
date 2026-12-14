@@ -602,9 +602,11 @@ export class TagDrawer {
         const selectedProjects = activeTagIds(this.state).filter(id => id.startsWith('@project:'));
         const archivedActive = Boolean(this.state.archived);
         const activeCount = Number(this.state.attentionOnly !== 'all') + Number(archivedActive) + selectedProjects.length;
-        this.filterToggle.textContent = activeCount > 0
+        const label = activeCount > 0
             ? t('workbench.tags.filtersActive', {count: activeCount})
             : t('workbench.tags.filters');
+        decorateButton(this.filterToggle, ACTION_ICONS.filter, label, true);
+        if (activeCount) this.filterToggle.append(String(activeCount));
         this.filterToggle.classList.toggle('is-active', this.showFilters || activeCount > 0);
         this.filterToggle.setAttribute('aria-expanded', String(this.showFilters));
         this.archivedButton.hidden = !this.showFilters && !archivedActive;
