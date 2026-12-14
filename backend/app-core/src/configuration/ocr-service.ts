@@ -150,6 +150,35 @@ export class OcrService {
         signal?.throwIfAborted();
         return transcription(response, operationId, started);
     }
+    async recognizePages(pdf: Blob, signal?: AbortSignal) {
+        const started = Date.now(), logger = createModuleLogger('ocr-service');
+        const meta = {operation:'ocr.pdf',operationId:randomUUID()};
+        let stage = 'validate';
+        try {
+            signal?.throwIfAborted();
+            if (pdf.type !== 'application/pdf') throw new Error('OCR_INVALID_IMAGE');
+            const target = await this.resolveConnection((await this.readSettings()).connectionId);
+            if (!target.native || !this.llm.recognizeDocument) throw new Error('OCR_UNSUPPORTED');
+            stage = 'request';
+            const response = await this.llm.recognizeDocument(target.connection.id,{image:pdf,mode:'layout',signal});
+            signal?.throwIfAborted();
+            stage = 'layout';
+            if (!response.pages?.length) throw new Error('OCR_INVALID_RESPONSE');
+            const pages = response.pages.map(page => {
+                if (page.code) return {code:page.code};
+                try {return {layout:regionTranscript(page.text,'layout')};}
+                catch {return {code:'OCR_INVALID_LAYOUT'};}
+            });
+            const failed = pages.filter(p => 'code' in p).length;
+            logger.info('ocr.pdf',{...meta,stage,result:failed ? 'partial':'success',failed,count:pages.length,durationMs:Date.now()-started});
+            return pages;
+        } catch (error) {
+            const code = error instanceof Error && /^OCR_[A-Z_0-9]+$/.test(error.message) ? error.message : 'OCR_REQUEST_FAILED';
+            logger.warn('ocr.pdf',{...meta,stage,result:'failure',code,durationMs:Date.now()-started});
+            signal?.throwIfAborted();
+            throw Object.assign(new Error(code),{code});
+        }
+    }
     private async nativeRecognition(id: string, image: Blob, mode: 'text' | 'layout', signal?: AbortSignal) {
         const started = Date.now(), logger = createModuleLogger('ocr-service');
         const meta = {operation:'ocr.recognize', operationId:randomUUID(), mode};

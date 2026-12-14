@@ -1,3 +1,4 @@
+import {mediaHeader,type ConvertFile} from './conversion/entry';
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import {createRecoverableFileEditor} from './file-recovery';
 import { showNameDialog } from '../files/project-dialog';
@@ -24,6 +25,7 @@ import { createDirectoryView } from '../workbench/directory-list';
 import { fileWindowLabel, type WorkbenchStatePort } from '@nestos/workbench';
 
 export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
+    convert?: ConvertFile;
     directoryActions?: Array<{id: string; label: string; icon?: string; run(path: string): void | Promise<void>}>;
     virtualViews?: readonly VirtualView[];
     resolveEditor?: (node: Node) => EditorFactory | null | undefined;
@@ -97,7 +99,7 @@ interface EditorLifecycle {
 /** Each open file owns its editor and save coordinator independently of navigation. */
 export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, container: HTMLElement,
     factory?: EditorFactory, options: ConnectOptions = {}): EditorLifecycle {
-    const { resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, onFilesChanged, onSidebarToggle, ...extra } = options;
+    const { convert, resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, onFilesChanged, onSidebarToggle, ...extra } = options;
     if (files.fs !== engine) throw new Error('Editor file context differs from its file tree');
     const fileVersions = new Map<string, {revision?: string; encoding?: FileTextEncoding}>();
     const loads = new LatestViewLoad(), pending = new Set<Promise<void>>();
@@ -259,9 +261,9 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         else {
             let revision: string | undefined;
             const raw = await engine.driver.readContent(item.id, {encoding: 'binary', onRevision: value => {revision = value;}});
-            load.check(); const mime = guessMimeType('file' + (item.metadata.custom?._extension ?? ''));
+            load.check(); const mime = /\.avif$/i.test(item.id) ? 'image/avif' : guessMimeType(item.metadata.custom?._extension || item.id);
             const mount = document.createElement('div'); mount.className = 'session-editor-mount'; tab.panel.replaceChildren(mount);
-            if (isBinaryViewable(mime)) { const editor = new MediaViewerEditor(mime); await editor.init(mount, raw); view.editor = editor; }
+            if (isBinaryViewable(mime)) { const editor = new MediaViewerEditor(mime); await editor.init(mediaHeader(mount,item,convert), raw); view.editor = editor; }
             else {
                 const text = decodeEditorFileText(item.id, raw, mime);
                 if (!text) throw new Error(t('project.fileEncodingUnrecognized'));

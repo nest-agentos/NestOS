@@ -109,7 +109,7 @@ export const CAPABILITIES: Readonly<Record<string, CapabilitySchema>> = {
     "ToolboxInventory": { domain: 'configuration', markers: ["remoteAgentSource", "providers"], fields: ["remoteAgents", "remoteAgentSource", "providers", "connections", "defaultConnectionId", "modelDefaults", "tools", "sources"],
         methods: {} },
     "OcrService": { domain: 'configuration', markers: ["recognize", "connections"], fields: [],
-        methods: {"readSettings": "query", "prepareConfiguration": "async", "preparePromptEditor": "async", "subscribe": "subscribe", "connections": "query", "save": "async", "label": "query", "ready": "query", "recognize": "async"} },
+        methods: {"readSettings": "query", "prepareConfiguration": "async", "preparePromptEditor": "async", "subscribe": "subscribe", "connections": "query", "save": "async", "label": "query", "ready": "query", "recognize": "async", "recognizePages": "async"} },
     "ModelConfigurationCommands": { invalidates: ['configuration', 'projects', 'session', 'files', 'settings', 'twin'], markers: ["inspectProviderDeletion"], fields: [],
         methods: {"inspectProviderDeletion": "async", "discardPlan": "notify", "inspectMCPDeletion": "async", "deleteMCPServers": "async", "deleteProviders": "async", "deleteResources": "async"} },
     "SessionFilesService": { invalidates: ['projects', 'session', 'files'], domain: 'projects', markers: ["acquireFiles", "inspect"], fields: [],

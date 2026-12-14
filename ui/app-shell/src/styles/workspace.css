@@ -3344,3 +3344,11 @@
 .room-workflow--compact .room-workflow-discussion { height: calc(100dvh - 11rem); border: 0; border-radius: 0; }
 .room-workflow-progress { min-inline-size: 0; }
 .room-workflow-progress[hidden] { display: none; }
+
+.media-viewer__header {display:flex;align-items:center;gap:12px;padding:6px 12px;border-bottom:1px solid var(--border-color,#ddd)}
+.media-viewer__header strong {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1;font-size:14px}
+.media-viewer__header details {position:relative}
+.media-viewer__header summary {display:grid;place-items:center;width:36px;height:32px;cursor:pointer}
+.media-viewer__header summary svg {width:19px;height:19px}
+.media-viewer__header button {position:absolute;right:0;top:100%;z-index:4;white-space:nowrap;cursor:pointer;padding:10px 16px;
+    background:var(--bg-primary,#fff);color:inherit;border:1px solid var(--border-color,#ddd);border-radius:8px;box-shadow:0 4px 20px #0002}

@@ -8,6 +8,7 @@ import { type IAgentManagementService } from '@nestos/kernel-adapters/contracts'
 import {Modal, Toast, type EditorTarget} from '@nestos/ui-common-adapter';
 
 export interface OcrConfigurationControls extends OcrControls {
+    documentService(): Promise<OcrService>;
     dispose(): Promise<void>;
     deletionImpact(targets: readonly EditorTarget[]): Promise<string>;
 }
@@ -22,6 +23,7 @@ export function createOcrControls(load: () => Promise<OcrService>, agents: IAgen
     };
     const configure = (): Promise<boolean> => pending ??= resource.get().then(service => showConfiguration(service, openSettings)).finally(() => { pending = undefined; });
     return {
+        documentService: () => resource.get(),
         reviewImage: async (image, source, signal) => {
             const {reviewImage} = await import('@nestos/ocr');
             const operationId = randomUUID(), started = performance.now(), logger = createModuleLogger('image-ocr');

@@ -132,7 +132,9 @@ export interface ProviderDeletionImpact {
     connections: ConnectionMeta[];
 }
 
+export type OcrPageResult = {layout:string} | {code:string};
 export interface OcrService {
+    recognizePages(pdf: Blob, signal?: AbortSignal): Promise<OcrPageResult[]>;
     readSettings(): Promise<OcrSettings>;
     prepareConfiguration(): Promise<void>;
     preparePromptEditor(): Promise<string>;

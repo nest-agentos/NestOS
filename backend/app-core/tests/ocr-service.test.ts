@@ -199,3 +199,16 @@ it('prefers provider OCR without a vision tier or a second request on failure', 
     expect(recognizeDocument).toHaveBeenCalledTimes(2);
     expect(chat).not.toHaveBeenCalled();
 });
+
+it('returns structured page layouts and partial errors from a single native PDF request',async()=>{
+    const {agents,fs,chat}=await setup();
+    const providers=agents.getProviders().map(p=>p.id==='vision'?{...p,ocr:{adapter:'deepseek-ocr' as const}}:p);
+    vi.spyOn(agents,'getProviders').mockReturnValue(providers);
+    const recognizeDocument=vi.fn().mockResolvedValue({format:'ref-box',pages:[{index:0,text:'intro'},{index:1,code:'OCR_TRUNCATED'}]});
+    const service=new OcrService(fs,agents,{chat,recognizeDocument} as unknown as ILLMService);
+    await service.save({...service.snapshot(),connectionId:'chat'});
+    const pages=await service.recognizePages(new Blob(['data'],{type:'application/pdf'}));
+    expect(pages).toEqual([{layout:expect.stringContaining('intro')},{code:'OCR_TRUNCATED'}]);
+    expect(recognizeDocument).toHaveBeenCalledOnce();
+    expect(chat).not.toHaveBeenCalled();
+});

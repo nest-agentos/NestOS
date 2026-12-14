@@ -1,4 +1,5 @@
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
+import {conversionItem, type ConvertFile} from '../browser/conversion/entry';
 import { connectEditorLifecycle } from '../browser/editor-connector';
 import { resolveFileEditor } from '../browser/types';
 import { createVFSMentionProviders } from '../browser/mention/createVFSMentionProviders';
@@ -51,9 +52,16 @@ export class Workbench {
         const scopeId = config.scopeId || this.engine.viewId;
         const study = config.editorConfig?.plugins?.includes('cloze:cloze') === true;
 
+        const convert=this.fileConversion();
+        const context=config.uiOptions?.contextMenu;
         this.vfsUI = createVFSUI(
             {
                 ...config.uiOptions,
+                contextMenu: !convert ? context : {...context,items:(node,defaults)=>{
+                    const items=context?.items?.(node,defaults) ?? defaults;
+                    const action=conversionItem(node,convert);
+                    return action ? [action,...items] : items;
+                }},
                 scopeId,
                 persistence: presentationPersistence(config.uiPersistence),
                 sessionListContainer: config.sidebarContainer,
@@ -99,6 +107,7 @@ export class Workbench {
             config.editorContainer,
             this.enhancedEditorFactory,
             {
+                convert,
                 directoryActions: study ? [{id: 'study', label: t('editor.study'), icon: ACTION_ICONS.anki, run: () => this.openStudy()}] : [],
                 virtualViews: [...(config.virtualViews ?? []), ...(study ? [{ id: '@study', title: t('editor.study'), icon: ACTION_ICONS.anki, preview: false,
                     create: async container => {
@@ -124,6 +133,21 @@ export class Workbench {
                 onSidebarToggle: config.onSidebarToggle,
             }
         );
+    }
+
+    private fileConversion(): ConvertFile | undefined {
+        const {documentOcr,uiOptions,editorConfig}=this.config;
+        if (!documentOcr || uiOptions?.readOnly || editorConfig?.readOnly || editorConfig?.canCreateEntries===false) return;
+        return async path=>{
+            const {convertDocument}=await import('../browser/conversion/dialog');
+            if (this.dialogs.signal.aborted) return;
+            await convertDocument({fs:this.engine,path,ocr:documentOcr,signal:this.dialogs.signal,
+                open:async id=>{
+                    this.dirty=true;
+                    await this.openFileInternal(id);
+                    await this.refresh();
+                }});
+        };
     }
 
     assertRecovery(): void { this.lifecycleUnsubscribe.assertRecovery(); }

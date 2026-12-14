@@ -186,6 +186,7 @@ export interface AppHandle {
 // ── Workbench config ────────────────────────────────────────────────────
 
 export interface WorkbenchConfig {
+    documentOcr?: import('./configuration/ocr-controls').OcrConfigurationControls;
     virtualViews?: readonly import('./browser/editor-connector').VirtualView[];
     studyGeneration?: StudyCreationOptions;
     deferNavigation?: boolean;

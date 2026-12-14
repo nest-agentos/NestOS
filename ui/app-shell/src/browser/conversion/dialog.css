@@ -1,0 +1,20 @@
+.document-conversion {width:min(580px,94vw);max-height:90dvh;box-sizing:border-box;color:var(--text-primary,inherit);background:var(--bg-primary,white);
+    border:1px solid var(--border-color,#aaa6);border-radius:15px;padding:22px;box-shadow:0 12px 56px #0003;font:14px/1.45 system-ui;overflow:auto}
+.document-conversion::backdrop {background:#101b304d}
+.document-conversion h2 {font-size:18px;margin:0}
+.document-conversion small {overflow-wrap:anywhere;color:var(--text-secondary,#777)}
+.document-conversion fieldset {padding:0;margin:0;min-width:0;border:none}
+.document-conversion label {display:block;margin-top:14px;font-weight:500}
+.document-conversion :is(input:not([type=checkbox]),select,textarea) {display:block;box-sizing:border-box;width:100%;padding:9px;
+    border:1px solid var(--border-color,#aaa9);border-radius:7px;background:var(--bg-secondary,#8881);color:inherit;font:inherit;margin-top:5px}
+.document-conversion textarea {height:30dvh;resize:vertical;font-family:monospace}
+.document-conversion [hidden] {display:none!important}
+.document-conversion input[type=checkbox] {float:left;margin:4px 8px 0 0}
+.document-conversion p {font-size:13px;color:var(--text-secondary,#777);overflow-wrap:anywhere}
+.document-conversion [role=status] {color:inherit;max-height:15dvh;overflow:auto}
+.document-conversion progress {width:100%}
+.document-conversion footer {display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;margin-top:18px}
+.document-conversion button {padding:8px 14px;border-radius:7px;color:inherit;border:1px solid var(--border-color,#aaa9);background:transparent;cursor:pointer}
+.document-conversion button:last-child:not(:only-child) {background:var(--primary-color,#245bcc);color:white;border-color:transparent}
+.document-conversion__figures {display:flex;gap:8px;overflow:auto}
+.document-conversion__figures img {height:96px;width:auto;object-fit:contain;margin-top:8px}

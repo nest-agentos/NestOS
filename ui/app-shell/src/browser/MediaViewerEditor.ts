@@ -12,7 +12,7 @@ import type { IEditor, EditorEvent, EditorEventMap, EditorEventCallback, Unified
 // ── MIME 类型分组 ──────────────────────────────────────────────────────────────
 
 const IMAGE_TYPES = new Set([
-    'image/png', 'image/jpeg', 'image/gif', 'image/webp',
+    'image/png', 'image/avif', 'image/jpeg', 'image/gif', 'image/webp',
     'image/svg+xml', 'image/bmp', 'image/x-icon', 'image/tiff',
 ]);
 const VIDEO_TYPES = new Set([

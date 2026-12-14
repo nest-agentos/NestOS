@@ -653,6 +653,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             : undefined;
         const manager = new Workbench({
             virtualViews: games?.virtualViews,
+            documentOcr: strategyType === 'standard' && !wsConfig.readOnly ? ocr : undefined,
             sidebarContainer: sidebarEl,
             editorContainer: editorEl,
             files,
