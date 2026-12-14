@@ -1,3 +1,4 @@
+import {missingFigure,paperMarkdown,paperRole,readPaper} from '../src/browser/conversion/questions/paper';
 import {expect,it} from 'vitest';
 import {splitSheets,pair,numbering,mergeRows,serialize,splitRow} from '../src/browser/conversion/questions/draft';
 import {extractStudyCards} from '@nestos/mdxeditor';
@@ -47,4 +48,40 @@ it('keeps whole fallback pages in the prompt even on an answer sheet and scopes 
  expect(one!.original).not.toContain('World');expect(two!.original).toContain('World');
  expect(fallback!.pending).toBe(true);
  expect(fallback!.question).toBe(failed.content);expect(fallback!.answer).toBe('');
+});
+
+it('preserves question numbers in unclassified OCR and keeps only explicit handwriting in my work',()=>{
+    const name='周末卷答案.pdf',content='一、选择题（共2小题）\n1. First\n2. handwritten\n2. Second';
+    const data={name,page:3,content,blocks:content.split('\n').map((text,i)=>({
+        kind:i===2?'handwriting' as const:'uncertain' as const,text,
+    }))};
+    expect(paperRole(name,[data])).toBe('question');
+    expect(paperRole(name,[{...data,content:'1. A\n2. B'}])).toBe('answer');
+    for(const input of [[data],readPaper('中间稿.md',paperMarkdown([data]))]){
+        const rows=splitSheets(input).filter(d=>d.selected);
+        expect(rows.map(d=>d.number)).toEqual(['1','2']);
+        expect(rows[0]).toMatchObject({attempt:'2. handwritten',question:'First',uncertain:true});
+        expect(rows[1]!.source).toContain('.pdf#page=3)');
+    }
+});
+it('attaches figure captions to their own questions without making duplicate cards',()=>{
+    const content='13. A\n![a](@asset/a.png)\n\n第13题\n![b](@asset/b.png)\n\n第15题\n14. B\n15. C';
+    const rows=splitSheets([{...sheet,content}]);
+    expect(rows.map(d=>d.number)).toEqual(['13','14','15']);
+    expect(rows[0]!.question).not.toContain('b.png');
+    expect(rows[2]!.question).toContain('b.png');
+});
+it('suggests bounded missing or clipped page-leading numbers and flags missing figures',()=>{
+    const pages=['5. A','stem\nA. a\nB. b\nC. c\nD. d\n7. B\n22. C','3. 如图\n24. D'];
+    const data=pages.map((content,i)=>({...sheet,page:i+1,content}));
+    const rows=splitSheets(readPaper('a.md',paperMarkdown(data)));
+    expect(rows.filter(r=>r.inferred&&r.pending).map(r=>r.number)).toEqual(['6','23']);
+    expect(rows.filter(missingFigure).map(r=>r.number)).toEqual(['23']);
+    expect(splitSheets([data[0]!,{...data[1]!,page:4}]).some(r=>r.inferred)).toBe(false);
+});
+it('does not resolve forged paper references outside the sibling directory or discard edits',()=>{
+    const content=paperMarkdown([sheet]);
+    for(const body of [content.replace('a.pdf','..%2Fa.pdf').replace('./a.pdf','./..%2Fa.pdf'),content+'\nextra']){
+        expect(readPaper('a.md',body)).toEqual([{name:'a.md',page:1,content:body}]);
+    }
 });

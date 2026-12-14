@@ -1,30 +1,17 @@
 import {randomUUID} from '@nestos/common';
 import {emptyCard,studyFields,writeCard,type CardContent,type StudyField} from '@nestos/mdxeditor';
-import {transcript,type Block} from '@nestos/ocr';
+import {type Block} from '@nestos/ocr';
+import {attachFigures,guessNumber,lineRoles,sourceLink} from './paper';
 
-export interface Sheet {name:string;page:number;content:string;blocks?:readonly Block[];failed?:boolean}
-export interface Draft extends CardContent {original?:string;failed?:boolean;selected:boolean;flag:boolean;page:number;uncertain:boolean}
+export interface Sheet {name:string;page:number;content:string;blocks?:readonly Block[];failed?:boolean;unclassified?:boolean;handLines?:number[]}
+export interface Draft extends CardContent {original?:string;failed?:boolean;selected:boolean;flag:boolean;page:number;uncertain:boolean;inferred?:boolean}
 type Role='question'|'answer'|'attempt';
 const marker=/^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:第\s*)?(\d{1,3})(?:\s*题|[、．:：)]|\.(?!\d)|(?=\s|\*\*|$))\s*(?:\*\*)?\s*/;
-const labels=/^\s*(?:#{1,6}\s*)?(?:\*\*)?[【\[]?(答案|正确答案|解析|解答|分析|我的作答|提示|错因)[】\]]?[:：]?\s*(?:\*\*)?\s*/;
+const labels=/^\s*(?:#{1,6}\s*)?(?:\*\*)?[【\[]?(答案|正确答案|解析|解答(?!题)|分析|我的作答|提示|错因)[】\]]?[:：]?\s*(?:\*\*)?\s*/;
 const sections:Record<string,StudyField>={答案:'answer',正确答案:'answer',解析:'explanation',解答:'explanation',分析:'explanation',我的作答:'attempt',提示:'hint',错因:'cause'};
 export function fresh(sheet:Sheet,number:string):Draft{
     return {...emptyCard(randomUUID(),number),pending:true,selected:true,failed:sheet.failed,flag:false,uncertain:false,page:sheet.page,
-        source:'['+sheet.name.replace(/[\[\]]/g,'')+'](./'+encodeURIComponent(sheet.name)+') · p.'+sheet.page};
-}
-function markRoles(sheet:Sheet) {
-    const roles=new Map<number,number>();
-    let cursor=0;
-    for(const b of sheet.blocks??[]){
-        if(b.kind==='figure')continue;
-        const text=transcript(b.text),at=sheet.content.indexOf(text,cursor);
-        if(at<0)continue;
-        cursor=at+text.length;
-        if(b.kind==='printed')continue;
-        const line=sheet.content.slice(0,at).split('\n').length-1;
-        roles.set(line,text.split('\n').length);
-    }
-    return roles;
+        source:sourceLink(sheet)};
 }
 function append(d:Draft,key:StudyField,text:string){
     d[key]+=(d[key]?'\n':'')+text;
@@ -32,8 +19,8 @@ function append(d:Draft,key:StudyField,text:string){
 }
 function parseSheet(sheet:Sheet,role:Role) {
     if(sheet.failed)return [{...fresh(sheet,''),question:sheet.content,original:sheet.content}];
-    const roles=markRoles(sheet),drafts:Draft[]=[];
-    let d=fresh(sheet,''),field:StudyField=role,handUntil=0,code=false;
+    const roles=lineRoles(sheet),drafts:Draft[]=[];
+    let d=fresh(sheet,''),field:StudyField=role,code=false;
     const lines=sheet.content.split(/\r?\n/);
     let from=0;
     const finish=(end:number)=>{
@@ -41,15 +28,16 @@ function parseSheet(sheet:Sheet,role:Role) {
         if(d.number||hasText(d))drafts.push(d);
     };
     lines.forEach((line,i)=>{
-        if(roles.has(i))handUntil=i+roles.get(i)!;
-        if(handUntil>i){d.uncertain=true;append(d,'attempt',line);return;}
+        const kind=roles.get(i);
+        if(kind==='handwriting'){d.uncertain=true;append(d,'attempt',line);return;}
         if(/^\s*(?:```|~~~)/.test(line))code=!code;
-        const head=!code&&marker.exec(line);
+        const head=!code&&kind!=='caption'&&marker.exec(line);
         if(head){
             finish(i);
             d=fresh(sheet,head[1]!);field=role;line=line.slice(head[0].length);
         }
-        const label=!code&&labels.exec(line);
+        if(kind==='uncertain'||sheet.unclassified)d.uncertain=true;
+        const label=!code&&kind!=='caption'&&labels.exec(line);
         if(label){field=sections[label[1]!]!;line=line.slice(label[0].length);}
         append(d,field,line);
     });
@@ -62,6 +50,8 @@ export function splitSheets(sheets:Sheet[],role:Role='question'){
     const rows:Draft[]=[];
     for(const sheet of sheets){
         const parts=parseSheet(sheet,role);
+        if(/\.pdf$/i.test(sheet.name))guessNumber(rows.at(-1),parts,role);
+        attachFigures(parts,role);
         if(parts.length>1&&!parts[0]!.number)parts[0]!.selected=false;
         rows.push(...parts);
     }

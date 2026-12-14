@@ -4,7 +4,7 @@ import {FileRecoveryStore} from '../../persistence/file-recovery-store';
 
 interface ReviewState {
     operationId:string;title:string;page:number;edits:[number,string][];
-    mode:DocumentMode;monochrome?:boolean;pages:[number,PageRecord][];
+    paper?:boolean;mode:DocumentMode;monochrome?:boolean;pages:[number,PageRecord][];
 }
 export class PageDraft {
     private store:FileRecoveryStore;
@@ -24,13 +24,13 @@ export class PageDraft {
         if(!/^[\w-]+$/.test(value.operationId))return;
         this.data=value;
     }
-    async save(job:DocumentJob,operationId:string,title:string,page:number,edits:Map<number,string>){
+    async save(job:DocumentJob,operationId:string,title:string,page:number,edits:Map<number,string>,paper=false){
         const {mode,monochrome}=job.options;
         const pages=job.options.pages.map<[number,PageRecord]>(i=>{
             const {method,layout,code,monochrome}=job.snapshot(i);
             return [i,{method,layout,code,monochrome}];
         });
-        const data:ReviewState={operationId,title,page,mode,monochrome,pages,edits:[...edits]};
+        const data:ReviewState={paper,operationId,title,page,mode,monochrome,pages,edits:[...edits]};
         await this.store.write({base:await this.digest(),text:JSON.stringify(data),savedAt:Date.now()});
         this.data=data;
     }

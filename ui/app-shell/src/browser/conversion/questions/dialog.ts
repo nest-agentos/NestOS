@@ -5,6 +5,7 @@ import {studyPropertiesDialog} from '../../study-properties';
 import {readFrontMatter,studyMetadata,studyProperties,type StudyMetadata,studyFields,type StudyField,type StudyGeneration} from '@nestos/mdxeditor';
 import {recognitionCode} from '@nestos/ocr';
 import {fresh,mergeRows,numbering,pair,splitRow,splitSheets,type Draft,type Sheet} from './draft';
+import {missingFigure,paperRole,readPaper} from './paper';
 import {BookWriter,type Assets} from './save';
 import {Originals} from './preview';
 import {outputName} from '../files';
@@ -34,7 +35,7 @@ export async function fromNote(host:Target,selection?:string) {
     const {node,text}=await load(host.fs,host.path,host.signal);
     const front=readFrontMatter(text),metadata=studyMetadata(front.attributes.study);
     if(metadata)delete metadata.enabled;
-    showBook(host,{sources:[node],metadata,sheets:[{page:1,name:node.name,content:selection?readFrontMatter(selection).body:front.body}],asset:(_,name)=>readAsset(host.fs,node.path,name)});
+    showBook(host,{sources:[node],metadata,sheets:readPaper(node.name,selection?readFrontMatter(selection).body:front.body),asset:(_,name)=>readAsset(host.fs,node.path,name)});
 }
 export function showBook(host:Target,input:Input){if(!host.signal.aborted)new Book(host,input).show();}
 
@@ -58,6 +59,7 @@ class Book {
     private orig:Originals;
     private writer:BookWriter;
     private rows:Draft[];
+    private role:'question'|'answer';
     private prior?:Draft[];
     private index=0;
     private metadata:StudyMetadata;
@@ -72,8 +74,26 @@ class Book {
         this.metadata={...input.metadata,type:'mistake-book'};
         this.orig=new Originals(this.life.signal,this.asset,input.image);
         this.writer=new BookWriter(host.fs,input.sources,this.asset,this.life.signal);
-        this.rows=splitSheets(input.sheets,/答案|参考解答|answer\b/i.test(host.path)?'answer':'question');
-        if(!this.rows.length)this.rows.push(fresh(input.sheets[0]!,'1'));
+        this.role=paperRole(input.sheets[0]?.name??host.path,input.sheets);
+        this.rows=this.parseRows();
+    }
+    private parseRows(){
+        const started=performance.now(),rows=splitSheets(this.input.sheets,this.role);
+        log.info('book.split',{operationId:this.operationId,stage:this.role,result:'success',pages:this.input.sheets.length,
+            selected:rows.filter(r=>r.selected).length,inferred:rows.filter(r=>r.inferred).length,durationMs:performance.now()-started});
+        return rows.length?rows:[fresh(this.input.sheets[0]!,'1')];
+    }
+    private rolePicker(){
+        const select=el('select');
+        select.add(new Option(t('convert.cards.paper'),'question'));
+        select.add(new Option(t('convert.cards.key'),'answer'));
+        select.value=this.role;
+        select.onchange=()=>{
+            if(!window.confirm(t('convert.cards.reparse'))){select.value=this.role;return;}
+            this.role=select.value==='answer'?'answer':'question';
+            this.rows=this.parseRows();this.prior=undefined;this.select(0);
+        };
+        return select;
     }
     show(){
         const close=()=>{if(!this.busy&&window.confirm(this.writer.created?t('convert.cards.keep'):t('convert.discard')))this.close();};
@@ -88,7 +108,7 @@ class Book {
         this.list.onchange=()=>this.select(this.list.selectedIndex);
         this.list.setAttribute('aria-label',t('convert.cards.select'));
         this.list.size=12;
-        panel.append(this.list,this.info,this.scope(),this.pairing());
+        panel.append(this.rolePicker(),this.list,this.info,this.scope(),this.pairing());
         area.className='book-area';area.append(panel,this.orig.panel,this.form);
         this.controls.append(top,area);
         bottom.append(this.status,btn(t('convert.cancel'),close),this.save);
@@ -102,12 +122,30 @@ class Book {
             save:async meta=>{this.metadata=meta;this.select(this.index);}});
     }
     private close(){this.life.abort();this.root.close();this.root.remove();}
+    private originalPage(){
+        const {fs,path}=this.host,source=this.input.sheets[0]!;
+        const button=btn(t('convert.cards.openPage',{page:this.row.page}),()=>void this.run('original',async()=>{
+            const signal=this.life.signal;
+            const file=pathUtils.join(pathUtils.dirname(path),source.name);
+            const node=await fs.driver.getNode(file,{signal});
+            if(!node||node.type!=='file')throw new Error('OCR_SOURCE_CHANGED');
+            const bytes=await fs.driver.readContent(file,{encoding:'binary',signal});
+            const {pdfSource}=await import('../pdf-source');
+            const pdf=await pdfSource(new Blob([bytes],{type:'application/pdf'}),signal);
+            if(this.input.sheets.some(s=>s.page>pdf.count))throw new Error('OCR_PAGE_RANGE');
+            this.input.sources.push(node);
+            this.input.image=pdf.image;
+            this.orig.useImage(pdf.image);
+            this.select(this.index);
+        }));
+        return button;
+    }
     private scope(){
         const box=el('div');
         const select=(fn:(r:Draft)=>boolean)=>{this.rows.forEach(r=>r.selected=fn(r));this.select(this.index);};
         box.append(btn(t('convert.cards.all'),()=>select(()=>true)),btn(t('convert.cards.none'),()=>select(()=>false)),
             btn(t('convert.cards.only'),()=>select(r=>r.flag)),btn(t('convert.cards.checked'),()=>{
-                for(const row of this.rows)if(row.selected&&!row.failed&&row.question.trim())row.pending=false;
+                for(const row of this.rows)if(row.selected&&!row.failed&&!row.inferred&&!missingFigure(row)&&row.question.trim())row.pending=false;
                 this.select(this.index);
             }));
         return box;
@@ -130,7 +168,7 @@ class Book {
         box.append(el('summary',t('convert.cards.pairTitle')),role,file,paste,btn(t('convert.cards.pair'),()=>{
             const content=source?this.importAssets(source,paste.value):paste.value;
             const k=kinds[role.selectedIndex]!;
-            const count=pair(this.rows,splitSheets([{page:1,name:source?.name??'',content:readFrontMatter(content).body}],k),k);
+            const count=pair(this.rows,splitSheets(readPaper(source?.name??'',readFrontMatter(content).body),k),k);
             if(count&&source)this.input.sources.push(source);
             this.status.textContent=t('convert.cards.matched',{count,missing:this.rows.length-count});
             this.select(this.index);
@@ -147,7 +185,7 @@ class Book {
         const {repeated,missing}=numbering(this.rows);
         this.info.textContent=missing.length||repeated.size?t('convert.cards.numbering',{missing:missing.join(', ')||'–',repeat:[...repeated].join(', ')||'–'}):'';
         this.list.replaceChildren(...this.rows.map((row,i)=>{
-            const label=(row.selected?'✓ ':'')+(row.pending?'○ ':'')+(repeated.has(Number(row.number))?'⚠ ':'')+(row.flag?'✗ ':'')+(row.number||'·')+'  '+(row.question||row.answer||row.attempt).slice(0,50);
+            const label=(row.selected?'✓ ':'')+(row.pending?'○ ':'')+(row.inferred||missingFigure(row)||repeated.has(Number(row.number))?'⚠ ':'')+(row.flag?'✗ ':'')+(row.number||'·')+'  '+(row.question||row.answer||row.attempt).slice(0,50);
             return new Option(label,String(i));
         }));
         this.list.selectedIndex=this.index;
@@ -157,11 +195,14 @@ class Book {
         this.index=index;this.active='question';this.refresh();
         const row=this.row,box=el('div');
         const number=el('input');number.value=row.number;number.size=5;
-        number.oninput=()=>{row.number=number.value;this.refresh();};
+        number.oninput=()=>{row.inferred=false;row.number=number.value;this.refresh();};
         box.append(field(t('convert.cards.number'),number),check(t('convert.cards.choose'),row.selected,v=>{row.selected=v;this.refresh();}),
             check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.refresh();}),
-            check(t('convert.cards.review'),!row.pending,v=>{row.pending=!v;this.refresh();}));
+            check(t('convert.cards.review'),!row.pending,v=>{row.pending=!v;if(v)row.inferred=false;this.refresh();}));
         this.form.replaceChildren(box);
+        if(!this.input.image&&/\.pdf$/i.test(this.input.sheets[0]!.name))this.form.append(this.originalPage());
+        if(missingFigure(row))this.form.append(el('small',t('convert.cards.missingFigure')));
+        if(row.inferred)this.form.append(el('small',t('convert.cards.inferred')));
         if(row.uncertain)this.form.append(el('small',t('convert.cards.hand')));
         const props=el('details');
         props.append(el('summary',t('studyMeta.override')));
@@ -236,7 +277,7 @@ class Book {
             log.info('book.create',{...meta,result:'success',durationMs:Date.now()-started});
         }catch(error){
             const code=recognitionCode(error);
-            const label=code==='OCR_CARD_BLANK'?'convert.cards.blank':code==='OCR_CARD_CLOZE'?'convert.cards.clozeHint':code==='EEXIST'?'convert.conflict':'convert.error';
+            const label=stage==='original'?'convert.cards.originalError':code==='OCR_CARD_BLANK'?'convert.cards.blank':code==='OCR_CARD_CLOZE'?'convert.cards.clozeHint':code==='EEXIST'?'convert.conflict':'convert.error';
             this.status.textContent=(this.writer.created?t('convert.cards.index',{count:this.writer.created}):'')+t(label)+' ('+code+')';
             log.warn('book.create',{...meta,result:'failure',code,durationMs:Date.now()-started});
         }finally{this.busy=this.save.disabled=false;this.controls.disabled=!!this.writer.created;}

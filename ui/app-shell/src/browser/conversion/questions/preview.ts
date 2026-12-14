@@ -14,6 +14,15 @@ export class Originals {
         this.proof.locked=true;
         signal.addEventListener('abort',()=>this.clear(),{once:true});
     }
+    private mono=false;
+    useImage(image:(page:number)=>Promise<Blob>){this.image=image;}
+    private filter(){
+        const label=document.createElement('label'),toggle=document.createElement('input');
+        toggle.type='checkbox';toggle.checked=this.mono;
+        toggle.onchange=()=>this.mono=toggle.checked;
+        label.append(toggle,t('convert.color'));
+        return label;
+    }
     private clear(){if(this.url)URL.revokeObjectURL(this.url);}
     async show(sheet:Sheet,crop:(task:()=>Promise<File>)=>void){
         this.clear();
@@ -21,7 +30,7 @@ export class Originals {
         this.panel.replaceChildren();
         if(!this.image){
             this.panel.append(this.proof.panel);
-            this.proof.show(new Map([[sheet.page,sheet.content]]));
+            this.proof.show(new Map([[sheet.page,sheet.content]]));this.proof.select(sheet.page);
             return;
         }
         const blob=await this.image(sheet.page);
@@ -30,10 +39,10 @@ export class Originals {
         frame.className='book-image';box.hidden=true;
         img.alt=sheet.name;img.src=this.url=URL.createObjectURL(blob);img.draggable=false;
         frame.append(img,box);
-        this.panel.append(t('convert.cards.inspect'),frame);
+        this.panel.append(t('convert.cards.inspect'),document.createElement('br'),this.filter(),frame);
         drag(img,box,area=>crop(async()=>{
             const raster=await openRaster(blob,this.signal);
-            try{return await raster.crop(area,randomUUID()+'.png');}finally{raster.close();}
+            try{return await raster.crop(area,randomUUID()+'.png',this.mono);}finally{raster.close();}
         }));
     }
 }

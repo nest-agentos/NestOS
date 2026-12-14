@@ -53,3 +53,13 @@ it('omits skipped pages and keeps pasted formulas and page order for export',asy
     expect(job.options.source.image).not.toHaveBeenCalled();
     expect(job.options.recognize).not.toHaveBeenCalled();
 });
+it('navigates an open PDF to a validated page fragment',async()=>{
+    const {MediaViewerEditor}=await import('../src/browser/MediaViewerEditor');
+    const editor=new MediaViewerEditor('application/pdf');
+    const view=document.createElement('div');
+    await editor.init(view,'data:application/pdf;base64,JVBERg==');
+    await editor.navigateTo({elementId:'page=4'});
+    await editor.navigateTo({elementId:'page=0&other=1'});
+    expect(view.querySelector('iframe')!.src).toMatch(/#page=4$/);
+    await editor.destroy();
+});

@@ -135,7 +135,7 @@ class Conversion {
         this.fields.append(field(t('convert.color'),this.mono));
         if(this.host.study){
             this.book.type='checkbox';
-            this.fields.append(field(t('convert.cards.book'),this.book));
+            this.fields.append(field(t('convert.cards.paperMode'),this.book));
         }
         this.reset();
     }
@@ -239,6 +239,7 @@ class Conversion {
         const job=this.createJob(list,mode,monochrome);
         for(const [n,record] of pages)job.apply(n,await job.materialize(n,record,this.signal));
         this.operationId=operationId;this.title.value=title;this.job=job;
+        this.book.checked=!!this.host.study&&!!this.draft!.data!.paper;
         for(const [n,text] of edits)if(list.includes(n))this.proof.edits.set(n,text);
         await this.present(job,page);
     }
@@ -265,7 +266,7 @@ class Conversion {
         this.actions.querySelectorAll('button').forEach(b=>b.disabled=true);
         this.updateTools();
         try{
-            await this.draft!.save(this.job,this.operationId,this.title.value,this.page,this.proof.edits);
+            await this.draft!.save(this.job,this.operationId,this.title.value,this.page,this.proof.edits,this.book.checked);
             log.info('document.draft',{operationId:this.operationId,stage:'save',result:'success',durationMs:performance.now()-started});
             this.close();
         }catch{
@@ -338,7 +339,6 @@ class Conversion {
         this.signal.throwIfAborted();
         this.bar.value=job.completed.size;
         await this.review(job);
-        if(this.book.checked&&!job.failed.size)await this.cards();
         if (job.failed.size) return this.incomplete(job,started);
         this.original.show(job.options.pages[0]!);
         this.advice.textContent='';
@@ -400,17 +400,20 @@ class Conversion {
         try{await this.draft?.clear();}
         catch{log.warn('document.draft',{operationId:this.operationId,stage:'clear',result:'failure',code:'OCR_DRAFT_FAILED'});}
     }
-    private async cards(){
+    private sheets(){
         const job=this.job!;
-        const sheets=Array.from(this.proof.pages(),([page,content])=>({name:this.source.name,page,content,
+        return Array.from(this.proof.pages(),([page,content])=>({name:this.source.name,page,content,
             blocks:job.layouts.get(page),failed:job.failed.has(page)}));
+    }
+    private async cards(){
+        const sheets=this.sheets();
         const {showBook}=await import('./questions/dialog');
         showBook({...this.host,signal:this.signal},{sources:[this.source],sheets,asset:async(_,name)=>this.output?.figures.get(name),
             image:i=>this.pages.image(i),done:()=>{void this.clearDraft();this.close();}});
     }
     private cardsButton(){
         if(!this.host.study||this.output?.created)return [];
-        return [button(t('convert.cards.book'),()=>void this.cards())];
+        return [button(t(this.book.checked?'convert.cards.next':'convert.cards.book'),()=>void this.cards())];
     }
     private saveButtons() {
         this.proof.locked=!!this.output?.created;
@@ -419,13 +422,16 @@ class Conversion {
         const save=button(t('convert.save'),()=>void this.run('save',()=>this.save()));
         save.disabled=!this.proof.pages().size;
         if(save.disabled)this.advice.textContent=t('convert.keepAll');
+        if(this.book.checked&&!save.disabled)this.advice.textContent=t('convert.cards.checkFirst');
         this.buttons(back,...(save.disabled?[]:this.cardsButton()),save);
     }
     private async save() {
         const {fs,open,path}=this.host;
         this.status.textContent=t('convert.saving');
         this.proof.locked=true;
-        const saved=await this.output!.save(fs,this.source,fileTarget(path,this.title.value),this.proof.content,this.signal);
+        const text=this.book.checked&&this.pdf
+            ?(await import('./questions/paper')).paperMarkdown(this.sheets()):this.proof.content;
+        const saved=await this.output!.save(fs,this.source,fileTarget(path,this.title.value),text,this.signal);
         await this.clearDraft();
         this.signal.throwIfAborted();
         try {await open(saved);this.close();}

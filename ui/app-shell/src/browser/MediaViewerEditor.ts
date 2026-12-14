@@ -35,6 +35,7 @@ export function isBinaryViewable(mimeType: string): boolean {
 // ── Editor 实现 ────────────────────────────────────────────────────────────────
 
 export class MediaViewerEditor implements IEditor {
+    private pdf?:HTMLIFrameElement;
     private objectUrl: string | null = null;
     private editorEvents = new EventBus<EditorEventMap>();
 
@@ -126,6 +127,7 @@ export class MediaViewerEditor implements IEditor {
 
     private renderPdf(container: HTMLElement, src: string): void {
         const iframe = document.createElement('iframe');
+        this.pdf=iframe;
         iframe.src = src;
         iframe.style.cssText = 'width:100%;height:100%;min-height:600px;border:none;';
         container.appendChild(iframe);
@@ -149,7 +151,10 @@ export class MediaViewerEditor implements IEditor {
     async getHeadings(): Promise<Heading[]> { return []; }
     async getSearchableText(): Promise<string> { return ''; }
     async getSummary(): Promise<string | null> { return null; }
-    async navigateTo(): Promise<void> {}
+    async navigateTo(target:{elementId:string}): Promise<void> {
+        if(!this.pdf||!/^page=[1-9]\d{0,5}$/.test(target.elementId))return;
+        this.pdf.src=this.pdf.src.split('#')[0]+'#'+target.elementId;
+    }
     async search(): Promise<UnifiedSearchResult[]> { return []; }
     gotoMatch(): void {}
     clearSearch(): void {}
@@ -170,6 +175,7 @@ export class MediaViewerEditor implements IEditor {
             URL.revokeObjectURL(this.objectUrl);
             this.objectUrl = null;
         }
+        this.pdf=undefined;
         this.editorEvents.clear();
     }
 }
