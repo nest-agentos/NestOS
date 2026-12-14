@@ -5504,6 +5504,7 @@ export const en: LocaleStrings = {
     'ocr.tier.standard': 'Standard',
     'ocr.tier.optimal': 'Optimal',
     'ocr.saved': 'Saved for all sessions',
+    'convert.doubleClick': 'Double-click to edit the corresponding source line',
     'convert.edit': 'Edit',
     'convert.edited': '{count} edited',
     'convert.render': 'Render',

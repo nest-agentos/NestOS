@@ -67,3 +67,25 @@ it('switches between a rendered page and its editable Markdown without losing ot
     expect(proof.content).toBe('**updated**\n\nthird');
     life.abort();
 });
+
+it('jumps to the second identical line, table row, list item, figure, code and formula by source position',async()=>{
+    const {Proofreader}=await import('../src/browser/conversion/proofreader');
+    const life=new AbortController();
+    const proof=new Proofreader(life.signal,'test',async()=>undefined,vi.fn());
+    document.body.append(proof.panel);
+    const text=['# title','','same','same','','| A | B |','|---|---|','| x | y |','| x | y |','',
+        '- same','- same','','![chart](@asset/figure.png)','','~~~','code','code','~~~','','$$x+1$$'].join('\n');
+    proof.show(new Map([[1,text]]));
+    const field=proof.panel.querySelector('textarea')!;
+    const output=proof.panel.querySelector<HTMLElement>('.document-conversion__render')!;
+    await vi.waitFor(()=>expect(output.querySelector('table')).toBeTruthy());
+    for(const line of [3,8,11,13,17,20]){
+        const node=output.querySelector<HTMLElement>('[data-source-line="'+line+'"]')!;
+        expect(node).toBeTruthy();
+        (node.firstElementChild??node).dispatchEvent(new MouseEvent('dblclick',{bubbles:true}));
+        expect(document.activeElement).toBe(field);
+        expect(field.selectionStart).toBe(text.split('\n').slice(0,line).join('\n').length+1);
+        proof.panel.querySelector('button')!.click();
+    }
+    life.abort();proof.panel.remove();
+});

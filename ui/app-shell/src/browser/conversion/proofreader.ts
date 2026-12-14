@@ -1,6 +1,7 @@
 import {createModuleLogger,escapeHTML,t} from '@nestos/common';
 import {MDxRenderer,MathJaxPlugin} from '@nestos/mdxeditor';
 import '@nestos/mdxeditor/style.css';
+import {clickedLine,focusLine,sourceLines} from './source-lines';
 
 const log=createModuleLogger('conversion-review');
 type Asset=(i:number,name:string)=>Promise<Blob|undefined>;
@@ -9,10 +10,11 @@ type Asset=(i:number,name:string)=>Promise<Blob|undefined>;
 function safePreview({html,options}:{html:string;options:unknown}) {
     const template=document.createElement('template');
     template.innerHTML=html;
-    const allowed=/^(P|BR|H[1-6]|B|I|STRONG|EM|DEL|S|HR|UL|OL|LI|CODE|PRE|BLOCKQUOTE|TABLE|THEAD|TBODY|TR|TH|TD|IMG)$/;
+    const allowed=/^(P|SPAN|BR|H[1-6]|B|I|STRONG|EM|DEL|S|HR|UL|OL|LI|CODE|PRE|BLOCKQUOTE|TABLE|THEAD|TBODY|TR|TH|TD|IMG)$/;
     for(const el of Array.from(template.content.querySelectorAll('*'))){
         if(!allowed.test(el.tagName)){el.replaceWith(el.textContent??'');continue;}
         for(const attr of Array.from(el.attributes)){
+            if(el.tagName==='SPAN'&&attr.name==='data-source-line'&&/^\d+$/.test(attr.value))continue;
             if(el.tagName==='IMG'&&['data-figure','alt'].includes(attr.name))continue;
             if(el.tagName==='OL'&&attr.name==='start')continue;
             el.removeAttribute(attr.name);
@@ -48,6 +50,8 @@ export class Proofreader {
         this.panel.hidden=true;
         this.view.className='document-conversion__render';
         this.view.setAttribute('aria-label',t('convert.render'));
+        this.view.title=t('convert.doubleClick');
+        this.view.ondblclick=event=>this.jump(event);
         this.field.setAttribute('aria-label',t('convert.preview'));
         this.field.spellcheck=false;
         this.field.oninput=()=>this.input();
@@ -60,6 +64,14 @@ export class Proofreader {
         this.switches.append(this.preview,this.edit,this.title);
         this.panel.append(this.switches,this.view,this.field);
         signal.addEventListener('abort',()=>{this.clear();this.renderer.destroy();},{once:true});
+    }
+    private jump(event:MouseEvent){
+        if(this.field.readOnly||this.view.hidden||!(event.target instanceof Element))return;
+        const line=clickedLine(event.target,this.view);
+        if(line===undefined)return;
+        event.preventDefault();
+        this.mode(true);
+        focusLine(this.field,line);
     }
     private clear() {
         this.generation++;this.page++;
@@ -135,7 +147,7 @@ export class Proofreader {
             link:({text}:{text:string})=>escapeHTML(text),
         };
         try {
-            await this.renderer.render(this.view,this.field.value,{markedOptions:{renderer}});
+            await this.renderer.render(this.view,this.field.value,{markedOptions:{renderer,...sourceLines}});
             if(id!==this.generation)return;
             await Promise.all(Array.from(this.view.querySelectorAll<HTMLImageElement>('img[data-figure]'),async img=>{
                 const url=await this.url(img.dataset.figure!);

@@ -5504,6 +5504,7 @@ export const zhCN = {
     'ocr.tier.standard': '标准',
     'ocr.tier.optimal': '最优',
     'ocr.saved': '已保存，所有会话共用',
+    'convert.doubleClick': '双击定位到对应源码行',
     'convert.edit': '编辑',
     'convert.edited': '已修改 {count} 项',
     'convert.render': '渲染',
