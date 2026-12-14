@@ -1,5 +1,6 @@
+import {modelReasoning, resolveModelProtocol, type ChatCompletionResponse} from '@nestos/driver-llm/contracts';
 import {layoutPrompt} from '@nestos/ocr';
-import { t } from '@nestos/common';
+import { createModuleLogger, randomUUID, t } from '@nestos/common';
 import { resolveModelId, hasConnectionCredentials, type IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import { type ModelTier, type LLMProvider, type ILLMService, type ConnectionMeta } from '@nestos/driver-llm/contracts';
 import type { IFileSystem } from '@nestos/vfs-core';
@@ -18,6 +19,36 @@ function visionModel(connection: ConnectionMeta, providers: LLMProvider[]): { mo
         if (provider.models.find(model => model.id === id)?.supportsVision === true) return { modelId: id!, tier };
     }
 }
+function transcriptionOptions(item: OcrConnection, providers: LLMProvider[]) {
+    const provider = providers.find(p => p.id === item.connection.providerId);
+    const model = provider?.models.find(m => m.id === item.modelId);
+    const protocol = resolveModelProtocol(item.connection, provider, item.modelId!);
+    const required = modelReasoning(model, protocol)?.canDisable === false;
+    return required ? {} : {thinking: false};
+}
+
+function recognitionError(choice: ChatCompletionResponse['choices'][number] | undefined) {
+    if (!choice) return 'OCR_NO_CHOICE';
+    if (choice.finish_reason === 'length' || choice.finish_reason === 'max_tokens') return 'OCR_TRUNCATED';
+    if (choice.finish_reason === 'content_filter' || choice.message?.refusal) return 'OCR_REFUSED';
+    if (choice.finish_reason === 'error') return 'OCR_MODEL_ERROR';
+    if (!choice.message?.content?.trim()) return choice.message?.thinking ? 'OCR_REASONING_ONLY' : 'OCR_EMPTY';
+}
+
+function transcription(response: ChatCompletionResponse, operationId: string, started: number) {
+    const choice = response.choices?.[0], code = recognitionError(choice);
+    const logger = createModuleLogger('ocr-service');
+    const metadata = {operation:'ocr.recognize', operationId, stage:'response', code,
+        durationMs:Date.now()-started, finishReason:choice?.finish_reason,
+        outputTokens:response.usage?.completion_tokens, thinkingTokens:response.usage?.thinking_tokens};
+    if (code) {
+        logger.warn('ocr.response', {...metadata, result:'failure'});
+        throw Object.assign(new Error(code), {code});
+    }
+    logger.info('ocr.response', {...metadata, result:'success'});
+    return choice.message.content!;
+}
+
 const path = '/llm/ocr.json';
 const promptId = 'image-to-markdown';
 
@@ -104,15 +135,16 @@ export class OcrService {
         const [connection, prompt] = await Promise.all([this.resolveConnection(settings.connectionId), this.resolvePrompt(settings.systemPromptId)]);
         signal?.throwIfAborted();
         const instructions = mode === 'layout' ? [...prompt.content, layoutPrompt] : prompt.content;
+        const operationId = randomUUID(), started = Date.now();
         const response = await this.llm.chat(connection.connection.id, {
             model: connection.modelId, signal,
             messages: [...instructions.map(content => ({ role: 'system' as const, content })), {
                 role: 'user', content: t('ocr.request'),
                 attachments: [{ type: 'image', source: image, mimeType: image.type || 'image/jpeg' }],
-            }], maxTokens: 4096,
+            }], ...transcriptionOptions(connection, this.agents.getProviders()),
         });
         signal?.throwIfAborted();
-        return response.choices?.[0]?.message?.content ?? '';
+        return transcription(response, operationId, started);
     }
     private async resolveConnection(id?: string): Promise<OcrConnection> {
         if (!id) throw new Error(t('ocr.unconfigured'));

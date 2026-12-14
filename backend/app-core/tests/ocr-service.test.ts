@@ -169,3 +169,18 @@ it('requests a layout only in explicit layout mode without changing the configur
     expect(JSON.stringify(chat.mock.calls[0][1].messages)).toContain('handwriting');
     expect(JSON.stringify(chat.mock.calls[1][1].messages)).not.toContain('handwriting');
 });
+
+it('does not insert truncated text or private reasoning and never retries paid OCR', async () => {
+    const {service,chat} = await setup();
+    await service.save({...service.snapshot(),connectionId:'ocr'});
+    for (const [finish_reason, content, thinking, code] of [
+        ['length','partial','','OCR_TRUNCATED'], ['stop','','private','OCR_REASONING_ONLY'],
+        ['content_filter',null,'','OCR_REFUSED'], ['stop','  ','','OCR_EMPTY'],
+    ]) {
+        chat.mockResolvedValueOnce({choices:[{finish_reason,message:{content,thinking}}]} as never);
+        await expect(service.recognize(new Blob(['test']))).rejects.toThrow(code!);
+    }
+    expect(chat).toHaveBeenCalledTimes(4);
+    expect(chat.mock.calls[0][1].thinking).toBe(false);
+    expect(chat.mock.calls[0][1]).not.toHaveProperty("maxTokens");
+});
