@@ -191,7 +191,7 @@ export interface Catalog {
 
 export interface OcrSettingsState {
     value: { connectionId?: string };
-    connections: Array<{ id: string; label: string; disabled?: boolean; supported?: boolean }>;
+    connections: Array<{ id: string; label: string; disabled?: boolean; supported?: boolean; native?: boolean }>;
 }
 
 /** Host-owned recognition and configuration ports for settings and chat adapters. */

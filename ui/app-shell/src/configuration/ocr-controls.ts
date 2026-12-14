@@ -29,12 +29,19 @@ export function createOcrControls(load: () => Promise<OcrService>, agents: IAgen
                 operationId, operation: 'ocr.review', stage: source, result, code, durationMs: Math.round(performance.now() - started),
             });
             signal.throwIfAborted();
+            let requestIndex = 0;
             const parts = await reviewImage({image, source, signal, locale: getLocale(),
                 prepare: async active => {
                     const ready = await (await resource.get()).ready(); active.throwIfAborted();
                     return ready || configure();
                 },
-                recognize: async (blob, mode, active) => (await resource.get()).recognize(blob, active, mode),
+                recognize: async (blob, mode, active) => {
+                    const start = performance.now(), index = ++requestIndex;
+                    const result = await (await resource.get()).recognize(blob, active, mode);
+                    logger.info('ocr.request', {operationId, operation:'ocr.review', stage:'recognize', result:'success',
+                        index, mode, bytes:blob.size, durationMs:Math.round(performance.now()-start)});
+                    return result;
+                },
                 onError: code => record('failure', code)});
             record(parts ? 'success' : 'cancelled');
             return parts;
@@ -75,6 +82,12 @@ async function showConfiguration(service: OcrService,
         });
         modal.show();
         const form = document.getElementById(id)!;
+        const select = form.querySelector<HTMLSelectElement>('[name=ocr-connection]')!;
+        select.addEventListener('change', () => {
+            const native = !!select.selectedOptions[0]?.hasAttribute('data-native-ocr');
+            form.querySelector<HTMLElement>('[data-ocr-open="prompt"]')!.hidden = native;
+            form.querySelector<HTMLElement>('[data-native-help]')!.hidden = !native;
+        });
         form.addEventListener('click', event => {
             const button = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-ocr-open]');
             if (!button) return;
@@ -89,7 +102,7 @@ async function configurationState(service: OcrService): Promise<OcrSettingsState
     const [settings, entries] = await Promise.all([service.readSettings(), service.connections()]);
     const value = { connectionId: settings.connectionId };
     const connections: OcrSettingsState['connections'] = [{ id: '', label: t('ocr.unconfigured') }, ...entries.map(item => ({
-        id: item.connection.id, disabled: !item.available, supported: !!item.native || !!item.modelId,
+        id: item.connection.id, disabled: !item.available, native: item.native, supported: !!item.native || !!item.modelId,
         label: [item.connection.name, item.native ? 'OCR API' : item.modelId, item.tier && t(`ocr.tier.${item.tier}`), item.reason].filter(Boolean).join(' · '),
     }))];
     if (value.connectionId && !entries.some(item => item.connection.id === value.connectionId))

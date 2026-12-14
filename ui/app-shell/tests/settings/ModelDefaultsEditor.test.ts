@@ -266,3 +266,19 @@ it('tests selected models only on request and confirms the media input separatel
     expect(f.service.setModelDefault).not.toHaveBeenCalled();
     await f.editor.destroy();
 });
+
+it('only offers prompt editing for OCR connections that use vision prompts', async () => {
+    const ocr = ocrFixture(), f = fixture(ocr.controls);
+    Object.assign(ocr.state.connections[1], {native:true});
+    await f.editor.init(f.root);
+    const prompt = () => f.root.querySelector<HTMLElement>('[data-ocr-open="prompt"]')!;
+    const hint = () => f.root.querySelector<HTMLElement>('[data-native-help]')!;
+    expect(prompt().hidden).toBe(true);
+    expect(hint().hidden).toBe(false);
+    expect(hint().textContent).toBe(t('ocr.nativeHelp'));
+    Object.assign(ocr.state.connections[1], {native:false});
+    ocr.notify();
+    await vi.waitFor(() => expect(prompt().hidden).toBe(false));
+    expect(hint().hidden).toBe(true);
+    await f.editor.destroy();
+});
