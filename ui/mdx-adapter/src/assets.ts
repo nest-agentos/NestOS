@@ -74,6 +74,12 @@ export function createAssetProvider(fs?: IFileSystem, documentPath: () => string
                 : await fs!.meta.assets.putAsset(documentPath()!, assetName(name), content);
             return { name: node.name };
         },
+        remove: fs&&!assets?async names=>{
+            const path=documentPath();
+            if(!path)throw new FSError('ENOENT','Missing document');
+            const existing=new Set(await fs.meta.assets.listAssets(path));
+            for(const name of names)if(existing.has(assetName(name)))await fs.meta.assets.deleteAsset(path,name);
+        }:undefined,
         prune: () => fs && documentPath() ? createMDXFile(fs, documentPath()!).pruneUnusedAssets() : Promise.resolve(0),
         mimeType: assetMimeType,
     };
@@ -92,6 +98,11 @@ export function createFileResourceAssetProvider(resource: EditorFileResource, do
         readDocumentImage: resource.readDocumentImage && ((reference, readSignal) => resource.readDocumentImage!(path(), reference, readSignal)),
         read: name => assets?.read(path(), assetName(name), signal) ?? Promise.resolve(null),
         upload: assets?.upload && ((name, content) => assets.upload!(path(), assetName(name), content)),
+        remove: assets?.remove&& (async names=>{
+            const owner=path(),existing=new Set((await assets.list(owner,signal)).map(item=>item.name));
+            const selected=names.map(assetName).filter(name=>existing.has(name));
+            if(selected.length)await assets.remove!(owner,selected);
+        }),
         prune: assets?.prune && (() => assets.prune!(path())),
         mimeType: assetMimeType,
     };
