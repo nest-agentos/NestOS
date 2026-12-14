@@ -1324,6 +1324,25 @@
     outline: 2px solid var(--llm-color-primary, #3b82f6);
     outline-offset: 2px;
 }
+.recent-session-picker__modes,
+.recent-session-picker__notice {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--llm-border-color, #e5e7eb);
+}
+.recent-session-picker__modes button:disabled { opacity: 1; cursor: default; }
+.recent-session-picker__notice {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+    max-height: 20dvh;
+    overflow: auto;
+}
+.recent-session-picker__notice:empty { display: none; }
+.recent-session-picker[data-mode="active"] { height: auto; }
+.recent-session-picker__monitor-host > .recent-session-picker__start { margin: 12px auto 24px; }
 .recent-session-picker__picker {
     display: flex;
     flex-direction: column;
@@ -1758,6 +1777,17 @@
     .session-monitor__grid {
         padding: 10px 12px;
     }
+    .recent-session-picker__modes button,
+    .recent-session-picker__notice button {
+        min-height: 44px;
+    }
+    .recent-session-picker .session-monitor[data-density="normal"] .session-monitor__grid[data-count="2"] {
+        grid-template-rows: repeat(2, minmax(12.5rem, 1fr));
+    }
+    .recent-session-picker .session-monitor[data-density="normal"] .session-monitor__grid[data-count="2"] .session-monitor__card {
+        height: auto;
+        min-height: 0;
+    }
     .session-monitor__composer {
         padding: 10px 12px max(12px, env(safe-area-inset-bottom, 0px));
     }
@@ -2033,6 +2063,21 @@
     .workbench-tag-files__nav-btn { flex-basis: 44px; width: 44px; }
 }
 .workbench-tags-drawer__menu { position: relative; flex-shrink: 0; }
+.workbench-tags-drawer__menu-items { max-height: min(65dvh, 32rem); overflow-y: auto; }
+.workbench-tags-drawer__menu-items > hr {
+    height: 1px;
+    flex-shrink: 0;
+    margin: 4px 6px;
+    border: 0;
+    background: var(--mm-border-color, #e5e7eb);
+}
+.workbench-tags-drawer__menu-items > button { flex-shrink: 0; }
+.workbench-tags-drawer__menu-items small {
+    display: block;
+    margin-top: 2px;
+    font-size: 12px;
+    color: var(--text-secondary, #64748b);
+}
 .workbench-tags-drawer__menu > summary { box-sizing: border-box; list-style: none; }
 .workbench-tags-drawer__menu > summary::-webkit-details-marker { display: none; }
 .workbench-tags-drawer__menu > summary svg { inline-size: 16px; block-size: 16px; }

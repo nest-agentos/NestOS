@@ -3,17 +3,7 @@ import {expect, it, vi} from 'vitest';
 import {t} from '@nestos/common';
 import type {ProjectFolder, SessionMonitorInterest} from '@nestos/app-contracts/services';
 import {showRecentSessionPicker} from '../src/projects/recent-session-picker';
-
-function withDialogMock(run: () => Promise<void>) {
-    const prototype = HTMLDialogElement.prototype;
-    const show = Object.getOwnPropertyDescriptor(prototype, 'showModal'), close = Object.getOwnPropertyDescriptor(prototype, 'close');
-    Object.defineProperty(prototype, 'showModal', {configurable: true, value(this: HTMLDialogElement) {this.open = true;}});
-    Object.defineProperty(prototype, 'close', {configurable: true, value(this: HTMLDialogElement) {this.open = false;}});
-    return run().finally(() => {
-        if (show) Object.defineProperty(prototype, 'showModal', show); else Reflect.deleteProperty(prototype, 'showModal');
-        if (close) Object.defineProperty(prototype, 'close', close); else Reflect.deleteProperty(prototype, 'close');
-    });
-}
+import {withDialogMock} from './helpers/dialog-mock';
 
 it('loads the chosen projects and shows only the sessions the user checks', () => withDialogMock(async () => {
     const controller = new AbortController();
@@ -147,3 +137,64 @@ it('persists and sanitizes monitor state lazily via SessionMonitorStateStore', a
     });
     expect(await store.load()).toEqual({projectIds: ['p1'], sessions: [], dense: false, attentionFirst: true});
 });
+
+it('opens live sessions across projects without replacing the saved selection', () => withDialogMock(async () => {
+    const controller = new AbortController(), onStateChange = vi.fn();
+    const projects = ['A', 'B'].map(name => ({name, project: {id: name}} as ProjectFolder));
+    const readActive = vi.fn(async () => ({failures: [{projectId: 'A', code: 'ETIMEDOUT'}], sessions: [
+        {path: '/new', projectId: 'B', title: 'New', phase: 'running' as const, activityAt: 1},
+        {path: '/old', projectId: 'B', title: 'Done', phase: 'completed' as const, activityAt: 2},
+    ]}));
+    const transcript = vi.fn(async () => []);
+    showRecentSessionPicker({projects, signal: controller.signal, read: vi.fn(), readActive, onStateChange, transcript,
+        initialState: {projectIds: ['A'], sessions: [{sessionId: 'saved', path: '/saved', title: 'Saved', projectId: 'A'}]},
+        observe: () => () => {}, open: async () => {}, report: vi.fn()});
+    try {
+        const dialog = document.querySelector('dialog')!;
+        await vi.waitFor(() => expect(transcript).toHaveBeenCalledExactlyOnceWith([{sessionId: 'new'}]));
+        expect(readActive).toHaveBeenCalledExactlyOnceWith(['A', 'B']);
+        expect(dialog.querySelector('.recent-session-picker__notice')?.textContent).toContain('ETIMEDOUT');
+        dialog.querySelector<HTMLButtonElement>('[data-action="my-sessions"]')!.click();
+        await vi.waitFor(() => expect(transcript).toHaveBeenLastCalledWith([{sessionId: 'saved'}]));
+        expect(onStateChange).not.toHaveBeenCalled();
+    } finally {controller.abort();}
+}));
+
+it('offers recent sessions after an empty overview and ignores late discovery', () => withDialogMock(async () => {
+    const controller = new AbortController(), read = vi.fn(async () => ({sessions: [], failures: []}));
+    const projects = [{name: 'A', project: {id: 'A'}} as ProjectFolder];
+    const readActive = vi.fn(read).mockResolvedValueOnce({sessions: [], failures: []});
+    const transcript = vi.fn(async () => []);
+    showRecentSessionPicker({projects, initialProjectIds: ['A'], signal: controller.signal, read, readActive, transcript,
+        observe: () => () => {}, open: async () => {}, report: vi.fn()});
+    try {
+        const dialog = document.querySelector('dialog')!;
+        await vi.waitFor(() => expect(dialog.textContent).toContain(t('workbench.monitor.noActive')));
+        dialog.querySelector<HTMLButtonElement>('[data-action="choose-recent"]')!.click();
+        expect(read).toHaveBeenCalledExactlyOnceWith(['A']);
+        dialog.querySelector<HTMLButtonElement>('[data-action="active-sessions"]')!.click();
+        dialog.querySelector<HTMLButtonElement>('[data-action="my-sessions"]')!.click();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(dialog.dataset.mode).toBe('picker');
+        expect(dialog.querySelector('[data-action="choose-recent"]')).toBeNull();
+        expect(transcript).not.toHaveBeenCalled();
+    } finally {controller.abort();}
+}));
+
+it('retries discovery failures and shows at most 24 active cards', () => withDialogMock(async () => {
+    const controller = new AbortController();
+    const projects = [{name: 'A', project: {id: 'A'}} as ProjectFolder];
+    const readActive = vi.fn(async () => ({failures: [], sessions: Array.from({length: 25}, (_, i) => ({
+        path: '/s' + i, projectId: 'A', title: 'Active ' + i, phase: 'running' as const, activityAt: 1,
+    }))})).mockRejectedValueOnce({code: 'ETIMEDOUT'});
+    showRecentSessionPicker({projects, signal: controller.signal, read: vi.fn(), readActive, transcript: async () => [],
+        observe: () => () => {}, open: async () => {}, report: vi.fn()});
+    try {
+        const dialog = document.querySelector('dialog')!;
+        await vi.waitFor(() => expect(dialog.textContent).toContain('ETIMEDOUT'));
+        dialog.querySelector<HTMLButtonElement>('.recent-session-picker__notice button')!.click();
+        await vi.waitFor(() => expect(dialog.querySelectorAll('.session-monitor__card')).toHaveLength(24));
+        expect(dialog.querySelector('.recent-session-picker__notice')?.textContent).toContain('24');
+        expect(readActive).toHaveBeenCalledTimes(2);
+    } finally {controller.abort();}
+}));

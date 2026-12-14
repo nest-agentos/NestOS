@@ -64,7 +64,7 @@ export interface ApplicationBackend {
     projectDiagnosticAccess?: import('./service-control').ProjectDiagnosticAccess;
     flowInstallations?: import('./flow-installation').FlowInstallations;
     reportClientDiagnostic?(diagnostic: ClientDiagnostic): Promise<void>;
-    readRecentProjectSessions?(projectIds: string[], options?: {summaryOnly?: true}): Promise<RecentProjectSessions>;
+    readRecentProjectSessions?(projectIds: string[], options?: {summaryOnly?: true; activeOnly?: true}): Promise<RecentProjectSessions>;
     readWorkbenchTags?(query: WorkbenchTagQuery): Promise<WorkbenchTagPage>;
     readSessionMonitor?(interests: SessionMonitorInterest[]): Promise<SessionMonitorResult[]>;
     sessionResponse(sessionId: string, query?: SessionResponseQuery): Promise<SessionResponse | undefined>;

@@ -485,6 +485,8 @@ export class SessionWorkbench implements WorkspaceController {
                     return cached?.length ? cached : await this.projects!.list();
                 },
                 readPage: this.backend.readWorkbenchTags ? query => this.backend.readWorkbenchTags!(query) : undefined,
+                showActiveSessions: this.backend.readRecentProjectSessions && this.backend.readSessionMonitor
+                    ? () => this.showRecentSessions(true) : undefined,
                 recentSessions: this.backend.readRecentProjectSessions
                     ? async ids => (await this.backend.readRecentProjectSessions!(ids)).sessions : undefined,
                 listRooms: this.backend.listRooms
@@ -2652,21 +2654,22 @@ export class SessionWorkbench implements WorkspaceController {
             opening: this.opening,
         }));
     }
-    private async showRecentSessions(): Promise<void> {
+    private async showRecentSessions(active = false): Promise<void> {
         if (this.monitorDialog?.open) {this.monitorDialog.focus(); return;}
-        const [{showRecentSessionPicker}, {SessionMonitorStateStore}, projects, send] = await Promise.all([
-            import('./recent-session-picker'), import('./session-monitor-state'), this.projects!.list(), this.monitorSender(),
+        const [{showRecentSessionPicker}, initialState, projects, send] = await Promise.all([
+            import('./recent-session-picker'), import('./session-monitor-state').then(({SessionMonitorStateStore}) =>
+                (this.monitorStateStore ??= new SessionMonitorStateStore(this.backend)).load()),
+            this.projects!.list(), this.monitorSender(),
         ]);
-        const store = this.monitorStateStore ??= new SessionMonitorStateStore(this.backend);
-        const initialState = await store.load();
         if (!this.visible || this.closed || this.monitorDialog?.open) return;
         const currentId = this.projectNavigation?.currentProject()?.project.id;
         const initialProjectIds = currentId ? [currentId] : projects.slice(0, 8).map(project => project.project.id);
         this.monitorDialog = showRecentSessionPicker({
             projects, initialProjectIds, initialState, signal: this.dialogs.signal,
-            onStateChange: next => {void store.save(next);},
+            onStateChange: next => {void this.monitorStateStore!.save(next);},
             onClose: () => {this.monitorDialog = undefined;},
             read: ids => this.backend.readRecentProjectSessions!(ids),
+            readActive: active ? ids => this.backend.readRecentProjectSessions!(ids, {activeOnly: true}) : undefined,
             transcript: requests => this.backend.readSessionMonitor!(requests),
             observe: changed => this.observeMonitor(changed),
             send,

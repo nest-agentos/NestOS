@@ -1,4 +1,4 @@
-import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, PROJECT_ACTION_ICONS, TOOLBOX_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {decorateButton, PagedListViewport, SegmentedControl, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
 import {createNavigationRow, createSelectionLead, formatDisplayLabel, navigationTimeDetails, visibleSelectionRange} from '@nestos/vfs-ui';
 import {archiveButton} from '../workbench/archive-button';
@@ -35,6 +35,7 @@ export interface TagDrawerOptions {
     store: ResourceTagStore;
     projects(): Promise<readonly ProjectFolder[]>;
     readPage?(query: WorkbenchTagQuery): Promise<WorkbenchTagPage>;
+    showActiveSessions?(): Promise<void>;
     recentSessions?(projectIds: string[]): Promise<readonly RecentProjectSession[]>;
     listRooms?(projectId: string): Promise<readonly RoomSummary[]>;
     localStatus?(path: string): {attention?: AttentionLevel; statusText?: string} | undefined;
@@ -342,26 +343,41 @@ export class TagDrawer {
         summary.innerHTML = FILE_BROWSER_ICONS.more;
         items.className = 'workbench-tags-drawer__menu-items';
         const close = () => {menu.open = false; summary.focus();};
+        this.appendMenuActions(items, close);
+        const {signal} = this.abort;
+        menu.addEventListener('keydown', event => {if (event.key === 'Escape' && menu.open) {event.stopPropagation(); close();}}, {signal});
+        document.addEventListener('pointerdown', event => {if (!menu.contains(event.target as Node)) menu.open = false;}, {signal, capture: true});
+        menu.append(summary, items);
+        return menu;
+    }
+
+    private appendMenuActions(items: HTMLElement, close: () => void): void {
         const add = (action: string, icon: string, label: string, run: () => Promise<void>, button = document.createElement('button')) => {
             button.type = 'button';
             button.dataset.action = action;
             decorateButton(button, icon, label);
             button.onclick = () => {close(); void run().catch(this.options.report);};
             items.append(button);
+            return button;
         };
-        add('refresh-tags', FILE_BROWSER_ICONS.refresh, t('workbench.tags.refresh'), () => this.refresh(true), this.refreshButton);
-        const choose = this.options.chooseProject;
+        const {showActiveSessions, chooseProject: choose} = this.options;
+        if (showActiveSessions) {
+            const recent = add('recent-sessions', ACTION_ICONS.keypad, t('workbench.monitor.recentProjects'), showActiveSessions);
+            const hint = document.createElement('small');
+            hint.textContent = t('workbench.monitor.overviewHint');
+            recent.lastElementChild!.append(hint);
+            recent.setAttribute('aria-description', hint.textContent);
+            items.append(document.createElement('hr'));
+        }
         if (choose) {
             add('create-session', FILE_BROWSER_ICONS.newSession, t('workbench.tags.createProjectSession'), () => choose('create-session'));
             if (this.options.createSwarm) add('create-swarm', ACTION_ICONS.room, t('workbench.tags.createProjectSwarm'), () => choose('create-swarm'));
-            if (this.options.files) add('browse-project-files', FILE_BROWSER_ICONS.addFolder, t('workbench.tags.browseProjectFiles'), () => choose('browse-files'));
-            add('open-project', FILE_BROWSER_ICONS.root, t('workbench.tags.openProject'), () => choose('open-project'));
+            items.append(document.createElement('hr'));
+            if (this.options.files) add('browse-project-files', TOOLBOX_ICONS.files, t('workbench.tags.browseProjectFiles'), () => choose('browse-files'));
+            add('open-project', PROJECT_ACTION_ICONS.enter, t('workbench.tags.openProject'), () => choose('open-project'));
+            items.append(document.createElement('hr'));
         }
-        const {signal} = this.abort;
-        menu.addEventListener('keydown', event => {if (event.key === 'Escape' && menu.open) {event.stopPropagation(); close();}}, {signal});
-        document.addEventListener('pointerdown', event => {if (!menu.contains(event.target as Node)) menu.open = false;}, {signal, capture: true});
-        menu.append(summary, items);
-        return menu;
+        add('refresh-tags', FILE_BROWSER_ICONS.refresh, t('workbench.tags.refresh'), () => this.refresh(true), this.refreshButton);
     }
 
     private buildBulkFooter(): void {

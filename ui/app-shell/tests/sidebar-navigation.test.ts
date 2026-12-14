@@ -5,6 +5,7 @@ import {createApplicationRuntime} from '@nestos/app-core';
 import {bindApplicationBackend} from '@nestos/app-core/host';
 import {folderBrowserPath, projectConversationsPath, projectConversationEntryPath, roomPath} from '@nestos/app-contracts';
 import {randomUUID} from '@nestos/common';
+import {withDialogMock} from './helpers/dialog-mock';
 import {SessionWorkbench} from '../src/projects/SessionWorkbench';
 import {observeNavigationVisibility} from '../src/navigation/navigation-visibility';
 import {FlowCommand, createFlowRevision} from '@nestos/llm-flow';
@@ -184,3 +185,22 @@ it('monitors selected project sessions from the directory and returns to the sam
     expect(grid()).toBe(original);
     expect(grid()?.closest('.workbench-tabs__panel')?.hasAttribute('hidden')).toBe(false);
 });
+
+it('opens the active overview from the tags menu without switching the sidebar or opening an editor', () => withDialogMock(async () => {
+    const f = await setup();
+    const project = await f.runtime.projects.create('Active project');
+    const id = await f.runtime.projects.sessions.create('Active chat', await f.runtime.projects.sessionFolder(project));
+    const session = await f.runtime.kernel.kernel.createSession({id, storage: sessionDirectoryStorage(id)});
+    await session.submit({program: {kind: 'flow.aggregate', version: '1'}, input: null, deferStart: true});
+    const menu = f.sidebar.querySelector<HTMLDetailsElement>('.workbench-tags-drawer__menu')!;
+    const buttons = menu.querySelectorAll<HTMLButtonElement>('button');
+    expect(buttons[0].dataset.action).toBe('recent-sessions');
+    expect(buttons[buttons.length - 1].dataset.action).toBe('refresh-tags');
+    menu.open = true;
+    buttons[0].click();
+    expect(menu.open).toBe(false);
+    await vi.waitFor(() => expect(document.querySelector('.session-monitor__card-title')?.textContent).toBe('Active chat'));
+    expect(f.sidebar.querySelector('[aria-selected="true"][data-sidebar-view="tags"]')).not.toBeNull();
+    expect(f.factory).not.toHaveBeenCalled();
+    document.querySelector<HTMLButtonElement>('dialog [data-action="close"]')!.click();
+}));

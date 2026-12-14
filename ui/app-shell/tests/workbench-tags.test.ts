@@ -781,7 +781,7 @@ describe('ResourceTagStore and tag workbench index', () => {
             await vi.waitFor(() => expect(superBtn.disabled).toBe(false));
             const menu = drawer.element.querySelector<HTMLDetailsElement>('.workbench-tags-drawer__menu')!;
             expect([...menu.querySelectorAll('button')].map(button => button.dataset.action)).toEqual([
-                'refresh-tags', 'create-session', 'create-swarm', 'open-project',
+                'create-session', 'create-swarm', 'open-project', 'refresh-tags',
             ]);
             for (const action of ['create-session', 'create-swarm', 'open-project']) {
                 menu.open = true;
