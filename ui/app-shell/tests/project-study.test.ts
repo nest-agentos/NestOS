@@ -35,7 +35,9 @@ it('keeps project membership separate from notes and other projects and restores
 it('registers on acknowledged saves and resolves authorized project files from a fresh library without opening the editor',async()=>{
     const storage=await setup(),read=vi.fn(async()=>({kind:'text',content:question})),open=vi.fn(async()=>{});
     const controller=new AbortController();
-    const ctx={projects:{get:async()=>({name:'My project',path:'/test'})} as any,files:{read} as any,signal:controller.signal,storage,open};
+    const create=vi.fn(async(parent:string,name:string,_text:string)=>parent+'/'+name);
+    const ctx={projects:{get:async()=>({name:'My project',path:'/test'}),workspaceAccess:()=> 'rw'} as any,
+        files:{read} as any,signal:controller.signal,storage,open,create};
     const lib=new ProjectStudy(ctx),saveContent=vi.fn(async()=>{});
     const options=lib.editor('one',{initialContent:'note',contentFormat:'markdown',target:{kind:'file',path},
         hostContext:{saveContent} as any});
@@ -54,7 +56,18 @@ it('registers on acknowledged saves and resolves authorized project files from a
         expect(read.mock.calls[0]?.[0]).toBe(folderBrowserPath('/test')+'/@files/课本/quiz.md');
         expect(open).not.toHaveBeenCalled();
         expect(document.body.textContent).toContain('导出 Anki');
-        document.querySelector<HTMLButtonElement>('.mdx-study__file-link')!.click();
+        const buttons=()=>[...document.querySelectorAll<HTMLButtonElement>('.project-study button')];
+        buttons().find(button=>button.textContent==='新增 Anki 文件')!.click();
+        const form=document.querySelector<HTMLFormElement>('.mdx-study-create form')!;
+        form.querySelector<HTMLInputElement>('input[required]')!.value='新卡';
+        form.querySelector<HTMLTextAreaElement>('.mdx-study-create__draft textarea')!.value=question;
+        form.dispatchEvent(new Event('submit',{cancelable:true}));
+        await vi.waitFor(()=>expect(form.textContent).toContain('已保存：新卡.md'));
+        expect(create).toHaveBeenCalledWith(folderBrowserPath('/test')+'/@files','新卡.md',question);
+        expect(await new ProjectStudyStore('one',storage).paths()).toContain('/workspace/新卡.md');
+        buttons().find(button=>button.closest('dialog.mdx-study-create')&&button.textContent==='关闭')!.click();
+        await vi.waitFor(()=>expect(document.querySelectorAll('.mdx-study__file-link')).toHaveLength(2));
+        buttons().find(button=>button.textContent==='课本/quiz.md')!.click();
         await vi.waitFor(()=>expect(open).toHaveBeenCalledWith(folderBrowserPath('/test')+'/@files/课本/quiz.md'));
     }finally{
         controller.abort();

@@ -87,7 +87,8 @@ export class ProjectStudy {
         const save=async(draft:StudyDraft)=>{
             const name=/\.(md|markdown|mdx|mind)$/i.test(draft.title)?draft.title:draft.title+'.md';
             if(/^[.]|[\\/]/.test(name))throw new FSError('EINVAL',t('editor.studyInvalidName'));
-            const signature=sha256HexSync(JSON.stringify([name,draft.content]));
+            const path=workspacePath('/'+name);
+            const signature=sha256HexSync(JSON.stringify([path,draft.content]));
             const meta=readStudyMetadata(draft.content);
             const content=meta||studyCandidate(draft.content)?draft.content:writeStudyMetadata(draft.content,{type:'cloze'});
             const project=await this.ctx.projects.get(id),parent=folderBrowserPath(project.path)+'/@files';
@@ -97,7 +98,7 @@ export class ProjectStudy {
                 this.ctx.signal.throwIfAborted();
                 const result=await this.ctx.create!(parent,name,content);
                 if(result!==parent+'/'+name)throw new FSError('EIO','Invalid file creation receipt');
-                receipt={signature,path:workspacePath(name)};
+                receipt={signature,path};
                 receipts.set(draft.operationId,receipt);
             }
             await this.store(id).track(receipt.path,content);
