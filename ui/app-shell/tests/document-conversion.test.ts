@@ -116,6 +116,9 @@ it.each([true,false])('persists failed originals and retries just that image (co
         await job.run(signal,()=>{});
         expect(await fs.driver.readContent(path,{encoding:'utf-8'})).toContain('OCR_EMPTY');
         expect(await fs.meta.assets.getAssetDirPath(path)).toBe(combined?'/中文/_中文.md':'/中文/_2.md');
+        const edits=new Map([[1,'manual first']]);
+        await job.correct(edits,signal);
+        expect(edits.size).toBe(0);
         const put=vi.spyOn(fs.meta.assets,'putAsset');
         await job.run(signal,()=>{});
         expect(put).toHaveBeenCalledOnce();
@@ -124,5 +127,12 @@ it.each([true,false])('persists failed originals and retries just that image (co
         const result=await fs.driver.readContent(path,{encoding:'utf-8'});
         expect(result).toContain('success 2');
         expect(result).not.toContain('OCR_EMPTY');
+        const first=combined?result:await fs.driver.readContent('/中文/1.md',{encoding:'utf-8'});
+        expect(first).toContain('manual first');
+        await fs.driver.writeContent(path,'external');
+        const pending=new Map([[2,'local']]);
+        await expect(job.correct(pending,signal)).rejects.toThrow('OCR_SOURCE_CHANGED');
+        expect(pending.get(2)).toBe('local');
+        expect(await fs.driver.readContent(path,{encoding:'utf-8'})).toBe('external');
     }finally{run.mockRestore();}
 });

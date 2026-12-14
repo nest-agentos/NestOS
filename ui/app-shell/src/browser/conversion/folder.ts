@@ -48,6 +48,7 @@ export class FolderJob {
     private readonly drafts=new Map<number,ConversionOutput>();
     private readonly parts=new Map<number,Part[]>();
     private readonly jobs=new Map<number,DocumentJob>();
+    readonly sheets=new Map<number,string>();
     readonly written=new Map<number,string>();
     readonly failures=new Map<number,string>();
     readonly pages:number[];
@@ -71,7 +72,7 @@ export class FolderJob {
         for(const job of this.jobs.values())count+=job.pendingRequests;
         return count;
     }
-    private async write(index:number,source:FSNode|FSNode[],path:string,partial:boolean) {
+    private async write(index:number,source:FSNode|FSNode[],path:string) {
         const {fs,operationId}=this.options,prior=this.drafts.get(index);
         const parts=index===0?this.combined():this.parts.get(index)!;
         const output=this.outputs.get(index)??new ConversionOutput(parts,operationId+'-'+index);
@@ -80,24 +81,57 @@ export class FolderJob {
             :await output.save(fs,source,path,output.markdown,this.active);
         this.written.set(index,receipt);
         this.outputs.delete(index);
-        if(partial)this.drafts.set(index,output);
-        else this.drafts.delete(index);
-    }
-    private combined():Part[] {
-        return this.pages.flatMap(i=>{
-            const name=this.options.plan.images[i-1]!.name.replace(/[\r\n]/g,' ').replace(/[^\p{L}\p{N} ._-]/gu,'_');
-            return ['## '+name,...this.parts.get(i)!];
+        this.drafts.set(index,output);
+        if(index)this.sheets.set(index,output.markdown);
+        else this.pages.forEach(i=>{
+            const md=new ConversionOutput(this.parts.get(i)!,operationId+'-0').markdown;
+            this.sheets.set(i,md);
+            this.parts.set(i,[md]);
         });
     }
-    private async convert(i:number) {
-        const {fs,plan,target}=this.options,job=this.task(i);
-        if(!this.outputs.has(i)){
-            await this.drafts.get(i)?.verify(fs);
-            await job.run(this.active,()=>{});
-            this.parts.set(i,await pageParts(job,i,this.active));
+    private combined():Part[] {
+        return this.pages.flatMap(i=>this.parts.get(i)!);
+    }
+    private async recognize(i:number,job:DocumentJob) {
+        await this.drafts.get(i)?.verify(this.options.fs);
+        await job.run(this.active,()=>{});
+        const parts=await pageParts(job,i,this.active);
+        if(this.options.target){
+            const name=this.options.plan.images[i-1]!.name.replace(/[\r\n]/g,' ').replace(/[^\p{L}\p{N} ._-]/gu,'_');
+            this.parts.set(i,['## '+name,...parts]);
+        }else this.parts.set(i,parts);
+    }
+    async asset(i:number,name:string) {
+        const path=this.written.get(this.options.target?0:i);
+        if(!path||!name.startsWith(this.options.operationId+'-'))return;
+        const data=await this.options.fs.meta.assets.getAsset(path,name);
+        if(data)return new Blob([data instanceof Uint8Array?new Uint8Array(data):data],{type:guessMimeType(name)});
+    }
+    async correct(edits:Map<number,string>,signal:AbortSignal) {
+        const {target,plan,operationId,fs}=this.options;
+        const keys=target?[0]:[...edits.keys()];
+        for(const key of keys){
+            signal.throwIfAborted();
+            const prior=this.drafts.get(key);
+            if(!prior||this.outputs.has(key))throw new Error('OCR_INCOMPLETE');
+            const items=target?this.pages:[key];
+            const content=items.map(i=>edits.get(i)??this.sheets.get(i)!).join('\n\n');
+            if(!content.trim())throw new Error('OCR_EMPTY');
+            const output=new ConversionOutput([content],operationId+'-'+key);
+            await output.amend(fs,target?plan.images:plan.images[key-1]!,prior,signal);
+            this.drafts.set(key,output);
+            for(const i of items)if(edits.has(i)){
+                this.sheets.set(i,edits.get(i)!);
+                if(target)this.parts.set(i,[edits.get(i)!]);
+                this.failures.delete(i);this.jobs.delete(i);edits.delete(i);
+            }
         }
+    }
+    private async convert(i:number) {
+        const {plan,target}=this.options,job=this.task(i);
+        if(!this.outputs.has(i))await this.recognize(i,job);
         if(!target){
-            await this.write(i,plan.images[i-1]!,plan.targets.get(i)!,job.failed.size>0);
+            await this.write(i,plan.images[i-1]!,plan.targets.get(i)!);
             this.parts.delete(i);
         }
         if(job.failed.size)throw new Error(job.failed.get(i));
@@ -125,7 +159,7 @@ export class FolderJob {
             else await checkTarget(fs,target);
         }
         if(!this.outputs.has(0))await this.scan(progress);
-        if(target&&this.parts.size===this.pages.length)await this.write(0,plan.images,target,this.failures.size>0);
+        if(target&&this.parts.size===this.pages.length)await this.write(0,plan.images,target);
     }
 }
 

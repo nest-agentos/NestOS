@@ -3,6 +3,7 @@ import {recognitionCode} from '@nestos/ocr';
 import {pathUtils} from '@nestos/vfs-core';
 import {FolderJob,folderImage,folderTarget,planFolder,type FolderPlan} from './folder';
 import type {Host} from './dialog';
+import {Proofreader} from './proofreader';
 import {SourcePreview} from './source-preview';
 import './dialog.css';
 
@@ -28,6 +29,9 @@ class BatchDialog {
     private cancel=node('button',t('convert.cancel'));
     private life=new AbortController();
     private operationId=randomUUID();
+    private save=node('button',t('convert.correct'));
+    private open=node('button',t('convert.open'));
+    private proof=new Proofreader(this.life.signal,this.operationId,(i,name)=>this.job!.asset(i,name),()=>this.actions());
     private plan!:FolderPlan;
     private job?:FolderJob;
     private ready?:Promise<boolean>;
@@ -41,18 +45,20 @@ class BatchDialog {
         const {path,fs,signal}=this.host;
         this.dialog.className='document-conversion';
         this.dialog.setAttribute('aria-label',t('convert.batchTitle'));
-        this.dialog.oncancel=e=>{e.preventDefault();this.close();};
-        this.cancel.onclick=()=>this.close();
+        this.dialog.oncancel=e=>{e.preventDefault();this.cancel.click();};
+        this.cancel.onclick=()=>{if(!this.proof.edits.size||window.confirm(t('convert.discard')))this.close();};
+        this.save.onclick=()=>void this.correct();
+        this.open.onclick=()=>void this.openSaved();
         signal.addEventListener('abort',()=>this.close(),{once:true,signal:this.life.signal});
         this.status.setAttribute('role','status');
         this.status.textContent=t('convert.prepare');
-        const footer=node('footer');footer.append(this.cancel,this.start);
-        this.bar.hidden=this.start.hidden=true;
+        const footer=node('footer');footer.append(this.cancel,this.open,this.save,this.start);
+        this.open.hidden=this.save.hidden=this.bar.hidden=this.start.hidden=true;
         const controls=node('div');
         controls.className='document-conversion__controls';
         this.dialog.append(controls);
         controls.append(node('h2',t('convert.batchTitle')),node('small',path),this.fields,
-            node('p',t('convert.batchHelp')),this.files,this.summary,this.bar,this.status,footer);
+            node('p',t('convert.batchHelp')),this.files,this.summary,this.bar,this.status,this.proof.panel,footer);
         document.body.append(this.dialog);this.dialog.showModal();
         try {
             this.plan=await planFolder(fs,path,this.life.signal);
@@ -76,7 +82,7 @@ class BatchDialog {
         this.original=new SourcePreview(this.dialog,{
             count:this.plan.images.length,name:i=>this.plan.images[i-1]!.name,
             image:(i,signal)=>folderImage(this.host.fs,this.plan.images[i-1]!,signal),
-            onSelect:i=>{this.selected=i;this.list();},
+            onSelect:i=>{this.selected=i;this.list();this.proof.select(i);this.actions();},
         },this.life.signal,this.operationId);
         this.describe();
     }
@@ -129,7 +135,7 @@ class BatchDialog {
         if(this.busy)return;
         const started=performance.now();
         this.ready=undefined;
-        this.busy=true;this.start.disabled=this.fields.disabled=true;
+        this.busy=true;this.start.disabled=this.fields.disabled=true;this.actions();
         this.cancel.textContent=t('convert.batchStop');
         let code:string|undefined;
         try {
@@ -147,8 +153,8 @@ class BatchDialog {
             if(code==='EEXIST'&&!this.job?.written.size)this.job=undefined;
         }finally{
             this.busy=this.start.disabled=false;this.fields.disabled=!!this.job;
-            this.cancel.textContent=t('convert.close');
-            const result=this.start.hidden?'success':this.life.signal.aborted?'cancelled':code?'failure':'success';
+            this.cancel.textContent=t('convert.close');this.actions();
+            const result=this.life.signal.aborted?'cancelled':code?'failure':'success';
             log.info('folder.convert',{operation:'folder.convert',operationId:this.operationId,stage:'convert',code,result,
                 written:this.job?.written.size,failed:this.job?.failures.size,durationMs:Math.round(performance.now()-started)});
         }
@@ -171,10 +177,42 @@ class BatchDialog {
         this.start.hidden=!failed;
         this.start.textContent=job.pendingRequests>failed?t('convert.retrySplit',{count:job.pendingRequests}):t('convert.batchRetry');
         if(!saved || this.life.signal.aborted)return;
-        try {
-            if(this.combined&&!failed){await this.host.open(job.written.get(0)!);this.dialog.close();this.dialog.remove();this.life.abort();}
-            else await this.host.refresh();
-        }catch{this.status.textContent=t('convert.batchRefresh');}
+        this.fields.hidden=this.bar.hidden=true;
+        this.proof.show(job.sheets);
+        if(!failed&&!job.sheets.has(this.selected))this.original.show(job.sheets.keys().next().value!);
+        try {await this.host.refresh();}catch{this.status.textContent=t('convert.batchRefresh');}
+    }
+    private actions(){
+        if(!this.job)return;
+        this.proof.locked=this.busy;
+        this.open.hidden=!this.job.written.has(this.combined?0:this.selected);
+        this.save.hidden=!this.proof.edits.size;
+        this.open.disabled=this.start.disabled=this.busy||!this.save.hidden;
+        this.save.disabled=this.busy;
+    }
+    private async openSaved(){
+        const path=this.job?.written.get(this.combined?0:this.selected);
+        if(!path||this.busy||this.proof.edits.size)return;
+        try {await this.host.open(path);this.close();}
+        catch{this.status.textContent=t('convert.saved');}
+    }
+    private async correct(){
+        if(!this.job||this.busy)return;
+        this.busy=this.cancel.disabled=true;this.actions();
+        const started=performance.now();
+        let code:string|undefined;
+        try{
+            await this.job.correct(this.proof.edits,this.life.signal);
+            await this.finish(this.job);
+            this.status.textContent=t('convert.corrected');
+        }catch(error){
+            code=recognitionCode(error);
+            this.status.textContent=t(this.message(code))+' ('+code+')';
+        }finally{
+            this.busy=this.cancel.disabled=false;this.actions();
+            log.info('folder.correct',{operation:'folder.correct',operationId:this.operationId,stage:'save',
+                code,result:code?'failure':'success',durationMs:Math.round(performance.now()-started)});
+        }
     }
 }
 

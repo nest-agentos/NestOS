@@ -1,3 +1,4 @@
+import {ConversionOutput} from './files';
 import {t} from '@nestos/common';
 import {recognitionCode,type DocumentJob,type Part} from '@nestos/ocr';
 
@@ -25,9 +26,12 @@ export async function pageParts(job:DocumentJob,index:number,signal:AbortSignal)
     }
 }
 
-export async function documentParts(job:DocumentJob,signal:AbortSignal) {
-    if(!job.failed.size)return job.result();
+export async function documentParts(job:DocumentJob,signal:AbortSignal,review?:{sheets:Map<number,string>;id:string}) {
     const parts:Part[]=[];
-    for(const index of job.options.pages)parts.push(...await pageParts(job,index,signal));
+    for(const index of job.options.pages){
+        const page=await pageParts(job,index,signal);
+        if(review)review.sheets.set(index,new ConversionOutput(page,review.id).markdown);
+        parts.push(...page);
+    }
     return parts;
 }
