@@ -39,7 +39,7 @@ export async function folderImage(fs:IFileSystem,node:FSNode,signal:AbortSignal)
 }
 
 interface Options {
-    fs:IFileSystem; plan:FolderPlan; target?:string; operationId:string; monochrome:boolean;
+    fs:IFileSystem; plan:FolderPlan;book?:boolean; target?:string; operationId:string; monochrome:boolean;
     recognize(image:Blob,signal:AbortSignal):Promise<string>;
 }
 
@@ -48,6 +48,8 @@ export class FolderJob {
     private readonly drafts=new Map<number,ConversionOutput>();
     private readonly parts=new Map<number,Part[]>();
     private readonly jobs=new Map<number,DocumentJob>();
+    readonly layouts=new Map<number,readonly import('@nestos/ocr').Block[]>();
+    private figures=new Map<string,File>();
     readonly sheets=new Map<number,string>();
     readonly written=new Map<number,string>();
     readonly failures=new Map<number,string>();
@@ -55,7 +57,7 @@ export class FolderJob {
     private active!:AbortSignal;
     constructor(private options:Options) {
         const {plan,target}=options;
-        this.pages=target ? plan.images.map((_,i)=>i+1) : [...plan.targets.keys()];
+        this.pages=target||options.book ? plan.images.map((_,i)=>i+1) : [...plan.targets.keys()];
     }
     private task(i:number) {
         let job=this.jobs.get(i);
@@ -96,12 +98,18 @@ export class FolderJob {
         await this.drafts.get(i)?.verify(this.options.fs);
         await job.run(this.active,()=>{});
         const parts=await pageParts(job,i,this.active);
-        if(this.options.target){
+        this.layouts.set(i,job.layouts.get(i)??[]);
+        if(this.options.book){
+            const output=new ConversionOutput(parts,this.options.operationId+'-'+i);
+            for(const [key,value] of output.figures)this.figures.set(key,value);
+            this.sheets.set(i,output.markdown);this.parts.set(i,[output.markdown]);
+        }else if(this.options.target){
             const name=this.options.plan.images[i-1]!.name.replace(/[\r\n]/g,' ').replace(/[^\p{L}\p{N} ._-]/gu,'_');
             this.parts.set(i,['## '+name,...parts]);
         }else this.parts.set(i,parts);
     }
     async asset(i:number,name:string) {
+        if(this.options.book)return this.figures.get(name);
         const path=this.written.get(this.options.target?0:i);
         if(!path||!name.startsWith(this.options.operationId+'-'))return;
         const data=await this.options.fs.meta.assets.getAsset(path,name);
@@ -130,7 +138,7 @@ export class FolderJob {
     private async convert(i:number) {
         const {plan,target}=this.options,job=this.task(i);
         if(!this.outputs.has(i))await this.recognize(i,job);
-        if(!target){
+        if(!target&&!this.options.book){
             await this.write(i,plan.images[i-1]!,plan.targets.get(i)!);
             this.parts.delete(i);
         }

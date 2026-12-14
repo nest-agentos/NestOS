@@ -1,0 +1,54 @@
+import {randomUUID} from '@nestos/common';
+import {registerStudyDocument} from '@nestos/mdx-adapter';
+import {pathUtils,type FSNode,type IFileSystem} from '@nestos/vfs-core';
+import {ConversionOutput,fileTarget} from '../files';
+import {serialize,type Draft} from './draft';
+export type Assets=(page:number,name:string)=>Promise<Blob|undefined>;
+export interface SaveOptions {title:string;each:boolean;cloze:boolean;rows:Draft[];path:string}
+interface Receipt {target:string;output:ConversionOutput;rows:Draft[];registered?:boolean}
+
+export class BookWriter {
+    private receipts:Receipt[]=[];
+    get created(){return this.receipts.filter(r=>r.output.created).length;}
+    constructor(private fs:IFileSystem, private sources:FSNode[],private asset:Assets,private signal:AbortSignal){}
+    private prepare(options:SaveOptions){
+        const {title,each,cloze,path}=options;
+        const rows=options.rows.filter(d=>d.selected);
+        if(!rows.length)throw new Error('OCR_CARD_BLANK');
+        const groups=each?rows.map(row=>[row]):[rows];
+        this.receipts=groups.map((group,i)=>{
+            const name=each?title.replace(/\.md$/i,'')+'-'+String(i+1).padStart(3,'0')+'.md':title;
+            const target=fileTarget(path,name);
+            const md=group.map(r=>serialize(r,cloze)).join('\n\n')+'\n';
+            return {target,output:new ConversionOutput([md],randomUUID()),rows:group};
+        });
+    }
+    private async figures({output,rows}:Receipt){
+        for(const row of rows)for(const match of serialize(row,false).matchAll(/!\[[^\]]*\]\(@asset\/([^()\/\\\r\n]+)\)/g)){
+            const name=match[1]!;
+            if(output.figures.has(name)||!output.markdown.includes('@asset/'+name+')'))continue;
+            const blob=await this.asset(row.page,name);
+            if(!blob)throw new Error('OCR_ASSET_FAILED');
+            output.figures.set(name,new File([blob],name,{type:blob.type}));
+        }
+    }
+    async save(options:SaveOptions) {
+        if(!this.created){
+            this.prepare(options);
+            if(options.each){
+                const nodes=await this.fs.driver.getChildren(pathUtils.dirname(options.path),{signal:this.signal});
+                const taken=new Set(nodes.map(n=>n.path.toLowerCase()));
+                if(this.receipts.some(r=>taken.has(r.target.toLowerCase())))throw new Error('EEXIST');
+            }
+        }
+        for(const r of this.receipts){
+            this.signal.throwIfAborted();
+            if(r.registered)continue;
+            if(!r.output.created)await this.figures(r);
+            await r.output.save(this.fs,this.sources,r.target,r.output.markdown,this.signal);
+            await registerStudyDocument(this.fs,r.target);
+            r.registered=true;
+        }
+        return this.receipts[0]!.target;
+    }
+}

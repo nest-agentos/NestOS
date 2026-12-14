@@ -1,3 +1,4 @@
+import {bookPlugin} from '../browser/conversion/questions/entry';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import {conversionItem, type ConvertFile} from '../browser/conversion/entry';
 import { connectEditorLifecycle } from '../browser/editor-connector';
@@ -59,6 +60,9 @@ export class Workbench {
                 ...config.uiOptions,
                 contextMenu: !convert ? context : {...context,items:(node,defaults)=>{
                     const items=context?.items?.(node,defaults) ?? defaults;
+                    if(study&&!node.metadata?.custom?._readOnly&&/\.md$/i.test(node.id)&&node.type!=='directory'){
+                        return [{id:'study-book',label:t('convert.cards.book'),onClick:()=>convert(node.id)},...items];
+                    }
                     const action=conversionItem(node,convert);
                     return action ? [action,...items] : items;
                 }},
@@ -135,14 +139,20 @@ export class Workbench {
         );
     }
 
+    private bookHost(){
+        return {fs:this.engine,signal:this.dialogs.signal,generation:this.config.studyGeneration?.generation,
+            open:async(id:string)=>{this.dirty=true;await this.openFileInternal(id);await this.refresh();}};
+    }
     private fileConversion(): ConvertFile | undefined {
         const {documentOcr,uiOptions,editorConfig}=this.config;
         if (!documentOcr || uiOptions?.readOnly || editorConfig?.readOnly || editorConfig?.canCreateEntries===false) return;
         return async (path,directory)=>{
+            if(!directory&&/\.md$/i.test(path))return (await import('../browser/conversion/questions/dialog')).fromNote({...this.bookHost(),path});
             const convert=directory ? (await import('../browser/conversion/folder-dialog')).convertFolder
                 : (await import('../browser/conversion/dialog')).convertDocument;
             if (this.dialogs.signal.aborted) return;
             await convert({fs:this.engine,path,ocr:documentOcr,signal:this.dialogs.signal,
+                study:editorConfig?.plugins?.includes('cloze:cloze'),generation:this.config.studyGeneration?.generation,
                 refresh:async()=>{await this.refresh();await this.lifecycleUnsubscribe.refreshDirectory();},
                 open:async id=>{
                     this.dirty=true;
@@ -181,6 +191,9 @@ export class Workbench {
             ? [...basePlugins.filter(p => p !== 'autocomplete:mention'), mentionPlugin]
             : basePlugins;
 
+        if(basePlugins.includes('cloze:cloze')&&!runtimeOptions.readOnly&&!editorConfig?.readOnly&&editorConfig?.canCreateEntries!==false){
+            plugins.push(bookPlugin(this.bookHost()));
+        }
         const mergedOptions: EditorOptions = {
             ...editorConfig,
             ...runtimeOptions,

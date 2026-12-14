@@ -10,6 +10,7 @@ import {SourcePreview} from './source-preview';
 import './dialog.css';
 
 export interface Host {
+    study?:boolean;generation?:import('@nestos/mdxeditor').StudyGeneration;
     fs:IFileSystem; path:string; signal:AbortSignal; ocr:OcrConfigurationControls;
     open(path:string):Promise<void>;
     refresh():Promise<void>;
@@ -38,6 +39,7 @@ class Conversion {
     private fields=element('fieldset');
     private title=element('input');
     private mode=element('select');
+    private book=element('input');
     private range=element('input');
     private mono=element('input');
     private advice=element('p');
@@ -106,6 +108,10 @@ class Conversion {
         this.mode.onchange=()=>this.changeMode();
         if(this.pdf)this.pdfFields();
         this.fields.append(field(t('convert.color'),this.mono));
+        if(this.host.study){
+            this.book.type='checkbox';
+            this.fields.append(field(t('convert.cards.book'),this.book));
+        }
         this.reset();
     }
     private pdfFields() {
@@ -177,7 +183,7 @@ class Conversion {
     private async convert() {
         const {path,fs,ocr}=this.host;
         const pages=pageRange(this.range.value,this.pages.count);
-        await Promise.all([checkTarget(fs,fileTarget(path,this.title.value)),checkSource(fs,this.source)]);
+        await Promise.all([this.book.checked?undefined:checkTarget(fs,fileTarget(path,this.title.value)),checkSource(fs,this.source)]);
         this.signal.throwIfAborted();
         const service=async()=>{
             const target=await ocr.documentService();
@@ -213,6 +219,7 @@ class Conversion {
         this.signal.throwIfAborted();
         this.bar.value=job.completed.size;
         await this.review(job);
+        if(this.book.checked&&!job.failed.size)await this.cards();
         if (job.failed.size) return this.incomplete(job,started);
         this.original.show(job.options.pages[0]!);
         this.advice.textContent='';
@@ -249,7 +256,7 @@ class Conversion {
         this.advice.textContent='';
         const retry=this.retry=this.retryButton(job);
         const save=button(t('convert.save'),()=>void this.run('save',()=>this.save()));
-        this.buttons(button(t('convert.restart'),()=>this.restart()),retry,save);
+        this.buttons(button(t('convert.restart'),()=>this.restart()),retry,...this.cardsButton(),save);
         if(code==='OCR_NO_CONNECTION'||code==='OCR_FAILED')this.configButton();
     }
     private retryButton(job:DocumentJob) {
@@ -269,11 +276,23 @@ class Conversion {
         if(job.options.monochrome)return 'convert.emptyFilter';
         return this.pdf?'convert.emptyPage':'convert.emptyImage';
     }
+    private async cards(){
+        const job=this.job!;
+        const sheets=Array.from(this.proof.pages(),([page,content])=>({name:this.source.name,page,content,
+            blocks:job.layouts.get(page),failed:job.failed.has(page)}));
+        const {showBook}=await import('./questions/dialog');
+        showBook({...this.host,signal:this.signal},{sources:[this.source],sheets,asset:async(_,name)=>this.output?.figures.get(name),
+            image:i=>this.pages.image(i),done:()=>this.close()});
+    }
+    private cardsButton(){
+        if(!this.host.study||this.output?.created)return [];
+        return [button(t('convert.cards.book'),()=>void this.cards())];
+    }
     private saveButtons() {
         this.proof.locked=!!this.output?.created;
         const back=button(t('convert.back'),()=>this.restart());
         back.hidden=!!this.output?.created;
-        this.buttons(back,button(t('convert.save'),()=>void this.run('save',()=>this.save())));
+        this.buttons(back,...this.cardsButton(),button(t('convert.save'),()=>void this.run('save',()=>this.save())));
     }
     private async save() {
         const {fs,open,path}=this.host;

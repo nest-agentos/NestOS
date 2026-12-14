@@ -19,6 +19,7 @@ function field(title:string,control:HTMLElement) {
 class BatchDialog {
     private dialog=node('dialog');
     private fields=node('fieldset');
+    private book=node('button',t('convert.cards.book'));
     private mode=node('select');
     private title=node('input');
     private mono=node('input');
@@ -54,7 +55,8 @@ class BatchDialog {
         signal.addEventListener('abort',()=>this.close(),{once:true,signal:this.life.signal});
         this.status.setAttribute('role','status');
         this.status.textContent=t('convert.prepare');
-        const footer=node('footer');footer.append(this.cancel,this.open,this.save,this.start);
+        const footer=node('footer');footer.append(this.cancel,this.open,this.book,this.save,this.start);
+        this.book.hidden=true;this.book.onclick=()=>void this.cards();
         this.open.hidden=this.save.hidden=this.bar.hidden=this.start.hidden=true;
         const controls=node('div');
         controls.className='document-conversion__controls';
@@ -74,6 +76,7 @@ class BatchDialog {
     private controls() {
         this.mode.add(new Option(t('convert.batchSingle'),'combined'));
         this.mode.add(new Option(t('convert.batchMany'),'multiple'));
+        if(this.host.study)this.mode.add(new Option(t('convert.cards.book'),'book'));
         this.title.value=(pathUtils.basename(this.host.path)||t('convert.batchRoot'))+'.md';
         this.mono.type='checkbox';
         this.fields.append(field(t('convert.batchMode'),this.mode),field(t('convert.color'),this.mono));
@@ -91,7 +94,7 @@ class BatchDialog {
         const {images,targets,occupied}=this.plan;
         this.title.disabled=false;this.title.readOnly=!this.combined;
         this.title.hidden=!this.combined;
-        const count=this.combined?images.length:targets.size;
+        const count=this.mode.value!=='multiple'?images.length:targets.size;
         this.summary.textContent=t('convert.batchCount',{count,skip:images.length-count});
         this.start.disabled=count===0;
         this.status.textContent='';
@@ -111,7 +114,7 @@ class BatchDialog {
         this.files.replaceChildren(...images.slice(start,start+100).map((_,index)=>{
             const i=start+index+1,target=targets.get(i);
             const output=target ? pathUtils.basename(target):t('convert.batchSkipped');
-            return this.row(i,this.combined?'':' → '+output);
+            return this.row(i,this.mode.value!=='multiple'?'':' → '+output);
         }));
     }
     private row(i:number,suffix:string) {
@@ -126,7 +129,7 @@ class BatchDialog {
         const {ocr,fs}=this.host;
         const target=this.combined?folderTarget(this.plan,this.title.value):undefined;
         const service=await ocr.documentService();
-        return new FolderJob({fs,plan:this.plan,target,monochrome:this.mono.checked,operationId:this.operationId,
+        return new FolderJob({fs,plan:this.plan,target,book:this.mode.value==='book',monochrome:this.mono.checked,operationId:this.operationId,
             recognize:async(image,signal)=>{
                 this.ready??=service.ready();
                 if(!await this.ready)throw new Error('OCR_NO_CONNECTION');
@@ -178,17 +181,30 @@ class BatchDialog {
         }
         this.start.hidden=!failed;
         this.start.textContent=job.pendingRequests>failed?t('convert.retrySplit',{count:job.pendingRequests}):t('convert.batchRetry');
-        if(!saved || this.life.signal.aborted)return;
+        if(this.life.signal.aborted||!job.sheets.size)return;
+        this.book.hidden=!this.host.study;
+
         this.fields.hidden=this.bar.hidden=this.help.hidden=true;
         this.proof.show(job.sheets);
+        if(this.mode.value==='book'&&!failed)await this.cards();
         if(!failed&&!job.sheets.has(this.selected))this.original.show(job.sheets.keys().next().value!);
         try {await this.host.refresh();}catch{this.status.textContent=t('convert.batchRefresh');}
+    }
+    private async cards(){
+        const job=this.job!,sources=this.plan.images;
+        const sheets=Array.from(this.proof.pages().size?this.proof.pages():job.sheets,([page,content])=>({
+            name:sources[page-1]!.name,page,content,blocks:job.layouts.get(page),failed:job.failures.has(page)}));
+        const {showBook}=await import('./questions/dialog');
+        showBook({...this.host,signal:this.life.signal},{sheets,sources,asset:async(i,name)=>{
+            for(const n of [i,...job.pages.filter(p=>p!==i)]){const blob=await job.asset(n,name);if(blob)return blob;}
+        },image:i=>folderImage(this.host.fs,sources[i-1]!,this.life.signal),done:()=>this.close()});
     }
     private actions(){
         if(!this.job)return;
         this.proof.locked=this.busy;
         this.open.hidden=!this.job.written.has(this.combined?0:this.selected);
-        this.save.hidden=!this.proof.edits.size;
+        this.book.disabled=this.busy;
+        this.save.hidden=!this.proof.edits.size||this.mode.value==='book';
         this.open.disabled=this.start.disabled=this.busy||!this.save.hidden;
         this.save.disabled=this.busy;
     }

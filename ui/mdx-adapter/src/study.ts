@@ -1,3 +1,4 @@
+import {createAssetProvider} from "./assets";
 import { StudyView, type StudyHost } from '@nestos/mdxeditor';
 import { IEditor } from '@nestos/ui-common-adapter';
 import type { IFileSystem } from '@nestos/vfs-core';
@@ -12,7 +13,7 @@ export function createStudyHost(fs: IFileSystem, open: (id: string) => Promise<v
     return { ...capabilities, ...(capabilities.creation ? {creation: {...capabilities.creation,
         documents: {...capabilities.creation.documents, directories: capabilities.creation.documents.directories ?? createStudyDirectories(fs)},
         prompts: {...capabilities.creation.prompts, store: capabilities.creation.prompts?.store ?? createStudyPromptStore(fs)}}} : {}), locale: getLocale(), open, watch: notify => index.watch(notify),
-        list: parent => index.list(parent), read: id => index.read(id),
+        assets:id=>createAssetProvider(fs,()=>id),list: parent => index.list(parent), read: id => index.read(id),
         store: id => index.store(id, createAdapterStore(fs, id, 'cloze:memory')),
     };
 }

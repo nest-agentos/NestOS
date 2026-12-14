@@ -13,7 +13,7 @@ export class StudyTrackingPlugin implements MDxPlugin {
     constructor(private readonly fs: IFileSystem) {}
     install(context: PluginContext): void {
         this.stops.push(context.on('domUpdated', ({element}: {element: HTMLElement}) => {
-            const path = context.getDocumentPath(); if (!path || !element.querySelector('[data-cloze-locator]')) return;
+            const path = context.getDocumentPath(); if (!path || !element.querySelector('[data-cloze-locator],[data-study-card]')) return;
             this.root = element;
             if (this.path !== path) {this.release?.(); this.path = path; this.release = studyIndex(this.fs).acquire(path,
                 () => !!this.root?.isConnected && !this.root.closest('[hidden]') && !document.hidden);}

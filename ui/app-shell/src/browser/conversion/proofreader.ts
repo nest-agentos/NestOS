@@ -89,6 +89,7 @@ export class Proofreader {
         this.panel.hidden=true;
     }
     set locked(value:boolean){this.field.readOnly=value;}
+    pages(){return new Map(Array.from(this.sheets,([i,text])=>[i,this.edits.get(i)??text] as const));}
     get content(){return Array.from(this.sheets,([i,text])=>this.edits.get(i)??text).join('\n\n');}
     show(sheets:Map<number,string>){
         this.sheets=sheets;
