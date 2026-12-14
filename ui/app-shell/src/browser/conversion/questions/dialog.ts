@@ -1,5 +1,5 @@
 import {createModuleLogger,randomUUID,t} from '@nestos/common';
-import {pathUtils,guessMimeType,type FSNode,type IFileSystem} from '@nestos/vfs-core';
+import {isReservedName,pathUtils,guessMimeType,type FSNode,type IFileSystem} from '@nestos/vfs-core';
 import {studyFields,type StudyField,type StudyGeneration} from '@nestos/mdxeditor';
 import {recognitionCode} from '@nestos/ocr';
 import {fresh,mergeRows,numbering,pair,splitRow,splitSheets,type Draft,type Sheet} from './draft';
@@ -24,7 +24,7 @@ async function load(fs:IFileSystem,path:string,signal:AbortSignal){
     return {node,text:await fs.driver.readContent(path,{encoding:'utf-8',signal})};
 }
 async function readAsset(fs:IFileSystem,path:string,name:string){
-    if(!/^[^/\\\x00-\x1f]+$/.test(name)||/^\.{1,2}$/.test(name))return;
+    if(isReservedName(name)||!/^[^/\\\x00-\x1f]+$/.test(name)||/^\.{1,2}$/.test(name))return;
     const data=await fs.meta.assets.getAsset(path,name);
     if(data)return new Blob([data instanceof Uint8Array?new Uint8Array(data):data],{type:guessMimeType(name)});
 }
@@ -155,7 +155,7 @@ class Book {
         if(this.host.generation)this.form.append(this.ai(row,this.host.generation));
         this.form.scrollTop=0;
         const sheet=this.input.sheets.find(s=>s.page===row.page)!;
-        void this.orig.show(sheet,task=>void this.run('crop',async()=>{
+        void this.orig.show({...sheet,content:row.original??sheet.content},task=>void this.run('crop',async()=>{
             const file=await task();this.crops.set(file.name,file);
             row[this.active]+='\n\n![figure](@asset/'+file.name+')';this.select(index);
         })).catch(()=>{this.status.textContent=t('convert.error');});

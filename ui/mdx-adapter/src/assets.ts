@@ -1,4 +1,4 @@
-import { createMDXFile, FSError, guessMimeType, pathUtils, type IFileSystem } from '@nestos/vfs-core';
+import { isReservedName, toBuffer, createMDXFile, FSError, guessMimeType, pathUtils, type IFileSystem } from '@nestos/vfs-core';
 import type { AssetProvider } from '@nestos/mdxeditor';
 import type { EditorFileResource } from '@nestos/ui-common-adapter';
 
@@ -44,13 +44,31 @@ async function readDocumentImage(fs: IFileSystem, document: string, reference: s
     return { data, mimeType };
 }
 
+/** Share an in-flight capability read across a render. Each attachment still uses the granted view. */
+function managedReader(fs:IFileSystem, documentPath:()=>string|undefined) {
+    const checks=new Map<string,Promise<boolean>>();
+    return async(name:string)=>{
+        const path=documentPath();
+        if(!path||name.includes('/')||name.includes('\0')||isReservedName(name))return null;
+        assetName(name);
+        let check=checks.get(path);
+        if(!check){
+            check=fs.capabilitiesAt(path).then(caps=>!!caps.assets).finally(()=>checks.delete(path));
+            checks.set(path,check);
+        }
+        if(!await check||path!==documentPath())return null;
+        const data=await fs.meta.assets.getAsset(path,name);
+        return data===null||path!==documentPath()?null:toBuffer(data);
+    };
+}
+
 export function createAssetProvider(fs?: IFileSystem, documentPath: () => string | undefined = () => undefined,
     assets?: IFileSystem): AssetProvider | undefined {
     if (!assets && (!fs || !documentPath())) return undefined;
     return {
         readDocumentImage: fs && documentPath() ? (reference, signal) => readDocumentImage(fs, documentPath()!, reference, signal) : undefined,
-        read: name => assets ? assets.driver.readContent('/' + assetName(name), { encoding: 'binary' }) as Promise<ArrayBuffer>
-            : createMDXFile(fs!, documentPath()!).asset(assetName(name)).read(),
+        read: assets ? name => assets.driver.readContent('/' + assetName(name), { encoding: 'binary' }) as Promise<ArrayBuffer>
+            : managedReader(fs!, documentPath),
         upload: async (name, content) => {
             const node = assets ? await assets.driver.createFile({ parentPath: '/', name: assetName(name), content })
                 : await fs!.meta.assets.putAsset(documentPath()!, assetName(name), content);

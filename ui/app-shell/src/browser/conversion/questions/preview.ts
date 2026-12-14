@@ -21,7 +21,7 @@ export class Originals {
         this.panel.replaceChildren();
         if(!this.image){
             this.panel.append(this.proof.panel);
-            this.proof.show(new Map([[sheet.page,sheet.content]]));this.proof.select(sheet.page);
+            this.proof.show(new Map([[sheet.page,sheet.content]]));
             return;
         }
         const blob=await this.image(sheet.page);

@@ -183,3 +183,15 @@ it('reads attachment previews only when visible and cancels pending reads on clo
         expect(document.querySelector('.mdx-asset-modal')).toBeNull();
     } finally {ui.close(); vi.unstubAllGlobals();}
 });
+
+it('checks attachment capability once per in-flight group, observes revocation and rejects reserved names',async()=>{
+    const capabilitiesAt=vi.fn().mockResolvedValueOnce({assets:true}).mockResolvedValue({assets:false});
+    const getAsset=vi.fn(async()=>new Uint8Array([1,2]));
+    const provider=createAssetProvider({capabilitiesAt,meta:{assets:{getAsset}}} as any,()=>'/a.md')!;
+    const results=await Promise.all(['a.jpg','b.jpg','c.png'].map(name=>provider.read(name)));
+    expect(results[1]).toEqual(new Uint8Array([1,2]).buffer);
+    expect(capabilitiesAt).toHaveBeenCalledTimes(1);
+    for(const name of ['../a','a/b','.hidden'])expect(await provider.read(name)).toBeNull();
+    expect(await provider.read('a.jpg')).toBeNull();
+    expect(capabilitiesAt).toHaveBeenCalledTimes(2);expect(getAsset).toHaveBeenCalledTimes(3);
+});

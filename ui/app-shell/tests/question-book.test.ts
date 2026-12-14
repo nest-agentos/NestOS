@@ -41,3 +41,10 @@ it('resumes after an attachment failure without an extra document or premature r
  const content=await fs.driver.readContent('/study.md',{encoding:'utf-8'});
  expect(extractStudyCards({kind:'document',title:'study',id:'/study.md'},{content,revision:'1'})).toHaveLength(2);
 });
+it('keeps whole fallback pages in the prompt even on an answer sheet and scopes each preview',()=>{
+ const failed={...sheet,failed:true,content:'OCR_EMPTY\n![original](@asset/page-3.jpg)'};
+ const [one,two,fallback]=splitSheets([sheet,failed],'answer');
+ expect(one!.original).not.toContain('World');expect(two!.original).toContain('World');
+ expect(fallback!.pending).toBe(true);
+ expect(fallback!.question).toBe(failed.content);expect(fallback!.answer).toBe('');
+});

@@ -3,7 +3,7 @@ import {emptyCard,studyFields,writeCard,type CardContent,type StudyField} from '
 import {transcript,type Block} from '@nestos/ocr';
 
 export interface Sheet {name:string;page:number;content:string;blocks?:readonly Block[];failed?:boolean}
-export interface Draft extends CardContent {failed?:boolean;selected:boolean;flag:boolean;page:number;uncertain:boolean}
+export interface Draft extends CardContent {original?:string;failed?:boolean;selected:boolean;flag:boolean;page:number;uncertain:boolean}
 type Role='question'|'answer'|'attempt';
 const marker=/^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:第\s*)?(\d{1,3})(?:\s*题|[、．:：)]|\.(?!\d)|(?=\s|\*\*|$))\s*(?:\*\*)?\s*/;
 const labels=/^\s*(?:#{1,6}\s*)?(?:\*\*)?[【\[]?(答案|正确答案|解析|解答|分析|我的作答|提示|错因)[】\]]?[:：]?\s*(?:\*\*)?\s*/;
@@ -31,22 +31,29 @@ function append(d:Draft,key:StudyField,text:string){
     if(/[✗✘❌×]\s*$|错题|扣\s*\d+\s*分/.test(text))d.flag=true;
 }
 function parseSheet(sheet:Sheet,role:Role) {
+    if(sheet.failed)return [{...fresh(sheet,''),question:sheet.content,original:sheet.content}];
     const roles=markRoles(sheet),drafts:Draft[]=[];
     let d=fresh(sheet,''),field:StudyField=role,handUntil=0,code=false;
-    sheet.content.split(/\r?\n/).forEach((line,i)=>{
+    const lines=sheet.content.split(/\r?\n/);
+    let from=0;
+    const finish=(end:number)=>{
+        d.original=lines.slice(from,end).join('\n');from=end;
+        if(d.number||hasText(d))drafts.push(d);
+    };
+    lines.forEach((line,i)=>{
         if(roles.has(i))handUntil=i+roles.get(i)!;
         if(handUntil>i){d.uncertain=true;append(d,'attempt',line);return;}
         if(/^\s*(?:```|~~~)/.test(line))code=!code;
-        const head=!code&&!sheet.failed&&marker.exec(line);
+        const head=!code&&marker.exec(line);
         if(head){
-            if(d.number||hasText(d))drafts.push(d);
+            finish(i);
             d=fresh(sheet,head[1]!);field=role;line=line.slice(head[0].length);
         }
         const label=!code&&labels.exec(line);
         if(label){field=sections[label[1]!]!;line=line.slice(label[0].length);}
         append(d,field,line);
     });
-    if(d.number||hasText(d))drafts.push(d);
+    finish(lines.length);
     for(const row of drafts)for(const k of studyFields)row[k]=row[k].trim();
     return drafts;
 }
@@ -62,6 +69,7 @@ export function splitSheets(sheets:Sheet[],role:Role='question'){
 }
 export function mergeRows(a:Draft,b:Draft) {
     for(const key of studyFields)if(b[key]&&b[key]!==a[key])append(a,key,b[key]);
+    a.original=[a.original,b.original].filter(Boolean).join('\n\n');a.failed ||= b.failed;
     a.pending=true;a.uncertain ||= b.uncertain;a.flag ||= b.flag;
 }
 export function splitRow(row:Draft,offset?:number) {
