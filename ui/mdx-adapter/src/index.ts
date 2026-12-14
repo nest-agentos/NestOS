@@ -12,3 +12,4 @@ export { SeqFileStore, createAdapterStore } from './srs-store';
 export { AssetManagerPlugin } from './asset-manager.plugin';
 export { createStudyHost, createStudyEditor } from './study';
 export {registerStudyDocument} from './study-index';
+export {studyFolder,saveStudyFolder} from './study-defaults';

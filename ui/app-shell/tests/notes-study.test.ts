@@ -21,8 +21,8 @@ it.each(['full', 'compact'] as const)('opens study from the %s sidebar menu and 
   for (const id of ['create-file', 'create-directory', 'open-root']) expect(sidebar.querySelector(`[data-action="${id}"]`)!.closest('details')).toBeNull();
   const menu = sidebar.querySelector<HTMLDetailsElement>('.vfs-toolbar-overflow')!; expect(menu.open).toBe(false);
   expect(menu.querySelector('[data-action=import]')).not.toBeNull(); expect(menu.querySelector('[data-action=export]')).not.toBeNull();
-  expect(button!.querySelector('svg')).not.toBeNull(); expect(button!.textContent).toContain('Anki');
-  expect(button!.getAttribute('aria-label')).toBe('Anki 学习管理');
+  expect(button!.querySelector('svg')).not.toBeNull(); expect(button!.textContent).toContain('学习');
+  expect(button!.getAttribute('aria-label')).toBe('学习');
   button!.click();
   await vi.waitFor(()=>expect(content.querySelector('.mdx-study')).not.toBeNull(), {timeout:5000});
   await vi.waitFor(()=>expect([...content.querySelectorAll('button')].some(b=>b.textContent==='全部笔记')).toBe(true));
@@ -78,6 +78,7 @@ it('creates Anki notes from the top and a directory without replacing the manage
   await vi.waitFor(()=>expect(content.querySelector('[data-entry-id="/folder"]')).not.toBeNull());
   const study=content.querySelector('.mdx-study');
   [...content.querySelectorAll('button')].find(b=>b.textContent==='新增 Anki 文件')!.click();await submit('new','--new--');
+  await vi.waitFor(()=>expect(content.querySelector('[data-entry-id="/new.mind"]')).not.toBeNull());
   expect(await fs.driver.exists('/new.mind')).toBe(true);expect(workbench.getActiveFilePath()).toBe('@study');
   expect(switchToMode).not.toHaveBeenCalled();expect(content.querySelector('.mdx-study')).toBe(study);
   await workbench.openFile('@study');

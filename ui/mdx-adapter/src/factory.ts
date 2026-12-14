@@ -4,7 +4,7 @@ import {mountFileMenu} from './file-menu';
 import {StudyTrackingPlugin} from './study-tracking';
 import {studyIndex} from './study-index';
 import { createMDxEditor as createEditor, defaultEditorFactory as createDefaultEditor, fileReference,
-    type MDxEditor, type PluginConfig, type MDxEditorFactoryConfig } from '@nestos/mdxeditor';
+    type ScopedPersistenceStore,type MDxEditor, type PluginConfig, type MDxEditorFactoryConfig } from '@nestos/mdxeditor';
 import { t, createModuleLogger, randomUUID } from '@nestos/common';
 import { installNavigationButtonPresentation, editorFilePath, normalizeEditorOptions, type EditorOptions } from '@nestos/ui-common-adapter';
 import { createAdapterStore } from './srs-store';
@@ -12,13 +12,14 @@ import { createAssetProvider, createFileResourceAssetProvider } from './assets';
 import { createDocumentHost } from './document-host';
 import { AssetManagerPlugin } from './asset-manager.plugin';
 
-export interface MDxAdapterOptions extends EditorOptions, Pick<MDxEditorFactoryConfig, 'htmlPolicy' | 'scrollMode'> { onSave?: (content: string) => Promise<void>; }
+export interface MDxAdapterOptions extends EditorOptions, Pick<MDxEditorFactoryConfig, 'htmlPolicy' | 'scrollMode'> { studyStore?:(path:string)=>ScopedPersistenceStore; onSave?: (content: string) => Promise<void>; }
 export type AdaptedMDxEditor = MDxEditor & { updateNodeId(path: string): void };
 
-function refreshStudyIndex(files: EditorOptions['files'], path: string | undefined): void {
+function refreshStudyIndex(files: EditorOptions['files'], path: string | undefined,activate=false): void {
     if (!files || !path) return;
     const operationId = randomUUID(), started = performance.now();
-    void studyIndex(files.fs).refreshSaved(path).catch(error => {
+    const index=studyIndex(files.fs);
+    void (activate?index.refreshSaved(path,true):index.refreshSaved(path)).catch(error => {
         const code = (error as {code?: string})?.code;
         createModuleLogger('study-index').warn('study.index', {operationId, stage: 'after-save', result: 'failure',
             code: code && /^[A-Z_][A-Z0-9_]{0,79}$/.test(code) ? code : 'CLOZE_INDEX_FAILED',
@@ -98,7 +99,7 @@ export function adaptEditorOptions(options: MDxAdapterOptions): MDxEditorFactory
         ? createFileResourceAssetProvider(options.fileResource, () => path, options.signal)
         : createAssetProvider(options.files?.fs, () => path, options.assets);
     const plugins = (options.plugins ?? []).filter(isPluginConfig);
-    if (options.files && path && !options.readOnly && plugins.some(plugin => plugin === 'cloze:cloze' || Array.isArray(plugin) && plugin[0] === 'cloze:cloze')) plugins.push(new StudyTrackingPlugin(options.files.fs));
+    if (!options.studyStore && options.files && path && !options.readOnly && plugins.some(plugin => plugin === 'cloze:cloze' || Array.isArray(plugin) && plugin[0] === 'cloze:cloze')) plugins.push(new StudyTrackingPlugin(options.files.fs));
     if ((options.fileResource ? fileAssets : assets) && titlebar.enableAssetManager !== false && !plugins.includes('-ui:asset-manager')) {
         plugins.push(new AssetManagerPlugin(options.files?.fs, () => path, options.assets, defaults['ui:asset-manager'], fileAssets));
     }
@@ -110,9 +111,13 @@ export function adaptEditorOptions(options: MDxAdapterOptions): MDxEditorFactory
         onSave: save ? async content => {
             const savedPath = path;
             await save(content);
-            refreshStudyIndex(options.files, savedPath);
+            const activate=plugins.some(p=>p instanceof StudyTrackingPlugin)&&/^(?:\uFEFF?---[ \t]*\r?$|:::card )|--.+--/m.test(content);
+            if(!options.studyStore)refreshStudyIndex(options.files, savedPath,activate);
         } : undefined,
-        storeFactory: options.files && path ? plugin => createAdapterStore(options.files!.fs, path!, plugin) : undefined,
+        storeFactory: path&&(options.files||options.studyStore)?plugin=>{
+            if(plugin==='cloze:memory'&&options.studyStore)return options.studyStore(path!);
+            return options.files?createAdapterStore(options.files.fs,path!,plugin):undefined;
+        }:undefined,
     };
 }
 

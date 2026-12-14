@@ -2,9 +2,23 @@ import {ACTION_ICONS,t} from '@nestos/common';
 import type {MDxEditor,MDxPlugin,StudyGeneration} from '@nestos/mdxeditor';
 import type {IFileSystem} from '@nestos/vfs-core';
 
-export interface NotebookHost {fs:IFileSystem;signal:AbortSignal;generation?:StudyGeneration;open(path:string):Promise<void>}
+export interface NotebookHost {fs:IFileSystem;signal:AbortSignal;generation?:StudyGeneration;study?(path:string):Promise<void>;open(path:string):Promise<void>}
 export function bookPlugin(host:NotebookHost):MDxPlugin{
     return {name:'host:study-book',install(context){
+        if(host.study)context.registerTitleBarButton?.({id:'study',icon:ACTION_ICONS.anki,title:t('editor.study'),
+            visibleInMenu:()=>/\.(md|markdown|mind|mdx)$/i.test(context.getDocumentPath()??''),
+            onClick:async({editor}:{editor:MDxEditor})=>{
+                const path=context.getDocumentPath();if(!path)return;
+                try{await editor.flushPendingSave();await host.study!(path);}
+                catch{context.notify(t('studyMeta.load'),'error');}
+            }});
+        context.registerTitleBarButton?.({id:'study-properties',icon:ACTION_ICONS.filter,title:t('studyMeta.title'),
+            visibleInMenu:()=>/\.(md|markdown|mind|mdx)$/i.test(context.getDocumentPath()??''),
+            onClick:async({editor}:{editor:MDxEditor})=>{
+                const path=context.getDocumentPath();
+                if(!path||editor.config.readOnly)return;
+                await (await import('../../study-properties')).documentProperties(host,editor,path,()=>context.getDocumentPath());
+            }});
         context.registerTitleBarButton?.({id:'study-book',icon:ACTION_ICONS.anki,title:t('convert.cards.book'),
             visibleInMenu:()=>/\.md$/i.test(context.getDocumentPath()??''),
             onClick:async({editor}:{editor:MDxEditor})=>{

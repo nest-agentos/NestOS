@@ -15,7 +15,7 @@ it.each([{path: '/', readOnly: false}, {path: '/folder', readOnly: false}, {path
     try {
         await workbench.start(path);
         const action = content.querySelector<HTMLButtonElement>('.workbench-directory__toolbar [data-action=study]');
-        expect(action).not.toBeNull(); expect(action!.disabled).toBe(false); expect(action!.title).toContain('Anki');
+        expect(action).not.toBeNull(); expect(action!.disabled).toBe(false); expect(action!.title).toContain('学习');
         expect(action!.parentElement!.firstElementChild!.getAttribute('title')).toContain('刷新');
         action!.click();
         await vi.waitFor(() => expect(content.querySelector('.mdx-study')).not.toBeNull(), {timeout: 5000});

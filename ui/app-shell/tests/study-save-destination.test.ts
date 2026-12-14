@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
 import {createVFS,MemoryBackend} from '@nestos/vfs-core';
+import {clozeDocumentPrefix,CLOZE_DOCUMENT_KEY,CLOZE_SRS_PATH} from '@nestos/app-contracts';
 import {Workbench} from '../src/core/Workbench';
 const modal=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'showModal'),close=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'close');
 afterEach(()=>{vi.unstubAllGlobals();document.body.replaceChildren();
@@ -32,7 +33,10 @@ it.each([{name:'new-note',file:'new-note.mind'},{name:'custom.md',file:'custom.m
   expect(document.querySelector<HTMLTextAreaElement>('.mdx-study-create__draft textarea')!.value).toBe('');
   expect(await fs.driver.readContent('/English/Reading/'+file,{encoding:'utf-8'})).toBe('--answer--');
   expect(await fs.driver.exists('/'+file)).toBe(false);expect(await fs.driver.exists('/English/Reading/'+file+'.mind')).toBe(false);
-  expect(await fs.driver.exists('/.nestos/cloze-srs.seq')).toBe(false);
+  const keys:string[]=[];
+  await fs.meta.seq!.walkEntries(CLOZE_SRS_PATH,entry=>{keys.push(entry.key);return true;});
+  expect(keys).toEqual([clozeDocumentPrefix('/English/Reading/'+file)+CLOZE_DOCUMENT_KEY]);
+  expect(workbench.getActiveFilePath()).toBe('@study');
  }finally{await workbench.destroy();await manager.dispose();}
 });
 

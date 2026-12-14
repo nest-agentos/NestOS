@@ -46,6 +46,7 @@ export class Workbench {
                 code: typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'VIEW_REFRESH_FAILED'});
         }});
 
+    private studyEditor?:{selectDocument(path?:string):Promise<void>};
     constructor(private config: WorkbenchConfig) {
         this.engine = config.files.fs;
         this.baseEditorFactory = config.editorFactory ?? defaultEditorFactory;
@@ -54,13 +55,21 @@ export class Workbench {
         const study = config.editorConfig?.plugins?.includes('cloze:cloze') === true;
 
         const convert=this.fileConversion();
+        const properties=study&&!config.uiOptions?.readOnly&&!config.editorConfig?.readOnly&&config.editorConfig?.canCreateEntries!==false;
         const context=config.uiOptions?.contextMenu;
         this.vfsUI = createVFSUI(
             {
                 ...config.uiOptions,
-                contextMenu: !convert ? context : {...context,items:(node,defaults)=>{
+                contextMenu: !convert&&!properties ? context : {...context,items:(node,defaults)=>{
                     const items=context?.items?.(node,defaults) ?? defaults;
-                    if(study&&!node.metadata?.custom?._readOnly&&/\.md$/i.test(node.id)&&node.type!=='directory'){
+                    if(properties&&node.type==='directory'&&node.kind!=='group'&&!node.metadata?.custom?._readOnly){
+                        const folder={id:'study-properties',label:t('studyMeta.folder'),onClick:async()=>{
+                            await (await import('../browser/study-properties')).folderProperties(this.bookHost(),node.id);
+                        }};
+                        const batch=conversionItem(node,convert);
+                        return batch?[batch,folder,...items]:[folder,...items];
+                    }
+                    if(convert&&study&&!node.metadata?.custom?._readOnly&&/\.md$/i.test(node.id)&&node.type!=='directory'){
                         return [{id:'study-book',label:t('convert.cards.book'),onClick:()=>convert(node.id)},...items];
                     }
                     const action=conversionItem(node,convert);
@@ -117,7 +126,7 @@ export class Workbench {
                     create: async container => {
                         const writable = !config.uiOptions?.readOnly && !config.editorConfig?.readOnly && config.editorConfig?.canCreateEntries !== false;
                         const [module, prompts] = await Promise.all([import('@nestos/mdx-adapter'), writable ? config.studyGeneration?.loadPrompts?.() : undefined]);
-                        return module.createStudyEditor(container, this.engine, path => this.openFileInternal(path), writable ? {
+                        return this.studyEditor=await module.createStudyEditor(container, this.engine, path => this.openFileInternal(path), writable ? {
                             creation: {generation: config.studyGeneration?.generation, prompts: {...prompts,...config.studyGeneration?.prompts}, sources: config.studyGeneration?.sources, recovery: config.studyGeneration?.recovery,
                                 label: t('editor.studyCreate'), documents: {save: draft => this.createStudyFile(draft)}},
                         } : {});
@@ -140,7 +149,7 @@ export class Workbench {
     }
 
     private bookHost(){
-        return {fs:this.engine,signal:this.dialogs.signal,generation:this.config.studyGeneration?.generation,
+        return {fs:this.engine,signal:this.dialogs.signal,study:(path:string)=>this.openStudy(path),generation:this.config.studyGeneration?.generation,
             open:async(id:string)=>{this.dirty=true;await this.openFileInternal(id);await this.refresh();}};
     }
     private fileConversion(): ConvertFile | undefined {
@@ -281,6 +290,9 @@ export class Workbench {
                 const node = await this.vfsUI.sessionService.createFile({title: draft.title, parentPath, content: draft.content});
                 receipt = {path: node.path, signature}; this.createdStudyDrafts.set(operationId, receipt);
             }
+            await this.refresh();
+            stage='register';
+            await (await import('@nestos/mdx-adapter')).registerStudyDocument(this.engine,receipt.path);
             void Promise.resolve().then(() => this.config.studyGeneration?.documentSaved?.(draft)).catch(error => {
                 const raw = (error as {code?: unknown})?.code;
                 const code = typeof raw === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : 'STUDY_SAVE_NOTIFICATION_FAILED';
@@ -298,10 +310,11 @@ export class Workbench {
         await this.lifecycleUnsubscribe.openDirectory(path);
         if (!this.config.defaultWindowId) this.config.onSessionChange?.(path);
     }
-    private async openStudy(): Promise<void> {
+    private async openStudy(path?:string): Promise<void> {
         const operationId = randomUUID(), started = Date.now(), log = createModuleLogger('study-navigation');
         try {
             await this.openFileInternal('@study');
+            await this.studyEditor?.selectDocument(path);
             log.info('study.open', {operationId, stage: 'activate', result: 'success', durationMs: Date.now() - started});
         } catch (error) {
             const code = (error as {code?: unknown})?.code;

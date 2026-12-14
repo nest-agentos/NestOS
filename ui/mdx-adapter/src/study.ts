@@ -1,3 +1,4 @@
+import {studyFolderMap} from './study-defaults';
 import {createAssetProvider} from "./assets";
 import { StudyView, type StudyHost } from '@nestos/mdxeditor';
 import { IEditor } from '@nestos/ui-common-adapter';
@@ -13,7 +14,7 @@ export function createStudyHost(fs: IFileSystem, open: (id: string) => Promise<v
     return { ...capabilities, ...(capabilities.creation ? {creation: {...capabilities.creation,
         documents: {...capabilities.creation.documents, directories: capabilities.creation.documents.directories ?? createStudyDirectories(fs)},
         prompts: {...capabilities.creation.prompts, store: capabilities.creation.prompts?.store ?? createStudyPromptStore(fs)}}} : {}), locale: getLocale(), open, watch: notify => index.watch(notify),
-        assets:id=>createAssetProvider(fs,()=>id),list: parent => index.list(parent), read: id => index.read(id),
+        defaults:ids=>studyFolderMap(fs,ids),assets:id=>createAssetProvider(fs,()=>id),list: parent => index.list(parent), read: id => index.read(id),
         store: id => index.store(id, createAdapterStore(fs, id, 'cloze:memory')),
     };
 }
@@ -25,6 +26,7 @@ class StudyEditor extends IEditor {
     async destroy(): Promise<void> { await this.view?.destroy(); }
     async flushPendingSave(): Promise<void> { await this.view?.flush(); }
     async activate(): Promise<void> { await this.view?.refresh(); }
+    async selectDocument(path?:string){await this.view?.selectDocument(path);}
     getText(): string { return ''; }
     setText(): void {}
     focus(): void {}
@@ -40,6 +42,6 @@ class StudyEditor extends IEditor {
     clearSearch(): void {}
     on(): () => void { return () => {}; }
 }
-export async function createStudyEditor(container: HTMLElement, fs: IFileSystem, open: (id: string) => Promise<void>, capabilities: Pick<StudyHost, 'creation'> = {}): Promise<IEditor> {
+export async function createStudyEditor(container: HTMLElement, fs: IFileSystem, open: (id: string) => Promise<void>, capabilities: Pick<StudyHost, 'creation'> = {}): Promise<IEditor & {selectDocument(path?:string):Promise<void>}> {
     const editor = new StudyEditor(createStudyHost(fs, open, capabilities)); await editor.init(container); return editor;
 }

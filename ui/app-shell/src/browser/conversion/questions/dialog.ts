@@ -1,6 +1,8 @@
 import {createModuleLogger,randomUUID,t} from '@nestos/common';
 import {isReservedName,pathUtils,guessMimeType,type FSNode,type IFileSystem} from '@nestos/vfs-core';
-import {studyFields,type StudyField,type StudyGeneration} from '@nestos/mdxeditor';
+import {studyFolder} from '@nestos/mdx-adapter';
+import {studyPropertiesDialog} from '../../study-properties';
+import {readFrontMatter,studyMetadata,studyProperties,type StudyMetadata,studyFields,type StudyField,type StudyGeneration} from '@nestos/mdxeditor';
 import {recognitionCode} from '@nestos/ocr';
 import {fresh,mergeRows,numbering,pair,splitRow,splitSheets,type Draft,type Sheet} from './draft';
 import {BookWriter,type Assets} from './save';
@@ -10,7 +12,7 @@ import './book.css';
 
 const log=createModuleLogger('question-book');
 interface Target {fs:IFileSystem;path:string;signal:AbortSignal;generation?:StudyGeneration;open(path:string):Promise<void>}
-interface Input {sources:FSNode[];sheets:Sheet[];asset:Assets;image?:(page:number)=>Promise<Blob>;done?():void}
+interface Input {metadata?:StudyMetadata;sources:FSNode[];sheets:Sheet[];asset:Assets;image?:(page:number)=>Promise<Blob>;done?():void}
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='')=>{const node=document.createElement(tag);node.textContent=text;return node;};
 const btn=(text:string,action:()=>void)=>{const b=el('button',text);b.type='button';b.onclick=action;return b;};
 const field=(label:string,node:HTMLElement)=>{const line=el('label',label);line.append(node);return line;};
@@ -30,7 +32,9 @@ async function readAsset(fs:IFileSystem,path:string,name:string){
 }
 export async function fromNote(host:Target,selection?:string) {
     const {node,text}=await load(host.fs,host.path,host.signal);
-    showBook(host,{sources:[node],sheets:[{page:1,name:node.name,content:selection||text}],asset:(_,name)=>readAsset(host.fs,node.path,name)});
+    const front=readFrontMatter(text),metadata=studyMetadata(front.attributes.study);
+    if(metadata)delete metadata.enabled;
+    showBook(host,{sources:[node],metadata,sheets:[{page:1,name:node.name,content:selection?readFrontMatter(selection).body:front.body}],asset:(_,name)=>readAsset(host.fs,node.path,name)});
 }
 export function showBook(host:Target,input:Input){if(!host.signal.aborted)new Book(host,input).show();}
 
@@ -56,6 +60,7 @@ class Book {
     private rows:Draft[];
     private prior?:Draft[];
     private index=0;
+    private metadata:StudyMetadata;
     private each=false;
     private cloze=false;
     private busy=false;
@@ -64,6 +69,7 @@ class Book {
     private pending=new Map<string,{draftId:string;operationId:string}>();
     private get row(){return this.rows[this.index]!;}
     constructor(private host:Target,private input:Input){
+        this.metadata={...input.metadata,type:'mistake-book'};
         this.orig=new Originals(this.life.signal,this.asset,input.image);
         this.writer=new BookWriter(host.fs,input.sources,this.asset,this.life.signal);
         this.rows=splitSheets(input.sheets,/答案|参考解答|answer\b/i.test(host.path)?'answer':'question');
@@ -77,7 +83,7 @@ class Book {
         const top=el('header'),bottom=el('footer'),area=el('div'),panel=el('section');
         this.title.value=outputName(this.host.path).slice(0,-3)+'-'+t('convert.cards.bookTitle')+'.md';
         this.title.setAttribute('aria-label',t('convert.cards.bookTitle'));
-        top.append(el('strong',t('convert.cards.bookTitle')),this.title,check(t('convert.cards.each'),false,v=>this.each=v),
+        top.append(el('strong',t('convert.cards.bookTitle')),this.title,btn(t('studyMeta.title'),()=>void this.properties()),check(t('convert.cards.each'),false,v=>this.each=v),
             check(t('convert.cards.cloze'),false,v=>this.cloze=v));
         this.list.onchange=()=>this.select(this.list.selectedIndex);
         this.list.setAttribute('aria-label',t('convert.cards.select'));
@@ -88,6 +94,12 @@ class Book {
         bottom.append(this.status,btn(t('convert.cancel'),close),this.save);
         this.root.append(this.controls,bottom);document.body.append(this.root);this.root.showModal();
         this.status.textContent=t('convert.cards.pending');this.select(0);
+    }
+    private properties(){
+        const signal=this.life.signal,path=pathUtils.dirname(this.input.sources[0]!.path);
+        return studyPropertiesDialog({mode:'book',signal,name:this.title.value,current:this.metadata,
+            defaults:studyFolder(this.host.fs,path,signal).then(d=>d.effective),
+            save:async meta=>{this.metadata=meta;this.select(this.index);}});
     }
     private close(){this.life.abort();this.root.close();this.root.remove();}
     private scope(){
@@ -118,7 +130,7 @@ class Book {
         box.append(el('summary',t('convert.cards.pairTitle')),role,file,paste,btn(t('convert.cards.pair'),()=>{
             const content=source?this.importAssets(source,paste.value):paste.value;
             const k=kinds[role.selectedIndex]!;
-            const count=pair(this.rows,splitSheets([{page:1,name:source?.name??'',content}],k),k);
+            const count=pair(this.rows,splitSheets([{page:1,name:source?.name??'',content:readFrontMatter(content).body}],k),k);
             if(count&&source)this.input.sources.push(source);
             this.status.textContent=t('convert.cards.matched',{count,missing:this.rows.length-count});
             this.select(this.index);
@@ -151,7 +163,13 @@ class Book {
             check(t('convert.cards.review'),!row.pending,v=>{row.pending=!v;this.refresh();}));
         this.form.replaceChildren(box);
         if(row.uncertain)this.form.append(el('small',t('convert.cards.hand')));
-        for(const key of studyFields)this.addField(row,key);
+        const props=el('details');
+        props.append(el('summary',t('studyMeta.override')));
+        for(const key of studyFields){
+            const override=studyProperties.some(k=>k===key);
+            this.addField(row,key,override?props:this.form);
+        }
+        this.form.append(props);
         if(this.host.generation)this.form.append(this.ai(row,this.host.generation));
         this.form.scrollTop=0;
         const sheet=this.input.sheets.find(s=>s.page===row.page)!;
@@ -160,12 +178,14 @@ class Book {
             row[this.active]+='\n\n![figure](@asset/'+file.name+')';this.select(index);
         })).catch(()=>{this.status.textContent=t('convert.error');});
     }
-    private addField(row:Draft,key:StudyField){
+    private addField(row:Draft,key:StudyField,target:HTMLElement){
         const input=el('textarea');input.value=row[key];input.rows=key==='question'?6:key==='explanation'?4:2;
         input.dataset.field=key;
         input.onfocus=()=>this.active=key;
         input.oninput=()=>{row[key]=input.value;if(key==='question')this.refresh();};
-        this.form.append(field(t(`convert.cards.${key}`),input));
+        const prop=studyProperties.find(k=>k===key);
+        if(prop){input.placeholder=this.metadata[prop]??'';input.rows=1;}
+        target.append(field(t(`convert.cards.${key}`),input));
         if(key!=='question')return;
         const tools=el('div');
         tools.append(btn(t('convert.cards.split'),()=>this.replace(splitRow(row,input.selectionStart))),
@@ -203,7 +223,7 @@ class Book {
     }
     private async persist(){
         const path=this.input.sources[0]!.path;
-        const saved=await this.writer.save({rows:this.rows,cloze:this.cloze,each:this.each,title:this.title.value,path});
+        const saved=await this.writer.save({metadata:this.metadata,rows:this.rows,cloze:this.cloze,each:this.each,title:this.title.value,path});
         try{await this.host.open(saved);this.close();this.input.done?.();}
         catch{this.status.textContent=t('convert.saved');}
     }

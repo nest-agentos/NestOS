@@ -1,10 +1,11 @@
 import type {IFileSystem} from '@nestos/vfs-core';
 import type {ScopedPersistenceStore, StudyChange, StudyDocument, StudyEntry} from '@nestos/mdxeditor';
-import {extractStudyCards} from '@nestos/mdxeditor';
+import {extractStudyCards,readStudyMetadata} from '@nestos/mdxeditor';
 import {CLOZE_SRS_PATH, CLOZE_DOCUMENT_KEY, clozeDocumentPrefix, parseClozeStorageKey, type ClozeDocumentRecord} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 
 export const STUDY_REFRESH_MS = 5 * 60 * 1000;
+type RecordWithStudy=ClozeDocumentRecord & {declared?:boolean};
 const log = createModuleLogger('study-index');
 const indices = new WeakMap<IFileSystem, TrackedStudyIndex>();
 const isDocument = (path: string) => /\.(md|mdx|markdown|mind)$/i.test(path) && !path.split('/').some(part => part.startsWith('.'));
@@ -47,8 +48,10 @@ export class TrackedStudyIndex {
         return () => {this.listeners.delete(listener); release();};
     }
     private emit(change: StudyChange): void {for (const listener of this.listeners) listener(change);}
+    defaultsChanged(){this.emit({type:'sources'});}
     private start(): void {
         this.stops.push(this.fs.on('node:updated', event => {
+            if(event.payload.nodes.some(n=>n.changedFields?.includes('metadata')&&[...this.groups.keys()].some(p=>p.startsWith(n.path==='/'?'/':n.path+'/'))))this.defaultsChanged();
             for (const node of event.payload.nodes) if (isDocument(node.path) && (node.changedFields?.includes('content') || !node.changedFields && event.payload.reason !== 'metadata')) this.changed(node.path);
         }), this.fs.on('node:deleted', event => {for (const root of event.payload.requestedPaths) {
             for (const path of this.groups.keys()) if (path === root || path.startsWith(root + '/')) {this.groups.delete(path); this.sources.delete(path); this.dirty.delete(path);}
@@ -86,8 +89,8 @@ export class TrackedStudyIndex {
         while (this.pending.size) await Promise.all(this.pending.values()); await this.snapshot();
         const entries = new Map<string, StudyEntry>(), prefix = parent === '/' ? '/' : parent + '/';
         for (const [path, values] of this.groups) {
-            const record = values.get(CLOZE_DOCUMENT_KEY) as ClozeDocumentRecord | undefined;
-            if (record?.count === 0 || !path.startsWith(prefix)) continue;
+            const record = values.get(CLOZE_DOCUMENT_KEY) as RecordWithStudy | undefined;
+            if (record?.count === 0 && !record.declared || !path.startsWith(prefix)) continue;
             const suffix = path.slice(prefix.length), slash = suffix.indexOf('/');
             const id = slash < 0 ? path : prefix + suffix.slice(0, slash);
             entries.set(id, {id, title: id.slice(id.lastIndexOf('/') + 1), kind: slash < 0 ? 'document' : 'directory'});
@@ -103,9 +106,9 @@ export class TrackedStudyIndex {
         const source = {content, revision: sha256HexSync(content), version: node.version, legacy: node.metadata?.['_mdx_plugin_cloze:memory']};
         this.sources.set(path, source); return source;
     }
-    async refreshSaved(path: string): Promise<void> {
+    async refreshSaved(path: string,activate=false): Promise<void> {
         await this.pending.get(path)?.catch(() => {});
-        await this.update(path);
+        await this.update(path,activate);
     }
     update(path: string, activate = false): Promise<void> {
         const previous = this.pending.get(path); if (previous) return previous;
@@ -119,11 +122,13 @@ export class TrackedStudyIndex {
         const operationId = randomUUID(), started = Date.now(), generation = this.generations.get(path); await this.snapshot();
         if (!isDocument(path) || !activate && !this.groups.has(path) && !this.active.has(path)) return;
         const source = await this.read(path);
-        const previous = this.groups.get(path)?.get(CLOZE_DOCUMENT_KEY) as ClozeDocumentRecord | undefined;
+        const previous = this.groups.get(path)?.get(CLOZE_DOCUMENT_KEY) as RecordWithStudy | undefined;
         if (previous?.digest === source.revision) {if (generation === this.generations.get(path)) this.dirty.delete(path); return;}
         const cards = extractStudyCards({id: path, title: '', kind: 'document'}, source);
-        if (!cards.length && !this.groups.has(path)) {if (generation === this.generations.get(path)) this.dirty.delete(path); return;}
-        const record: ClozeDocumentRecord = {v: 1, count: cards.length, digest: source.revision, updatedAt: Date.now()};
+        const meta=readStudyMetadata(source.content);
+        const declared=!!meta&&meta.enabled!==false;
+        if (!cards.length && !declared && !this.groups.has(path)) {if (generation === this.generations.get(path)) this.dirty.delete(path); return;}
+        const record: RecordWithStudy = {v: 1,...(declared?{declared}:{}), count: cards.length, digest: source.revision, updatedAt: Date.now()};
         if (!this.fs.meta.seq) throw Object.assign(new Error('Seqfile unavailable'), {code: 'CLOZE_INDEX_UNAVAILABLE'});
         if (!await this.fs.driver.exists(CLOZE_SRS_PATH)) {
             try {await this.fs.driver.createFile({parentPath: '/.nestos', name: 'cloze-srs.seq', type: 'seqfile', recursive: true});}

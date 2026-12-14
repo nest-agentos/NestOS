@@ -210,6 +210,7 @@ export interface SessionWorkbenchOptions {
     onBeforeNavigate?(): void;
     hostContext: EditorHostContext | undefined;
     kernel: Kernel;
+    studyStorage?:import('./project-study-store').StudyStorage;
     fileFactory: EditorFactory;
     directoryMounts?: DirectoryMountPort;
     sessionSkills?: SessionSkillControls;
@@ -368,6 +369,8 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly digitalTwin?: import('@nestos/app-contracts/services').DigitalTwinService;
     private readonly hostContext: SessionWorkbenchOptions['hostContext'];
     private readonly kernel: SessionWorkbenchOptions['kernel'];
+    private readonly studyStorage?:SessionWorkbenchOptions['studyStorage'];
+    private studyLibrary?:Promise<import('./project-study').ProjectStudy>;
     private readonly fileFactory: SessionWorkbenchOptions['fileFactory'];
     private readonly directoryMounts: SessionWorkbenchOptions['directoryMounts'];
     private sessionSkills: SessionWorkbenchOptions['sessionSkills'];
@@ -440,6 +443,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.localActivity = new LocalSessionActivityView(this.kernel, () => this.sidebarUI,
             () => !this.closed && this.visible && this.resourceNavigationVisible, id => this.sessionPath(id),
             () => this.scheduleRefresh('kernel:activity-retry', false), options.projects ? () => this.activityNavigationRoots() : undefined);
+        this.studyStorage=options.studyStorage;
         this.fileFactory = options.fileFactory;
         this.directoryMounts = options.directoryMounts;
         this.sessionSkills = options.sessionSkills;
@@ -1080,12 +1084,27 @@ export class SessionWorkbench implements WorkspaceController {
             await showHarnessControl(await remote.projectHarness(id),project.displayName ?? project.name,this.dialogs.signal);
         }}];
     }
+    private projectStudy(){
+        return this.studyLibrary??=import('./project-study').then(({ProjectStudy})=>new ProjectStudy({
+            storage:this.studyStorage!,files:this.backend.projectFiles,projects:this.projects!,signal:this.dialogs.signal,
+            create:async(parentPath,name,content)=>{
+                const node=await this.navigationFiles!.driver.createFile({parentPath,name,content});
+                this.refreshCreatedFileDirectory(parentPath,randomUUID());
+                return node.path;
+            },
+            open:async path=>{await this.openResource(path);},
+        }));
+    }
     private projectEntryMenu(item: VFSNodeUI, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         const id = String(item.metadata.custom.projectId), remote = !!item.metadata.custom.remoteProject;
         const diagnosticAccess=remote&&this.backend.projectDiagnosticAccess
             ?diagnosticAccessForProject(this.backend.projectDiagnosticAccess,this.projects?.remoteMounts?.list(id)??[]):undefined;
         const hidden = ['create-in-folder-session', 'create-in-folder-folder', ...(item.metadata.custom.protectedProject ? ['delete', 'moveTo'] : []), ...(id === SUPERADMIN_PROJECT_ID ? ['rename', 'copyTo', 'duplicate'] : []), ...(remote ? ['delete', 'moveTo', 'copyTo', 'duplicate'] : [])];
         const entries: MenuItem<VFSNodeUI>[] = [{id: 'create-session', label: t('project.createSession'), disabled: !!this.projects && !!sessionCreationReason(this.projects, id), onClick: () => this.openProjectComposer(item.id)},
+            ...(this.studyStorage?[{id:'project-study',label:t('editor.study'),onClick:async()=>{
+                try{await this.editor?.flushPendingSave?.();await (await this.projectStudy()).show(id);}
+                catch(error){this.report(error);}
+            }}]:[]),
             {id:'project-settings',label:t('project.settings'),onClick:() => this.projectSettingsDialog(id)},
             ...(diagnosticAccess?[{id:'project-diagnostic-access',label:t('project.diagnosticAccess.title'),onClick:() =>
                 showProjectDiagnosticSettings(diagnosticAccess,id,this.dialogs.signal)}]:[]),
@@ -1105,7 +1124,7 @@ export class SessionWorkbench implements WorkspaceController {
         for (const entry of entries) {
             if (entry.type === 'separator') continue;
             const key = entry.id;
-            const group = ['create-session','enter-project'].includes(key) ? 0
+            const group = ['create-session','enter-project','project-study'].includes(key) ? 0
                 : ['project-settings','project-diagnostic-access'].includes(key) ? 1 : key.startsWith('project-sync-') ? 3
                 : ['refresh-project-binding','remount-project','unmount-project','project-harness'].includes(key) ? 4 : 2;
             groups[group]!.push(entry);
@@ -3153,9 +3172,16 @@ export class SessionWorkbench implements WorkspaceController {
         return {
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             mountWindowList: container => this.tabs.mountWindowList(container),
-            factory: (mount, options) => this.fileFactory(mount, {...options, defaultPluginOptions: {...options.defaultPluginOptions,
+            factory: async(mount, options) => {
+                if(this.studyStorage&&options.contentFormat==='markdown'){
+                    const selected=await project;
+                    if(selected)options=(await this.projectStudy()).editor(selected.project.id,options);
+                    load.check();
+                }
+                return this.fileFactory(mount, {...options, defaultPluginOptions: {...options.defaultPluginOptions,
                 'interaction:ai-chat': {...options.defaultPluginOptions?.['interaction:ai-chat'] as object,
-                    association: {projectFolder: folder}}}}),
+                    association: {projectFolder: folder}}}});
+            },
             mount: async () => {
                 const selected = await project;
                 load.check();
