@@ -89,8 +89,8 @@ async function configurationState(service: OcrService): Promise<OcrSettingsState
     const [settings, entries] = await Promise.all([service.readSettings(), service.connections()]);
     const value = { connectionId: settings.connectionId };
     const connections: OcrSettingsState['connections'] = [{ id: '', label: t('ocr.unconfigured') }, ...entries.map(item => ({
-        id: item.connection.id, disabled: !item.available, supported: !!item.modelId,
-        label: [item.connection.name, item.modelId, item.tier && t(`ocr.tier.${item.tier}`), item.reason].filter(Boolean).join(' · '),
+        id: item.connection.id, disabled: !item.available, supported: !!item.native || !!item.modelId,
+        label: [item.connection.name, item.native ? 'OCR API' : item.modelId, item.tier && t(`ocr.tier.${item.tier}`), item.reason].filter(Boolean).join(' · '),
     }))];
     if (value.connectionId && !entries.some(item => item.connection.id === value.connectionId))
         connections.push({ id: value.connectionId, label: t('ocr.connectionMissing', { id: value.connectionId }), disabled: true });

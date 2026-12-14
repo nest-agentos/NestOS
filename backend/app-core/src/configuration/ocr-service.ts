@@ -1,12 +1,12 @@
 import {modelReasoning, resolveModelProtocol, type ChatCompletionResponse} from '@nestos/driver-llm/contracts';
-import {layoutPrompt} from '@nestos/ocr';
+import {layoutPrompt, regionTranscript} from '@nestos/ocr';
 import { createModuleLogger, randomUUID, t } from '@nestos/common';
 import { resolveModelId, hasConnectionCredentials, type IAgentManagementService } from '@nestos/kernel-adapters/contracts';
 import { type ModelTier, type LLMProvider, type ILLMService, type ConnectionMeta } from '@nestos/driver-llm/contracts';
 import type { IFileSystem } from '@nestos/vfs-core';
 
 export interface OcrSettings { connectionId?: string; systemPromptId: string }
-export interface OcrConnection { connection: ConnectionMeta; modelId?: string; tier?: ModelTier; available: boolean; reason?: string }
+export interface OcrConnection { native?: boolean; connection: ConnectionMeta; modelId?: string; tier?: ModelTier; available: boolean; reason?: string }
 
 /** Only consider models explicitly assigned to this connection, from lowest tier upward. */
 function visionModel(connection: ConnectionMeta, providers: LLMProvider[]): { modelId: string; tier: ModelTier } | undefined {
@@ -100,7 +100,9 @@ export class OcrService {
     async connections(): Promise<OcrConnection[]> {
         const providers = this.agents.getProviders();
         return (await this.agents.getConnections()).map(connection => {
-            const selected = visionModel(connection, providers);
+            const provider = providers.find(p => p.id === connection.providerId);
+            const native = !!provider?.ocr && !!this.llm.recognizeDocument;
+            const selected = native ? {native} : visionModel(connection, providers);
             const reason = !connection.enabled ? t('ocr.disabled') : !hasConnectionCredentials(connection) ? t('ocr.noKey')
                 : !selected ? t('ocr.noVision') : undefined;
             return { connection, ...selected, available: !reason, reason };
@@ -110,8 +112,8 @@ export class OcrService {
         await this.ensureSettings();
         const next = { ...settings };
         const work = this.tail.then(async () => {
-            if (next.connectionId) await this.resolveConnection(next.connectionId);
-            await this.resolvePrompt(next.systemPromptId);
+            const selected = next.connectionId && await this.resolveConnection(next.connectionId);
+            if (!selected || !selected.native) await this.resolvePrompt(next.systemPromptId);
             await this.persist(next); this.settings = next; this.configured = true;
             for (const listener of this.listeners) listener();
         });
@@ -123,16 +125,18 @@ export class OcrService {
         if (!connectionId) return t('ocr.unconfigured');
         const item = (await this.connections()).find(item => item.connection.id === connectionId);
         if (!item) return t('ocr.connectionMissing', { id: connectionId });
-        return `${item.connection.name} · ${item.modelId ?? ''}${item.tier ? ' · ' + t(`ocr.tier.${item.tier}`) : ''}${item.reason ? ' · ' + item.reason : ''}`;
+        return `${item.connection.name} · ${item.native ? 'OCR API' : item.modelId ?? ''}${item.tier ? ' · ' + t(`ocr.tier.${item.tier}`) : ''}${item.reason ? ' · ' + item.reason : ''}`;
     }
     async ready(): Promise<boolean> {
-        try { await this.ensureSettings(); await this.resolveConnection(this.settings.connectionId); await this.resolvePrompt(this.settings.systemPromptId); return true; }
+        try { await this.ensureSettings(); const target = await this.resolveConnection(this.settings.connectionId); if (!target.native) await this.resolvePrompt(this.settings.systemPromptId); return true; }
         catch { return false; }
     }
     async recognize(image: Blob, signal?: AbortSignal, mode: 'text' | 'layout' = 'text'): Promise<string> {
         signal?.throwIfAborted();
         const settings = await this.readSettings();
-        const [connection, prompt] = await Promise.all([this.resolveConnection(settings.connectionId), this.resolvePrompt(settings.systemPromptId)]);
+        const connection = await this.resolveConnection(settings.connectionId);
+        if (connection.native) return this.nativeRecognition(connection.connection.id, image, mode, signal);
+        const prompt = await this.resolvePrompt(settings.systemPromptId);
         signal?.throwIfAborted();
         const instructions = mode === 'layout' ? [...prompt.content, layoutPrompt] : prompt.content;
         const operationId = randomUUID(), started = Date.now();
@@ -145,6 +149,26 @@ export class OcrService {
         });
         signal?.throwIfAborted();
         return transcription(response, operationId, started);
+    }
+    private async nativeRecognition(id: string, image: Blob, mode: 'text' | 'layout', signal?: AbortSignal) {
+        const started = Date.now(), logger = createModuleLogger('ocr-service');
+        const meta = {operation:'ocr.recognize', operationId:randomUUID(), mode};
+        let stage = 'request';
+        try {
+            signal?.throwIfAborted();
+            const result = await this.llm.recognizeDocument!(id, {image, mode, signal});
+            signal?.throwIfAborted();
+            stage = 'layout';
+            const text = regionTranscript(result.text, mode);
+            logger.info('ocr.native', {...meta, stage, result:'success', durationMs:Date.now()-started});
+            return text;
+        } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            const code = /^OCR_[A-Z0-9_]+$/.test(message) ? message : 'OCR_REQUEST_FAILED';
+            logger.warn('ocr.native', {...meta, stage, code, result:'failure', durationMs:Date.now()-started});
+            signal?.throwIfAborted();
+            throw Object.assign(new Error(code), {code});
+        }
     }
     private async resolveConnection(id?: string): Promise<OcrConnection> {
         if (!id) throw new Error(t('ocr.unconfigured'));

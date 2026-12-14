@@ -274,6 +274,7 @@ export const LLM_PROVIDERS: Record<string, LLMProvider> = {
     },
 
     deepseek: {
+        ocr: {adapter:'deepseek-ocr'},
         connectionTestModel: 'deepseek-v4-flash',
         id: 'deepseek', isBuiltin: true,
         name: 'DeepSeek',

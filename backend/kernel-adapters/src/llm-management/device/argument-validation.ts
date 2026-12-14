@@ -86,6 +86,8 @@ const validators: Record<string, (value: unknown) => boolean> = {
         && optional(value.operation, operation => enumValue(operation, ['chat', 'image.generate', 'speech.synthesize']))
         && optional(value.request, isRecord)
         && optional(value.protocol, protocol) && optional(value.providerDefinition, isProvider),
+    [LLM_IOCTL.DOCUMENT_OCR]: value => isRecord(value) && value.image instanceof Blob
+        && enumValue(value.mode, ['text','layout']) && optional(value.signal, isAbortSignal),
     [LLM_IOCTL.MEDIA_GENERATE]: value => isRecord(value) && enumValue(value.operation, ['image.generate', 'speech.synthesize'])
         && identifier(value.model) && identifier(value.format) && optional(value.signal, isAbortSignal),
     [LLM_IOCTL.CHAT]: isChatRequest,

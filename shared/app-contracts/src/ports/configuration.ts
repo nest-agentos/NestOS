@@ -150,6 +150,7 @@ export interface OcrSettings {
 }
 
 export interface OcrConnection {
+    native?: boolean;
     connection: ConnectionMeta;
     modelId?: string;
     tier?: ModelTier;

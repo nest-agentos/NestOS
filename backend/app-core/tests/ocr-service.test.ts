@@ -184,3 +184,18 @@ it('does not insert truncated text or private reasoning and never retries paid O
     expect(chat.mock.calls[0][1].thinking).toBe(false);
     expect(chat.mock.calls[0][1]).not.toHaveProperty("maxTokens");
 });
+
+it('prefers provider OCR without a vision tier or a second request on failure', async () => {
+    const {agents,fs,chat} = await setup();
+    const providers = agents.getProviders().map(p => p.id === 'vision' ? {...p,ocr:{adapter:'deepseek-ocr' as const}} : p);
+    vi.spyOn(agents,'getProviders').mockReturnValue(providers);
+    const recognizeDocument = vi.fn().mockResolvedValueOnce({format:'ref-box',text:'title'}).mockRejectedValueOnce(new Error('OCR_HTTP_429'));
+    const service = new OcrService(fs,agents,{chat,recognizeDocument} as unknown as ILLMService);
+    await service.save({...service.snapshot(),connectionId:'chat'});
+    expect(await service.label()).toContain('OCR API');
+    const image = new Blob(['test'],{type:'image/png'});
+    expect(await service.recognize(image,undefined,'layout')).toContain('title');
+    await expect(service.recognize(image)).rejects.toThrow('OCR_HTTP_429');
+    expect(recognizeDocument).toHaveBeenCalledTimes(2);
+    expect(chat).not.toHaveBeenCalled();
+});

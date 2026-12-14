@@ -21,6 +21,14 @@ export class LLMServiceAdapter implements ILLMService {
         private readonly runMode?: 'kernel',
     ) {}
 
+    async recognizeDocument(connectionId: string, request: Parameters<NonNullable<ILLMService['recognizeDocument']>>[1]) {
+        if (!connectionId.trim()) throw new Error('OCR_NO_CONNECTION');
+        const sessionId = await this.driver.open?.(BASE_CTX, {connectionId}) ?? connectionId;
+        const ctx: DeviceContext = {...BASE_CTX, sessionId};
+        try { return await this.driver.ioctl!(ctx, LLM_IOCTL.DOCUMENT_OCR, request) as {format:'ref-box'; text:string}; }
+        finally { await this.driver.close?.(ctx); }
+    }
+
     async generateMedia(connectionId: string, request: MediaGenerationRequest): Promise<MediaGenerationResult> {
         if (!connectionId.trim()) throw new Error('Media connection id is required');
         const sessionId = await this.driver.open?.(BASE_CTX, { connectionId }) ?? connectionId;

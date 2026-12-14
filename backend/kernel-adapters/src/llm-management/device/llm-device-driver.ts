@@ -688,6 +688,12 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
     private async chatIoctl(llmSession: LLMSessionState, command: string | number, arg?: unknown): Promise<unknown> {
         if (command === LLM_IOCTL.CHAT || command === LLM_IOCTL.CHAT_SYNC || command === LLM_IOCTL.MEDIA_GENERATE) this.assertModelUse(llmSession);
         switch (command) {
+            case LLM_IOCTL.DOCUMENT_OCR: {
+                this.assertModelUse(llmSession);
+                await authorizeMedia(this.platformAccess(llmSession), llmSession.connection.id, 'document.ocr');
+                this.assertModelUse(llmSession);
+                return llmSession.driver.recognizeDocument(arg as Parameters<LLMDriver['recognizeDocument']>[0]);
+            }
             case LLM_IOCTL.MEDIA_GENERATE: {
                 const request = arg as MediaGenerationRequest;
                 await authorizeMedia(this.platformAccess(llmSession), llmSession.connection.id, request.model ?? llmSession.driver.currentModel ?? "");
