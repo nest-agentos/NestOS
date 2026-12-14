@@ -42,6 +42,8 @@ export function createOcrControls(load: () => Promise<OcrService>, agents: IAgen
                         index, mode, bytes:blob.size, durationMs:Math.round(performance.now()-start)});
                     return result;
                 },
+                onAnalysis: event => logger.info('ocr.layout', {operationId, operation:'ocr.review', stage:'analysis',
+                    result:'success', ...event}),
                 onError: code => record('failure', code)});
             record(parts ? 'success' : 'cancelled');
             return parts;
