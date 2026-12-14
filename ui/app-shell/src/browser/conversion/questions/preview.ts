@@ -2,6 +2,7 @@ import {randomUUID,t} from '@nestos/common';
 import {openRaster,type Box} from '@nestos/ocr';
 import type {Assets} from './save';
 import type {Sheet} from './draft';
+import {filterImage} from '../color-filter';
 import {Proofreader} from '../proofreader';
 
 export class Originals {
@@ -14,15 +15,8 @@ export class Originals {
         this.proof.locked=true;
         signal.addEventListener('abort',()=>this.clear(),{once:true});
     }
-    private mono=false;
+    monochrome=false;
     useImage(image:(page:number)=>Promise<Blob>){this.image=image;}
-    private filter(){
-        const label=document.createElement('label'),toggle=document.createElement('input');
-        toggle.type='checkbox';toggle.checked=this.mono;
-        toggle.onchange=()=>this.mono=toggle.checked;
-        label.append(toggle,t('convert.color'));
-        return label;
-    }
     private clear(){if(this.url)URL.revokeObjectURL(this.url);}
     async show(sheet:Sheet,crop:(task:()=>Promise<File>)=>void){
         this.clear();
@@ -37,12 +31,14 @@ export class Originals {
         if(this.signal.aborted||version!==this.version)return;
         const img=document.createElement('img'),box=document.createElement('div'),frame=document.createElement('div');
         frame.className='book-image';box.hidden=true;
-        img.alt=sheet.name;img.src=this.url=URL.createObjectURL(blob);img.draggable=false;
+        const preview=this.monochrome?await filterImage(blob,this.signal,true):blob;
+        if(this.signal.aborted||version!==this.version)return;
+        img.alt=sheet.name;img.src=this.url=URL.createObjectURL(preview);img.draggable=false;
         frame.append(img,box);
-        this.panel.append(t('convert.cards.inspect'),document.createElement('br'),this.filter(),frame);
+        this.panel.append(t('convert.cards.inspect'),frame);
         drag(img,box,area=>crop(async()=>{
             const raster=await openRaster(blob,this.signal);
-            try{return await raster.crop(area,randomUUID()+'.png',this.mono);}finally{raster.close();}
+            try{return await raster.crop(area,randomUUID()+'.png');}finally{raster.close();}
         }));
     }
 }

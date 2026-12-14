@@ -6,6 +6,7 @@ import {checkSource,checkTarget,ConversionOutput,fileTarget,outputName} from './
 import {documentParts} from './partial';
 import {conversionHeading} from './conversion-heading';
 import {Proofreader} from './proofreader';
+import {filterImage} from './color-filter';
 import {SourcePreview} from './source-preview';
 import {guidance,methods,pdfModes,type Methods} from './page-methods';
 import {PageDraft} from './page-draft';
@@ -126,13 +127,19 @@ class Conversion {
     }
     private preview(signal:AbortSignal){
         this.original=new SourcePreview(this.dialog,{
-            count:this.pages.count,image:this.pages.image,onSelect:i=>{this.page=i;this.proof.select(i);this.updateTools();},
+            count:this.pages.count,image:async(i,active)=>{
+                const blob=await this.pages.image(i);
+                return this.mono.checked?filterImage(blob,active,true):blob;
+            },onSelect:i=>{this.page=i;this.proof.select(i);this.updateTools();},
             name:index=>this.pdf?t('convert.page',{index}):t('convert.original'),
         },signal,this.operationId);
         this.mono.type='checkbox';
-        this.mode.onchange=()=>this.changeMode();
+        this.mono.onchange=()=>this.toggleFilter();
+        this.mode.onchange=()=>{this.previousMode='';this.changeMode();};
         if(this.pdf)this.pdfFields();
-        this.fields.append(field(t('convert.color'),this.mono));
+        const filter=field(t('convert.color'),this.mono);
+        filter.append(element('small',t('convert.filterMode')));
+        this.fields.append(filter);
         if(this.host.study){
             this.book.type='checkbox';
             this.fields.append(field(t('convert.cards.paperMode'),this.book));
@@ -148,12 +155,27 @@ class Conversion {
         };
         this.fields.append(field(t('convert.mode'),this.mode),field(t('convert.range',{count:this.pages.count}),this.range));
     }
+    private previousMode='';
+    private toggleFilter(){
+        const mode=this.mode.value;
+        if(this.mono.checked&&(mode==='pdf'||mode==='local')){
+            this.previousMode=mode;
+            this.mode.value='ocr';
+        }else if(!this.mono.checked&&this.previousMode){
+            if(this.previousMode!=='pdf'||!this.range.value.trim())this.mode.value=this.previousMode;
+            this.previousMode='';
+        }
+        this.changeMode();
+        this.original.refresh();
+    }
     private changeMode() {
         const full=this.mode.value==='pdf', local=this.mode.value==='local';
         this.range.disabled=full;
         if (full) this.range.value='';
-        this.mono.disabled=full||local;
-        if (this.mono.disabled) this.mono.checked=false;
+        if((full||local)&&this.mono.checked){
+            this.mono.checked=false;
+            this.original.refresh();
+        }
         this.advice.textContent=guidance(this.mode.value,this.options);
     }
     private restart(){
@@ -247,6 +269,8 @@ class Conversion {
         const job=this.createJob(list,mode,monochrome);
         for(const [n,record] of pages)job.apply(n,await job.materialize(n,record,this.signal));
         this.operationId=operationId;this.title.value=title;this.job=job;
+        this.mono.checked=!!monochrome;
+        this.original.refresh();
         this.book.checked=!!this.host.study&&!!this.draft!.data!.paper;
         for(const [n,text] of edits)if(list.includes(n))this.proof.edits.set(n,text);
         await this.present(job,page);
@@ -416,7 +440,7 @@ class Conversion {
     private async cards(){
         const sheets=this.sheets();
         const {showBook}=await import('./questions/dialog');
-        showBook({...this.host,signal:this.signal},{sources:[this.source],sheets,asset:async(_,name)=>this.output?.figures.get(name),
+        showBook({...this.host,signal:this.signal},{monochrome:this.job?.options.monochrome,sources:[this.source],sheets,asset:async(_,name)=>this.output?.figures.get(name),
             image:i=>this.pages.image(i),done:()=>{void this.clearDraft();this.close();}});
     }
     private cardsButton(){

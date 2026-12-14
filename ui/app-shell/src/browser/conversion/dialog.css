@@ -150,3 +150,6 @@
     .document-conversion footer:has(.conversion-more)>button,.conversion-more summary{padding:9px 3px;font-size:12px}
     .conversion-more summary::after{content:none}
 }
+
+.document-conversion label:has(input[type=checkbox])>small{display:none;margin-inline-start:6px;font-weight:400;color:var(--text-secondary,#777)}
+.document-conversion label:has(input:checked)>small{display:inline}

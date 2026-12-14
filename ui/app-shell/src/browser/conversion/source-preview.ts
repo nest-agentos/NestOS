@@ -72,6 +72,8 @@ export class SourcePreview {
         this.frame.replaceChildren();
     }
 
+    refresh(){this.release();this.show(this.index);}
+
     inspect(index:number) {
         this.show(index);
         this.dialog.scrollTop=0;

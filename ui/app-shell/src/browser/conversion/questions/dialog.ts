@@ -7,13 +7,14 @@ import {recognitionCode} from '@nestos/ocr';
 import {fresh,mergeRows,numbering,pair,splitRow,splitSheets,type Draft,type Sheet} from './draft';
 import {missingFigure,paperRole,readPaper} from './paper';
 import {BookWriter,type Assets} from './save';
+import {filterImage} from '../color-filter';
 import {Originals} from './preview';
 import {outputName} from '../files';
 import './book.css';
 
 const log=createModuleLogger('question-book');
 interface Target {fs:IFileSystem;path:string;signal:AbortSignal;generation?:StudyGeneration;open(path:string):Promise<void>}
-interface Input {metadata?:StudyMetadata;sources:FSNode[];sheets:Sheet[];asset:Assets;image?:(page:number)=>Promise<Blob>;done?():void}
+interface Input {monochrome?:boolean;metadata?:StudyMetadata;sources:FSNode[];sheets:Sheet[];asset:Assets;image?:(page:number)=>Promise<Blob>;done?():void}
 const el=<K extends keyof HTMLElementTagNameMap>(tag:K,text='')=>{const node=document.createElement(tag);node.textContent=text;return node;};
 const btn=(text:string,action:()=>void)=>{const b=el('button',text);b.type='button';b.onclick=action;return b;};
 const field=(label:string,node:HTMLElement)=>{const line=el('label',label);line.append(node);return line;};
@@ -54,6 +55,11 @@ class Book {
     private crops=new Map<string,File>();
     private imports=new Map<string,{path:string;name:string}>();
     private asset:Assets=async(i,name)=>{
+        const blob=await this.originalAsset(i,name);
+        if(!blob||!this.orig.monochrome||!/^image\/(png|jpeg|webp)$/i.test(blob.type))return blob;
+        return filterImage(blob,this.life.signal);
+    };
+    private originalAsset:Assets=async(i,name)=>{
         const imported=this.imports.get(name);
         if(imported)return readAsset(this.host.fs,imported.path,imported.name);
         return this.crops.get(name)??this.input.asset(i,name);
@@ -75,6 +81,7 @@ class Book {
     constructor(private host:Target,private input:Input){
         this.metadata={...input.metadata,type:'mistake-book'};
         this.orig=new Originals(this.life.signal,this.asset,input.image);
+        this.orig.monochrome=!!input.monochrome;
         this.writer=new BookWriter(host.fs,input.sources,this.asset,this.life.signal);
         this.role=paperRole(input.sheets[0]?.name??host.path,input.sheets);
         this.rows=this.parseRows();
@@ -107,6 +114,11 @@ class Book {
         this.title.setAttribute('aria-label',t('convert.cards.bookTitle'));
         top.append(el('strong',t('convert.cards.bookTitle')),this.title,btn(t('studyMeta.title'),()=>void this.properties()),check(t('convert.cards.each'),false,v=>this.each=v),
             check(t('convert.cards.cloze'),false,v=>this.cloze=v));
+        const filter=check(t('convert.color'),this.orig.monochrome,v=>{
+            this.orig.monochrome=v;this.select(this.index);
+        });
+        filter.append(el('small',t('convert.filterMode')));
+        top.append(filter);
         this.list.className='book-questions';
         this.list.setAttribute('aria-label',t('convert.cards.select'));
 

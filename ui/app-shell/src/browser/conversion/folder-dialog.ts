@@ -79,7 +79,9 @@ class BatchDialog {
         if(this.host.study)this.mode.add(new Option(t('convert.cards.book'),'book'));
         this.title.value=(pathUtils.basename(this.host.path)||t('convert.batchRoot'))+'.md';
         this.mono.type='checkbox';
-        this.fields.append(field(t('convert.batchMode'),this.mode),field(t('convert.color'),this.mono));
+        const filter=field(t('convert.color'),this.mono);
+        filter.append(node('small',t('convert.filterMode')));
+        this.fields.append(field(t('convert.batchMode'),this.mode),filter);
         this.mode.onchange=()=>{this.describe();this.list();};
         this.title.oninput=()=>this.describe();
         this.start.hidden=false;this.start.onclick=()=>void this.run();
@@ -195,7 +197,7 @@ class BatchDialog {
         const sheets=Array.from(this.proof.pages().size?this.proof.pages():job.sheets,([page,content])=>({
             name:sources[page-1]!.name,page,content,blocks:job.layouts.get(page),failed:job.failures.has(page)}));
         const {showBook}=await import('./questions/dialog');
-        showBook({...this.host,signal:this.life.signal},{sheets,sources,asset:async(i,name)=>{
+        showBook({...this.host,signal:this.life.signal},{monochrome:this.mono.checked,sheets,sources,asset:async(i,name)=>{
             for(const n of [i,...job.pages.filter(p=>p!==i)]){const blob=await job.asset(n,name);if(blob)return blob;}
         },image:i=>folderImage(this.host.fs,sources[i-1]!,this.life.signal),done:()=>this.close()});
     }
