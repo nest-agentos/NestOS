@@ -1,8 +1,9 @@
 import {createModuleLogger,randomUUID,t} from '@nestos/common';
 import {recognitionCode} from '@nestos/ocr';
 import {pathUtils} from '@nestos/vfs-core';
-import {FolderJob,folderTarget,planFolder,type FolderPlan} from './folder';
+import {FolderJob,folderImage,folderTarget,planFolder,type FolderPlan} from './folder';
 import type {Host} from './dialog';
+import {SourcePreview} from './source-preview';
 import './dialog.css';
 
 const log=createModuleLogger('folder-conversion');
@@ -29,6 +30,10 @@ class BatchDialog {
     private operationId=randomUUID();
     private plan!:FolderPlan;
     private job?:FolderJob;
+    private ready?:Promise<boolean>;
+    private original!:SourcePreview;
+    private selected=1;
+    private results=false;
     private busy=false;
     constructor(private host:Host){}
     private get combined(){return this.mode.value==='combined';}
@@ -43,11 +48,15 @@ class BatchDialog {
         this.status.textContent=t('convert.prepare');
         const footer=node('footer');footer.append(this.cancel,this.start);
         this.bar.hidden=this.start.hidden=true;
-        this.dialog.append(node('h2',t('convert.batchTitle')),node('small',path),this.fields,
+        const controls=node('div');
+        controls.className='document-conversion__controls';
+        this.dialog.append(controls);
+        controls.append(node('h2',t('convert.batchTitle')),node('small',path),this.fields,
             node('p',t('convert.batchHelp')),this.files,this.summary,this.bar,this.status,footer);
         document.body.append(this.dialog);this.dialog.showModal();
         try {
             this.plan=await planFolder(fs,path,this.life.signal);
+            if(this.life.signal.aborted)return;
             if(!this.plan.images.length){this.status.textContent=t('convert.batchEmpty');return;}
             this.controls();
         }catch(error){this.status.textContent=t('convert.batchError')+' ('+recognitionCode(error)+')';}
@@ -61,9 +70,14 @@ class BatchDialog {
         this.title.value=(pathUtils.basename(this.host.path)||t('convert.batchRoot'))+'.md';
         this.mono.type='checkbox';
         this.fields.append(field(t('convert.batchMode'),this.mode),field(t('convert.target'),this.title),field(t('convert.color'),this.mono));
-        this.mode.onchange=()=>this.describe();
+        this.mode.onchange=()=>{this.describe();this.list();};
         this.title.oninput=()=>this.describe();
         this.start.hidden=false;this.start.onclick=()=>void this.run();
+        this.original=new SourcePreview(this.dialog,{
+            count:this.plan.images.length,name:i=>this.plan.images[i-1]!.name,
+            image:(i,signal)=>folderImage(this.host.fs,this.plan.images[i-1]!,signal),
+            onSelect:i=>{this.selected=i;this.list();},
+        },this.life.signal,this.operationId);
         this.describe();
     }
     private describe() {
@@ -76,24 +90,45 @@ class BatchDialog {
         if(this.combined && occupied.has(this.title.value.trim().toLowerCase())){
             this.status.textContent=t('convert.conflict');this.start.disabled=true;
         }
-        this.files.replaceChildren(...images.slice(0,100).map((n,index)=>{
-            const target=targets.get(index+1);
+    }
+    private list() {
+        const {images,targets}=this.plan;
+        const start=Math.floor((this.selected-1)/100)*100;
+        this.files.start=this.results?1:start+1;
+        if(this.results){
+            const rows=Array.from(this.job!.failures,([i,code])=>this.row(i,' ('+code+')'));
+            this.files.replaceChildren(...rows);
+            return;
+        }
+        this.files.replaceChildren(...images.slice(start,start+100).map((_,index)=>{
+            const i=start+index+1,target=targets.get(i);
             const output=target ? pathUtils.basename(target):t('convert.batchSkipped');
-            return node('li',this.combined?n.name:n.name+' → '+output);
+            return this.row(i,this.combined?'':' → '+output);
         }));
-        if(images.length>100)this.files.append(node('li','…'));
+    }
+    private row(i:number,suffix:string) {
+        const item=node('li'),link=node('button',this.plan.images[i-1]!.name+suffix);
+        link.type='button';
+        link.setAttribute('aria-current',String(i===this.selected));
+        link.onclick=()=>this.original.inspect(i);
+        item.append(link);
+        return item;
     }
     private async create() {
         const {ocr,fs}=this.host;
         const target=this.combined?folderTarget(this.plan,this.title.value):undefined;
         const service=await ocr.documentService();
-        if(!await service.ready())throw new Error('OCR_NO_CONNECTION');
         return new FolderJob({fs,plan:this.plan,target,monochrome:this.mono.checked,operationId:this.operationId,
-            recognize:(image,signal)=>service.recognize(image,signal,'layout')});
+            recognize:async(image,signal)=>{
+                this.ready??=service.ready();
+                if(!await this.ready)throw new Error('OCR_NO_CONNECTION');
+                return service.recognize(image,signal,'layout');
+            }});
     }
     private async run() {
         if(this.busy)return;
         const started=performance.now();
+        this.ready=undefined;
         this.busy=true;this.start.disabled=this.fields.disabled=true;
         this.cancel.textContent=t('convert.batchStop');
         let code:string|undefined;
@@ -108,27 +143,36 @@ class BatchDialog {
             await this.finish(job);
         }catch(error){
             code=recognitionCode(error);
-            this.status.textContent=t(code==='EEXIST'?'convert.conflict':'convert.batchError')+' ('+code+')';
+            this.status.textContent=t(this.message(code))+' ('+code+')';
             if(code==='EEXIST'&&!this.job?.written.size)this.job=undefined;
         }finally{
             this.busy=this.start.disabled=false;this.fields.disabled=!!this.job;
             this.cancel.textContent=t('convert.close');
-            const result=this.life.signal.aborted?'cancelled':code?'failure':'success';
+            const result=this.start.hidden?'success':this.life.signal.aborted?'cancelled':code?'failure':'success';
             log.info('folder.convert',{operation:'folder.convert',operationId:this.operationId,stage:'convert',code,result,
                 written:this.job?.written.size,failed:this.job?.failures.size,durationMs:Math.round(performance.now()-started)});
         }
+    }
+    private message(code:string) {
+        if(code==='OCR_SOURCE_CHANGED'||code==='OCR_TARGET_CHANGED')return 'convert.changed';
+        return code==='EEXIST'?'convert.conflict':'convert.batchError';
     }
     private async finish(job:FolderJob) {
         const failed=job.failures.size,saved=job.written.size,skip=this.plan.images.length-job.pages.length;
         this.bar.value=job.pages.length-failed;
         this.summary.textContent=t('convert.batchResult',{saved,failed,skip});
-        this.status.textContent=failed&&this.combined?t('convert.batchPending'):'';
-        this.files.replaceChildren(...Array.from(job.failures,([i,code])=>node('li',this.plan.images[i-1]!.name+' ('+code+')')));
+        this.status.textContent=failed&&saved?t('convert.batchPending'):'';
+        this.results=true;
+        if(failed)this.original.show(job.failures.keys().next().value!);
+        this.list();
+        if([...job.failures.values()].includes('OCR_EMPTY')){
+            this.status.append(t(this.mono.checked?'convert.emptyFilter':'convert.emptyImage'));
+        }
         this.start.hidden=!failed;
         this.start.textContent=job.pendingRequests>failed?t('convert.retrySplit',{count:job.pendingRequests}):t('convert.batchRetry');
         if(!saved || this.life.signal.aborted)return;
         try {
-            if(this.combined){await this.host.open(job.written.get(0)!);this.dialog.close();this.dialog.remove();this.life.abort();}
+            if(this.combined&&!failed){await this.host.open(job.written.get(0)!);this.dialog.close();this.dialog.remove();this.life.abort();}
             else await this.host.refresh();
         }catch{this.status.textContent=t('convert.batchRefresh');}
     }

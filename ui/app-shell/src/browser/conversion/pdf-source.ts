@@ -61,5 +61,5 @@ export async function pdfSource(file:Blob,signal:AbortSignal):Promise<PageSource
         try {return await fn(page);}
         finally {page.cleanup();}
     };
-    return {count:pdf.numPages,text:(n,only)=>use(n,p=>extract(p,only)),image:n=>use(n,p=>render(p,signal))};
+    return {count:pdf.numPages,text:(n,only)=>use(n,p=>extract(p,only)),image:(n,visit:AbortSignal=signal)=>use(n,p=>render(p,visit))};
 }

@@ -3,6 +3,8 @@ import {guessMimeType,type FSNode,type IFileSystem} from '@nestos/vfs-core';
 import {DocumentJob, pageRange, recognitionCode, type DocumentMode, type PageSource} from '@nestos/ocr';
 import type {OcrConfigurationControls} from '../../configuration/ocr-controls';
 import {checkSource,checkTarget,ConversionOutput,fileTarget,outputName} from './files';
+import {documentParts} from './partial';
+import {SourcePreview} from './source-preview';
 import './dialog.css';
 
 export interface Host {
@@ -45,12 +47,14 @@ class Conversion {
     private lifetime=new AbortController();
     private operationId=randomUUID();
     private job?:DocumentJob;
+    private ready?:Promise<boolean>;
     private output?:ConversionOutput;
     private busy=false;
     private saving=false;
     private source!:FSNode;
     private file!:Blob;
     private pages!:PageSource;
+    private original!:SourcePreview;
     private urls:string[]=[];
     private get signal(){return this.lifetime.signal;}
     private get pdf(){return this.file.type==='application/pdf';}
@@ -66,7 +70,10 @@ class Conversion {
         this.preview.setAttribute('aria-label',t('convert.preview'));
         this.figures.className='document-conversion__figures';
         this.preview.hidden=this.bar.hidden=true;
-        this.dialog.append(heading,element('small',this.host.path.split('/').pop()),field(t('convert.target'),this.title),
+        const controls=element('div');
+        controls.className='document-conversion__controls';
+        this.dialog.append(controls);
+        controls.append(heading,element('small',this.host.path.split('/').pop()),field(t('convert.target'),this.title),
             this.fields,this.advice,this.bar,this.status,this.preview,this.figures,this.actions);
         this.host.signal.addEventListener('abort',()=>this.close(),{once:true,signal:this.signal});
         document.body.append(this.dialog);
@@ -93,6 +100,10 @@ class Conversion {
         this.pages=this.pdf ? await (await import('./pdf-source')).pdfSource(this.file,signal)
             : {count:1,image:async()=>this.file};
         signal.throwIfAborted();
+        this.original=new SourcePreview(this.dialog,{
+            count:this.pages.count,image:this.pages.image,
+            name:index=>this.pdf?t('convert.page',{index}):t('convert.original'),
+        },signal,this.operationId);
         this.mono.type='checkbox';
         this.mode.onchange=()=>this.changeMode();
         if(this.pdf)this.pdfFields();
@@ -102,6 +113,10 @@ class Conversion {
     private pdfFields() {
         for(const key of ['auto','local','ocr','pdf'] as const)this.mode.add(new Option(t(`convert.${key}`),key));
         this.range.placeholder=t('convert.all');
+        this.range.onchange=()=>{
+            try {this.original.show(pageRange(this.range.value,this.pages.count)[0]!);}
+            catch { /* The submit action reports invalid ranges. */ }
+        };
         this.fields.append(field(t('convert.mode'),this.mode),field(t('convert.range',{count:this.pages.count}),this.range));
     }
     private changeMode() {
@@ -145,6 +160,7 @@ class Conversion {
     }
     private failure(stage:string,code:string) {
         if(stage==='prepare')this.buttons();
+        else if(stage==='save'&&this.job?.failed.size&&!this.output?.created)this.partialButtons(this.job);
         else if(stage==='save')this.saveButtons();
         else this.reset();
         const message=this.output?.created?'convert.partial':messages[code]??'convert.error';
@@ -162,11 +178,10 @@ class Conversion {
         const pages=pageRange(this.range.value,this.pages.count);
         await Promise.all([checkTarget(fs,fileTarget(path,this.title.value)),checkSource(fs,this.source)]);
         this.signal.throwIfAborted();
-        let ready:Promise<boolean>|undefined;
         const service=async()=>{
             const target=await ocr.documentService();
-            ready ??= target.ready();
-            if (!await ready) throw new Error('OCR_NO_CONNECTION');
+            this.ready ??= target.ready();
+            if (!await this.ready) throw new Error('OCR_NO_CONNECTION');
             this.signal.throwIfAborted();
             return target;
         };
@@ -178,39 +193,83 @@ class Conversion {
     }
     private async process() {
         const job=this.job!,total=job.options.pages.length,started=performance.now();
+        const full=job.options.mode==='pdf'&&!job.failed.size;
+        this.ready=undefined;
         this.bar.hidden=false;this.bar.max=total;
         this.bar.removeAttribute('value');
-        this.status.textContent=t('convert.sending');
-        await job.run(this.signal,page=>{
-            this.bar.value=job.completed.size;
-            this.status.textContent=t('convert.working',{done:job.completed.size,total,page});
-        });
+        this.status.textContent=full?t('convert.sending'):t('convert.prepare');
+        this.preview.readOnly=true;
+        try {
+            await job.run(this.signal,page=>{
+                this.bar.value=job.completed.size;
+                this.status.textContent=t('convert.working',{done:job.completed.size,total,page});
+            });
+        } catch(error) {
+            this.signal.throwIfAborted();
+            if(!full)throw error;
+            for(const page of job.options.pages)job.failed.set(page,recognitionCode(error));
+        }
         this.signal.throwIfAborted();
         this.bar.value=job.completed.size;
+        this.output=new ConversionOutput(await documentParts(job,this.signal),this.operationId);
+        this.signal.throwIfAborted();
+        this.review(this.output);
         if (job.failed.size) return this.incomplete(job,started);
-        this.output=new ConversionOutput(job.result(),this.operationId);
-        this.fields.hidden=true;this.advice.textContent=t('convert.preview');
+        this.original.show(job.options.pages[0]!);
+        this.advice.textContent=t('convert.preview');
         this.status.textContent=t('convert.review',{count:total,figures:this.output.figures.size});
-        this.preview.hidden=false;this.preview.value=this.output.markdown;
-        for (const file of this.output.figures.values()){
+        this.saveButtons();
+    }
+    private review(output:ConversionOutput) {
+        this.cleanupUrls();
+        this.fields.hidden=true;
+        this.preview.hidden=false;this.preview.value=output.markdown;
+        for (const file of output.figures.values()){
             const img=element('img');img.loading='lazy';img.alt=file.name;
             img.src=URL.createObjectURL(file);this.urls.push(img.src);this.figures.append(img);
         }
-        this.saveButtons();
     }
     private incomplete(job:DocumentJob,started:number) {
-        const failed=Array.from(job.failed,([page,code])=>page+' ('+code+')');
-        const code=job.failed.values().next().value!;
-        this.status.textContent=t('convert.failed')+' '+failed.join(', ')+' '+t(messages[code]??'convert.error');
+        const [first,code]=job.failed.entries().next().value!;
+        this.original.show(first);
+        this.status.textContent=t('convert.failed',{count:job.completed.size});
+        const failed=Array.from(job.failed,([page,reason])=>{
+            const label=this.pdf?t('convert.page',{index:page}):this.source.name;
+            const row=element('span');
+            const key=this.failureHint(job,reason);
+            row.append(button(label,()=>this.original.inspect(page)),' ',t(key)+' ('+reason+')');
+            return row;
+        });
+        this.status.append(...failed);
         log.warn('document.convert',{operation:'document.convert',operationId:this.operationId,stage:'pages',result:'partial',code,failed:failed.length,durationMs:Math.round(performance.now()-started)});
-        const retry=button(t(job.options.mode==='pdf'?'convert.retryPdf':'convert.retry'),()=>void this.run('retry',()=>this.process()));
-        if ([...job.failed.values()].includes('OCR_TRUNCATED'))retry.textContent=t('convert.retrySplit',{count:job.pendingRequests});
-        retry.hidden=job.options.mode==='local';
-        this.buttons(button(t('convert.back'),()=>this.reset()),retry);
+        this.partialButtons(job);
+    }
+    private partialButtons(job:DocumentJob){
+        const code=job.failed.values().next().value;
+        this.advice.textContent=t(job.options.mode==='local'?'convert.keepLocal':'convert.keep');
+        const retry=this.retryButton(job);
+        const save=button(t('convert.save'),()=>void this.run('save',()=>this.save()));
+        this.buttons(button(t('convert.restart'),()=>this.reset()),save,retry);
         if(code==='OCR_NO_CONNECTION'||code==='OCR_FAILED')this.configButton();
     }
+    private retryButton(job:DocumentJob) {
+        const mode=job.options.mode;
+        const title=mode==='local'?'convert.retryLocal':mode==='pdf'?'convert.retryPdf':'convert.retry';
+        const retry=button(t(title),()=>void this.run('retry',async()=>{
+            if(mode==='local'||mode==='pdf')job.options.mode='ocr';
+            await this.process();
+        }));
+        if ([...job.failed.values()].includes('OCR_TRUNCATED'))retry.textContent=t('convert.retrySplit',{count:job.pendingRequests});
+        return retry;
+    }
+    private failureHint(job:DocumentJob,reason:string):LocaleKey {
+        if(reason!=='OCR_EMPTY')return messages[reason]??'convert.error';
+        if(job.options.mode==='local')return 'convert.emptyLocal';
+        if(job.options.monochrome)return 'convert.emptyFilter';
+        return this.pdf?'convert.emptyPage':'convert.emptyImage';
+    }
     private saveButtons() {
-        this.preview.readOnly=!!this.output?.created;
+        this.preview.readOnly=!!this.output?.created||!!this.job?.failed.size;
         const back=button(t('convert.back'),()=>this.reset());
         back.hidden=!!this.output?.created;
         this.buttons(back,button(t('convert.save'),()=>void this.run('save',()=>this.save())));

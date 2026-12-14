@@ -1,6 +1,7 @@
 import {getLocale} from '@nestos/common';
 import {DocumentJob,recognitionCode,type Part} from '@nestos/ocr';
 import {guessMimeType,pathUtils,type IFileSystem,type FSNode} from '@nestos/vfs-core';
+import {pageParts} from './partial';
 import {imagePath} from './entry';
 import {checkSource,checkTarget,ConversionOutput,fileTarget,outputName} from './files';
 
@@ -30,6 +31,13 @@ export async function planFolder(fs:IFileSystem,path:string,signal:AbortSignal):
     return {path,images,targets,skipped,occupied};
 }
 
+export async function folderImage(fs:IFileSystem,node:FSNode,signal:AbortSignal) {
+    await checkSource(fs,node);
+    signal.throwIfAborted();
+    const bytes=await fs.driver.readContent(node.path,{encoding:'binary',signal});
+    return new Blob([bytes],{type:/\.avif$/i.test(node.name)?'image/avif':guessMimeType(node.name)});
+}
+
 interface Options {
     fs:IFileSystem; plan:FolderPlan; target?:string; operationId:string; monochrome:boolean;
     recognize(image:Blob,signal:AbortSignal):Promise<string>;
@@ -37,6 +45,8 @@ interface Options {
 
 export class FolderJob {
     private readonly outputs=new Map<number,ConversionOutput>();
+    private readonly drafts=new Map<number,ConversionOutput>();
+    private readonly parts=new Map<number,Part[]>();
     private readonly jobs=new Map<number,DocumentJob>();
     readonly written=new Map<number,string>();
     readonly failures=new Map<number,string>();
@@ -51,7 +61,7 @@ export class FolderJob {
         if (!job) {
             const {plan,monochrome,recognize}=this.options;
             job=new DocumentJob({mode:'ocr',monochrome,pages:[i],recognize,
-                source:{count:plan.images.length,image:n=>this.read(n)}});
+                source:{count:plan.images.length,image:n=>folderImage(this.options.fs,plan.images[n-1]!,this.active)}});
             this.jobs.set(i,job);
         }
         return job;
@@ -61,49 +71,61 @@ export class FolderJob {
         for(const job of this.jobs.values())count+=job.pendingRequests;
         return count;
     }
-    private async read(i:number) {
-        const {fs,plan}=this.options,node=plan.images[i-1]!;
-        await checkSource(fs,node);
-        const bytes=await fs.driver.readContent(node.path,{encoding:'binary',signal:this.active});
-        return new Blob([bytes],{type:/\.avif$/i.test(node.name)?'image/avif':guessMimeType(node.name)});
-    }
-    private async write(index:number,source:FSNode|FSNode[],path:string,parts:()=>Part[]) {
-        const {fs,operationId}=this.options;
-        const output=this.outputs.get(index)??new ConversionOutput(parts(),operationId+'-'+index);
+    private async write(index:number,source:FSNode|FSNode[],path:string,partial:boolean) {
+        const {fs,operationId}=this.options,prior=this.drafts.get(index);
+        const parts=index===0?this.combined():this.parts.get(index)!;
+        const output=this.outputs.get(index)??new ConversionOutput(parts,operationId+'-'+index);
         this.outputs.set(index,output);
-        const receipt=await output.save(fs,source,path,output.markdown,this.active);
+        const receipt=prior?await output.amend(fs,source,prior,this.active)
+            :await output.save(fs,source,path,output.markdown,this.active);
         this.written.set(index,receipt);
         this.outputs.delete(index);
+        if(partial)this.drafts.set(index,output);
+        else this.drafts.delete(index);
     }
     private combined():Part[] {
         return this.pages.flatMap(i=>{
             const name=this.options.plan.images[i-1]!.name.replace(/[\r\n]/g,' ').replace(/[^\p{L}\p{N} ._-]/gu,'_');
-            return ['## '+name,...this.task(i).result()];
+            return ['## '+name,...this.parts.get(i)!];
         });
     }
     private async convert(i:number) {
-        const {plan,target}=this.options,job=this.task(i);
-        await job.run(this.active,()=>{});
-        if(job.failed.size) throw new Error(job.failed.get(i));
-        if(target)return;
-        await this.write(i,plan.images[i-1]!,plan.targets.get(i)!,()=>job.result());
+        const {fs,plan,target}=this.options,job=this.task(i);
+        if(!this.outputs.has(i)){
+            await this.drafts.get(i)?.verify(fs);
+            await job.run(this.active,()=>{});
+            this.parts.set(i,await pageParts(job,i,this.active));
+        }
+        if(!target){
+            await this.write(i,plan.images[i-1]!,plan.targets.get(i)!,job.failed.size>0);
+            this.parts.delete(i);
+        }
+        if(job.failed.size)throw new Error(job.failed.get(i));
         this.jobs.delete(i);
     }
-    async run(signal:AbortSignal,progress:(i:number,done:number)=>void) {
-        const {fs,target,plan}=this.options;
-        this.active=signal;
-        if(target&&!this.outputs.has(0))await checkTarget(fs,target);
+    private async scan(progress:(i:number,done:number)=>void) {
         let done=0;
         for(const i of this.pages) {
-            signal.throwIfAborted();
-            if(this.written.has(i)){done++;continue;}
+            this.active.throwIfAborted();
+            if(!this.failures.has(i)&&(this.written.has(i)||this.parts.has(i))){done++;continue;}
             progress(i,done);
             try {
                 await this.convert(i);
                 this.failures.delete(i);done++;
-            } catch(error){signal.throwIfAborted();this.failures.set(i,recognitionCode(error));}
+            } catch(error){this.active.throwIfAborted();this.failures.set(i,recognitionCode(error));}
         }
-        if(target&&!this.failures.size&&!this.written.size)await this.write(0,plan.images,target,()=>this.combined());
+    }
+    async run(signal:AbortSignal,progress:(i:number,done:number)=>void) {
+        const {fs,target,plan}=this.options;
+        this.active=signal;
+        signal.throwIfAborted();
+        if(target&&!this.outputs.has(0)){
+            const prior=this.drafts.get(0);
+            if(prior)await prior.verify(fs);
+            else await checkTarget(fs,target);
+        }
+        if(!this.outputs.has(0))await this.scan(progress);
+        if(target&&this.parts.size===this.pages.length)await this.write(0,plan.images,target,this.failures.size>0);
     }
 }
 

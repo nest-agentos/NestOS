@@ -67,3 +67,62 @@ it('continues remaining attachments after a partial save without recreating the 
     expect(put).toHaveBeenCalledTimes(2);
     expect(create).toHaveBeenCalledOnce();
 });
+
+it('saves successful pages around a local scan and keeps its image in the target assetdir without OCR',async()=>{
+    const {DocumentJob}=await import('@nestos/ocr');
+    const {documentParts}=await import('../src/browser/conversion/partial');
+    const {fs,source,target,signal}=await fixture();
+    const recognize=vi.fn(),image=vi.fn(async()=>new Blob(['scan'],{type:'image/png'}));
+    const job=new DocumentJob({mode:'local',pages:[1,2,3],recognize,
+        source:{count:3,text:async n=>n===2?'':'page '+n,image}});
+    await job.run(signal,()=>{});
+    const result=new ConversionOutput(await documentParts(job,signal),'draft');
+    await result.save(fs,source,target,result.markdown,signal);
+    expect(result.markdown).toMatch(/page 1[\s\S]*OCR_EMPTY[\s\S]*@asset\/draft-original-2.png[\s\S]*page 3/);
+    expect(await fs.meta.assets.getAssetDirPath(target)).toBe('/中文/_试卷.v1.md');
+    expect(await fs.meta.assets.listAssets(target)).toEqual(['draft-original-2.png']);
+    expect(image).toHaveBeenCalledExactlyOnceWith(2);
+    expect(recognize).not.toHaveBeenCalled();
+    expect(job.failed.get(2)).toBe('OCR_EMPTY');
+});
+
+it('never amends an edited draft or uploads replacement assets over it',async()=>{
+    const {fs,source,target,signal}=await fixture();
+    const prior=new ConversionOutput(['incomplete'],'id');
+    await prior.save(fs,source,target,prior.markdown,signal);
+    await fs.driver.writeContent(target,'hand edited');
+    const next=new ConversionOutput([new File(['x'],'new.png')],'id');
+    await expect(next.amend(fs,source,prior,signal)).rejects.toThrow('OCR_SOURCE_CHANGED');
+    expect(await fs.driver.readContent(target,{encoding:'utf-8'})).toBe('hand edited');
+    expect(await fs.meta.assets.listAssets(target)).toEqual([]);
+});
+
+it.each([true,false])('persists failed originals and retries just that image (combined=%s)',async combined=>{
+    const {DocumentJob}=await import('@nestos/ocr');
+    const {FolderJob,planFolder}=await import('../src/browser/conversion/folder');
+    const {fs,signal}=await fixture();
+    for(const name of ['1.png','2.png','3.png'])await fs.driver.createFile({name,parentPath:'/中文',content:'image'});
+    const plan=await planFolder(fs,'/中文',signal),path=combined?'/中文/中文.md':'/中文/2.md';
+    const calls:number[]=[];
+    const run=vi.spyOn(DocumentJob.prototype,'run').mockImplementation(async function(this:InstanceType<typeof DocumentJob>){
+        const i=this.options.pages[0]!;
+        calls.push(i);
+        if(i===2&&calls.length===2){this.failed.set(i,'OCR_EMPTY');return;}
+        this.failed.clear();
+        this.completed.set(i,['success '+i,new File(['crop'],'fig-'+i+'.png')]);
+    });
+    try{
+        const job=new FolderJob({fs,plan,target:combined?path:undefined,operationId:'op',monochrome:false,recognize:vi.fn()});
+        await job.run(signal,()=>{});
+        expect(await fs.driver.readContent(path,{encoding:'utf-8'})).toContain('OCR_EMPTY');
+        expect(await fs.meta.assets.getAssetDirPath(path)).toBe(combined?'/中文/_中文.md':'/中文/_2.md');
+        const put=vi.spyOn(fs.meta.assets,'putAsset');
+        await job.run(signal,()=>{});
+        expect(put).toHaveBeenCalledOnce();
+        expect(calls).toEqual([1,2,3,2]);
+        expect(job.failures.size).toBe(0);
+        const result=await fs.driver.readContent(path,{encoding:'utf-8'});
+        expect(result).toContain('success 2');
+        expect(result).not.toContain('OCR_EMPTY');
+    }finally{run.mockRestore();}
+});

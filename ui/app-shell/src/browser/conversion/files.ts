@@ -58,6 +58,10 @@ export class ConversionOutput {
         } else await checkSource(fs,this.created);
         const path=this.created.path;
         if (path!==target) throw new Error('OCR_TARGET_CHANGED');
+        await this.putFigures(fs,path,content,signal);
+        return path;
+    }
+    private async putFigures(fs:IFileSystem,path:string,content:string,signal:AbortSignal) {
         for (const [name,file] of this.figures) {
             signal.throwIfAborted();
             if (content.includes('@asset/'+name)) {
@@ -66,6 +70,28 @@ export class ConversionOutput {
             }
             this.figures.delete(name);
         }
+    }
+    async verify(fs:IFileSystem) {
+        if(!this.created)throw new Error('OCR_INCOMPLETE');
+        const {path}=this.created;
+        const [,text]=await Promise.all([checkSource(fs,this.created),fs.driver.readContent(path,{encoding:'utf-8'})]);
+        if(text!==this.markdown)throw new Error('OCR_TARGET_CHANGED');
+    }
+    /** Only amend a partial document created by this operation, never a user edit. */
+    async amend(fs:IFileSystem,source:FSNode|FSNode[],prior:ConversionOutput,signal:AbortSignal) {
+        await Promise.all([prior.verify(fs),checkSources(fs,source)]);
+        const {path,version,revision}=prior.created!;
+        for(const name of this.figures.keys()){
+            if(prior.markdown.includes('@asset/'+name+')'))this.figures.delete(name);
+        }
+        await this.putFigures(fs,path,this.markdown,signal);
+        signal.throwIfAborted();
+        if(prior.markdown!==this.markdown){
+            await fs.driver.writeContent(path,this.markdown,{expectedVersion:version,ifRevision:revision});
+        }
+        const current=await fs.driver.getNode(path);
+        if(!current)throw new Error('OCR_TARGET_CHANGED');
+        this.created=current;
         return path;
     }
 }
