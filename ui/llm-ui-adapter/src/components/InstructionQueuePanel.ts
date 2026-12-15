@@ -13,10 +13,10 @@ export class InstructionQueuePanel {
     private readonly view: InstructionQueueView;
     private queue?: Projection;
     constructor(element: HTMLElement, commands: ICommandBus, private readonly sessionId: string,
-        private readonly isCurrent: () => boolean = () => true, initial?: Projection) {
+        private readonly isCurrent: () => boolean = () => true, initial?: Projection, layout?: 'inline' | 'popover') {
         const project = (queue: Projection): InstructionQueueSnapshot => this.project(queue);
         this.view = new InstructionQueueView(element, {
-            ownerId: sessionId, locale: getLocale(), initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue, removeIcon: CHAT_ICONS.delete,
+            ownerId: sessionId, locale: getLocale(), layout, initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue, removeIcon: CHAT_ICONS.delete,
             edit: edit => this.execute('edit', () => commands.execute<Projection>(SessionCommand.EditInstructionQueue, this.edit(edit)), project),
             read: () => this.execute('read', () => commands.execute<Projection>(SessionCommand.GetInstructionQueue), project),
             labels: instructionQueueLabels(), attentionAfterMs: 30 * 60 * 1000, executionControl: true,

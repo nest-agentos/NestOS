@@ -37,13 +37,13 @@ async function editNativeQueue(edit: ConversationQueueEdit, execute: (action: ()
 
 /** The host owns queue actions; the independent view owns editing and its lifecycle. */
 export function nativeQueueToolbar(queue: NativeQueuePort | undefined, options: ImageChatOptions) {
-    if (!queue) return {mount: options.mountToolbar, messageActions: options.messageActions, setActive(_value: boolean) {}};
+    if (!queue) return {mount: options.mountToolbar, mountHeader: options.mountHeader, messageActions: options.messageActions, setActive(_value: boolean) {}};
     let active = true;
     const updates = new Set<() => void>();
-    const mount: NonNullable<ImageChatOptions['mountToolbar']> = (root, context) => {
-        const borrowed = options.mountToolbar?.(root, context);
-        const element = document.createElement('section'); root.append(element);
-        const panel = new NativeInstructionQueuePanel(element, queue, async () => {});
+    const mountHeader: NonNullable<ImageChatOptions['mountHeader']> = (root, context) => {
+        const borrowed = options.mountHeader?.(root, context);
+        const element = document.createElement('section'); (context.header?.primary ?? root).prepend(element);
+        const panel = new NativeInstructionQueuePanel(element, queue, async () => {}, 'popover');
         const update = () => {
             const state = queue.snapshot(); if (state) panel.update(state);
             panel.setReadOnly(!active || !state?.canQueue);
@@ -52,7 +52,7 @@ export function nativeQueueToolbar(queue: NativeQueuePort | undefined, options: 
         return {update: state => {borrowed?.update?.(state); update();},
             destroy: async () => {updates.delete(update); panel.destroy(); await borrowed?.destroy();}};
     };
-    return {mount, messageActions: queueMessageActions(queue, options.messageActions, () => active),
+    return {mount: options.mountToolbar, mountHeader, messageActions: queueMessageActions(queue, options.messageActions, () => active),
         setActive(value: boolean) {active = value; for (const update of updates) update();}};
 }
 

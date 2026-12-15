@@ -312,6 +312,7 @@ function prepareNativeView(binding: NativeBinding, options: ImageChatOptions): C
     };
     const images = prepareImageChatOptions({...options, resolveSubmissionMode: draft => binding.resolveSubmissionMode(draft.selection), source: binding.source, actions: binding.actions, operations: binding.operations,
         messageActions: queue.messageActions,
+        mountHeader: queue.mountHeader,
         renderers: {...options.renderers, 'native-command-output': renderer},
         mountToolbar: nativeToolbar(binding, {...options, mountToolbar: queue.mount}, repairs, notices)}, options.images ?? binding.images);
     return {...images, setActive: value => {

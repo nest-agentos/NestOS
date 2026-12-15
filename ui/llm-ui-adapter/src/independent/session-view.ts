@@ -46,7 +46,7 @@ function prepare(binding: Binding, options: ImageChatOptions): Parameters<typeof
                 await borrowed?.destroy();
             }};
     } : options.mountComposerMenu;
-    const images = prepareImageChatOptions({...options, mountToolbar, mountComposerMenu,
+    const images = prepareImageChatOptions({...options, mountHeader: queue.mountHeader, mountToolbar, mountComposerMenu,
         onDraftChange: draft => {picker?.updateDraft(draft); independent?.update(); options.onDraftChange?.(draft);},
         renderers: {...options.renderers, [flowNodeDocumentPart]: flowNodeDocumentRenderer,
             ...(calls ? {[independentCallPart]: calls.renderer} : {}), ...(binding.outputsRenderer ? {[messageOutputsPart]: binding.outputsRenderer} : {})},

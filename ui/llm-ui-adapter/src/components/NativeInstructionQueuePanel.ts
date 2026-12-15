@@ -10,7 +10,7 @@ export class NativeInstructionQueuePanel {
     private readonly view: InstructionQueueView;
     private readOnly = false;
     constructor(element: HTMLElement, controls: Pick<ConversationControls, 'read' | 'editInstructionQueue'>,
-        show: (snapshot: ConversationSnapshot) => Promise<void>) {
+        show: (snapshot: ConversationSnapshot) => Promise<void>, layout?: 'inline' | 'popover') {
         const apply = async (snapshot: ConversationSnapshot): Promise<InstructionQueueSnapshot> => {
             await show(snapshot);
             const queue = this.project(snapshot);
@@ -18,7 +18,7 @@ export class NativeInstructionQueuePanel {
             return queue;
         };
         this.view = new InstructionQueueView(element, {
-            ownerId: 'native', locale: getLocale(), initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue,
+            ownerId: 'native', locale: getLocale(), layout, initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue,
             removeIcon: CHAT_ICONS.delete, labels: instructionQueueLabels(), replaceErrors: [NATIVE_COMMAND_CHANGED],
             onDiagnostic: event => { if (event.result === 'failure') log.warn('chat.native.queue.ui', event); else log.info('chat.native.queue.ui', event); },
             read: async () => apply(await controls.read()),
