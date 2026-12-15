@@ -1,6 +1,7 @@
 import {sha256HexSync} from '@nestos/common';
 import {bindLocalApplicationServices} from '../host/application-services';
-import {batchGroups,batchView,inspectBatch,runAnalysisBatch,type BatchPlan,type AnalysisHost} from '../session/analysis-batch';
+import {batchGroups,observedBatch,inspectBatch,runAnalysisBatch,type BatchPlan,type AnalysisHost} from '../session/analysis-batch';
+import {verifyShard} from '../session/analysis-boundary';
 import {deny,requireScope,type ResourceContext,type ResourceRead} from './contracts';
 import {readSource,readSourceFile} from './sources';
 import {immutableState,trackAnalysis,type Input} from './state';
@@ -34,11 +35,18 @@ export async function freezeFiles(context:ResourceContext, id:string, read:Resou
     return {...snapshot,selected:snapshot.items.length};
 }
 
+function pins(context:ResourceContext, snapshot:Snapshot) {
+    const {userId,sessionId,branch,filesRevision}=context;
+    const members=snapshot.items.map(item=>sha256HexSync(JSON.stringify([item.path,item.revision])));
+    const snapshotDigest=sha256HexSync(JSON.stringify(['files.v1',userId,sessionId,branch,filesRevision,snapshot.collectionId,members]));
+    return {members,snapshotDigest};
+}
 function planFor(context:ResourceContext, id:string, input:Input, snapshot:Snapshot):BatchPlan {
     const {userId:owner,sessionId,branch}=context;
     const batchSize=Number(input.batchSize??5);
-    const digest=sha256HexSync(JSON.stringify([snapshot.collectionId,batchSize,input.prompt]));
-    return {owner,sessionId,branch,batchId:'sb-'+id.slice(4),taskId:id,sourceId:snapshot.collectionId,
+    const frozen=pins(context,snapshot);
+    const digest=sha256HexSync(JSON.stringify([snapshot.collectionId,batchSize,input.prompt,frozen.snapshotDigest]));
+    return {...frozen,owner,sessionId,branch,batchId:'sb-'+id.slice(4),taskId:id,sourceId:snapshot.collectionId,
         digest,batchSize,total:snapshot.items.length,concurrency:Number(input.maxConcurrency??5),retryOf:input.retryOf as string|undefined};
 }
 async function priorGroups(context:ResourceContext, plan:BatchPlan) {
@@ -58,6 +66,7 @@ function fileHost(context:ResourceContext, signal:AbortSignal, snapshot:Snapshot
         bindChild:(child,title)=>runtime.superadmin!.bindResourceChild(userId,sessionId,branch,child,title),
         progress:async()=>{},
         async material(group,abort) {
+            verifyShard(pins(context,snapshot),group);
             const rows=[];
             for(const item of snapshot.items.slice(group.offset,group.offset+group.count)) {
                 abort.throwIfAborted();
@@ -97,9 +106,5 @@ export async function fileStatus(context:ResourceContext, plan:BatchPlan, name:s
         return {batchId:plan.batchId,status:'cancellation_requested'};
     }
     const groups=await batchGroups(store,plan);
-    if (!stop) for(const group of groups) {
-        if(group.state==='pending')group.state='cancelled';
-        if(group.state==='analyzing')group.state='unknown';
-    }
-    return batchView(plan,groups,name==='session_results');
+    return observedBatch(plan,groups,name==='session_results',!stop,!stop&&!!await store.load(cancelKey(plan.batchId)));
 }

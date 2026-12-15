@@ -51,11 +51,15 @@ export function immutableState(context: ResourceContext) {
     return {load, create, authorize: context.verify};
 }
 
-export function trackAnalysis(context: ResourceContext): import('../session/analysis-batch').AnalysisTracking {
+type Tracking=import('../session/analysis-batch').AnalysisTracking;
+export function trackAnalysis(context: ResourceContext & Tracking): Tracking {
     return {
-        async onPlan({taskId, batchId}) {
+        onBatchProgress:context.onBatchProgress,
+        async onPlan(plan) {
+            const {taskId,batchId}=plan;
             const saved = await immutableState(context).create('batch.index.' + taskId, batchId);
             if (saved !== batchId) deny('SESSION_BATCH_CONFLICT');
+            await context.onPlan?.(plan);
         },
         async onChild({taskId, batchId}, child) {
             await context.auditChild?.(taskId, batchId, child);

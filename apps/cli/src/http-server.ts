@@ -13,7 +13,7 @@ export async function startHttpServer(address: string, options: CommandOptions):
     const {runHttpHost} = await import('@nestos/node-host/http');
     const {host, port} = parseHttpAddress(address);
     const args = ['--root', resolveProfileRoot(options.profile), '--host', host, '--port', String(port)];
-    for (const [flag, value] of [['--auth-dir', options.authDir], ['--cert-dir', options.certDir], ['--audit-file', options.auditFile], ['--static', options.staticDir]])
+    for (const [flag, value] of [['--auth-mode', options.authMode], ['--users-dir', options.usersDir], ['--auth-dir', options.authDir], ['--cert-dir', options.certDir], ['--audit-file', options.auditFile], ['--static', options.staticDir]])
         if (value) args.push(flag!, value);
     await runHttpHost(args, fileURLToPath(new URL('../../http-app/dist/', import.meta.url)), 'cli');
 }

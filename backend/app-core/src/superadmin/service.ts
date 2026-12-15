@@ -65,6 +65,7 @@ import { SuperadminScheduler } from './scheduler';
 import { SuperadminStore, type SuperadminSessionBinding } from './store';
 import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, SUPERADMIN_WRITE_TOOL_IDS } from './tools';
 import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit';
+import {latestAnalysis} from './analysis-progress';
 import type {SuperadminAuditEntry} from './host-port';
 import {containsLegacyProjectContent, mailBodyTaskIds} from './model-data';
 import {MAIL_BODY_TOOL, MAIL_MATERIAL_TOOL, MATERIAL_REPORT_TOOL, readNoteActivity, type NoteActivityQuery, type MailArchiveRequest,
@@ -400,6 +401,16 @@ export class SuperadminService implements SuperadminPort {
         if (!isSuperadminSessionFolder(manifest.folder) || manifest.currentBranch !== branch || manifest.archivedAt !== undefined)
             throw new FSError('EACCES', 'Resource branch is unavailable');
         await this.authorizer.require({capability: operate ? 'operate' : 'view', sessionId, operation:'mcp.session'});
+    }
+
+    notifyAnalysisProgress(sessionId: string) {this.emit('analysis',sessionId);}
+
+    async readAnalysisProgress(sessionId: string, branch: string) {
+        const actor = this.hostPort.actorId;
+        await this.requireResourceSession(actor, sessionId, branch, false);
+        const result = await latestAnalysis(this.deps.kernel, sessionId, actor, branch);
+        if (result) await this.requireResourceSession(actor, sessionId, branch, false);
+        return result;
     }
 
     async prepareResourceJournal(actor: string, sessionId: string, branch: string) {

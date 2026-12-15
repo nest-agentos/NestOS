@@ -4,6 +4,7 @@ import {openDecisionProposal, ResourcesView} from './ResourcesView';
 import {bindConfirmationCards, confirmationStatus, decisionReviewTarget, renderConfirmationCard} from './ConfirmationCard';
 import {SchedulesView} from './SchedulesView';
 import {ViewRefresh} from '../lifecycle/view-refresh';
+import {analysisProgress} from './analysis-progress';
 
 const log = createModuleLogger('superadmin-confirmations');
 
@@ -49,7 +50,7 @@ export async function setManagementArchive(port: SuperadminPort, sessionId: stri
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
-    report: (error: unknown) => void, {initial, isActive}: {initial?: PendingConfirmationRecord[]; isActive?: () => boolean} = {}) {
+    report: (error: unknown) => void, {initial, isActive,branch}: {initial?: PendingConfirmationRecord[]; isActive?: () => boolean;branch?:string} = {}) {
     const canAct = (record: PendingConfirmationRecord) => options.canOperate && (record.sessionId ?? null) === sessionId;
     const {dock, render} = confirmationDock(canAct, canAct);
     host.prepend(dock);
@@ -75,13 +76,17 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
             if (!closed && dock.isConnected && (isActive?.() ?? !dock.closest('[hidden], [inert]'))) await options.openApprovedDecision?.(url);
         },
         onDiscuss: record => discussDecision(options, record, canAct(record), () => !closed, upsert), onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
+    const progress=sessionId&&branch&&options.port.readAnalysisProgress
+        ? analysisProgress(host,sessionId,()=>options.port.readAnalysisProgress!(sessionId,branch),isActive) : undefined;
     const listen = (event: SuperadminChangeEvent) => {
+        progress?.invalidate(event);
         if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
     };
     const stop = options.observe?.(listen) ?? options.port.onChange(listen);
+    progress?.start();
     if (initial) render(records);
     else void refresh.flush();
-    return {upsert, close: () => {closed = true; void refresh.close(); stop(); release(); dock.remove();}};
+    return {upsert, close: () => {closed = true; void refresh.close(); stop(); release();progress?.close();dock.remove();}};
 }
 
 async function requestDecisionReview(port: SuperadminPort, record: PendingConfirmationRecord, records: readonly PendingConfirmationRecord[], allowed: boolean) {

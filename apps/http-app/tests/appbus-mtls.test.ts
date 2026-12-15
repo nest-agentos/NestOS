@@ -30,6 +30,7 @@ beforeAll(async () => {
 
 async function startFixture() {
   return startHost({
+    authMode: 'single-user-dev',
     root: path.join(temp, 'server'),
     sidecar: path.join(temp, 'meta.sqlite'),
     authDir: path.join(temp, 'auth'),

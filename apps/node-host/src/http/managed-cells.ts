@@ -193,6 +193,36 @@ export class ManagedCells {
         return {...request, access: 'none' as const};
     }
 
+    async proxySource(userId:string, localId:string, mounts:ProjectRemoteMountService, nativeProfileId?:string) {
+        const current=()=>mounts.list(localId).find(m=>m.at==='/'&&m.managed==='active');
+        const root=current();
+        if (!root?.serverId || !root.serverProjectId || root.serverProjectRevision===undefined
+            || nativeProfileId && (!root.capabilities?.sessionControl || !root.harnessProfileIds?.includes(nativeProfileId)))
+            throw new FSError('EACCES','Managed Cells project required');
+        const {serverId,serverProjectId:projectId,serverProjectRevision:revision}=root;
+        if(nativeProfileId)this.admitHarness?.(userId,serverId,nativeProfileId);
+        const mapping=this.identities.mapping(userId,serverId);
+        const {remote,connection}=await this.connection(userId,root);
+        if(!mapping.dedicated||!remote.readManagedProject||connection.anonymous)throw new FSError('EACCES','Dedicated mapping required');
+        const {project}=await remote.readManagedProject(mapping.connectionId,serverId,projectId);
+        if(project.id!==projectId||project.revision!==revision||project.authorization?.principalId!==mapping.principalId
+            ||project.authorization?.revision!==mapping.authorizationRevision)
+            throw new FSError('EACCES','Cells project changed');
+        const verify=async()=>{
+            if(nativeProfileId)this.admitHarness?.(userId,serverId,nativeProfileId);
+            const candidate=current();
+            if(!candidate||JSON.stringify(candidate)!==JSON.stringify(root)||!this.identities.mapping(userId,serverId).dedicated)
+                throw new FSError('EACCES','Proxy mapping changed');
+            const active=await this.connection(userId,candidate);
+            if(active.connection.endpoint!==connection.endpoint||active.connection.credentialRef!==connection.credentialRef)
+                throw new FSError('EACCES','Proxy connection changed');
+        };
+        return {serverId,projectId,revision,principalId:mapping.principalId,authorizationRevision:mapping.authorizationRevision,
+            username:connection.username,endpoint:connection.endpoint,verify,
+            watch:(close:()=>void)=>watchProxy(this.identities,serverId,mounts,remote,verify,close),
+            credential:()=>remote.managedCredential!(connection.credentialRef)};
+    }
+
     private async connection(userId: string, mount: ProjectRemoteMount) {
         if (!this.serverAllowed(userId, mount.serverId!)) throw new FSError('EACCES', 'Cells project is outside the assigned VMM');
         const mapping = this.identities.mapping(userId, mount.serverId!);
@@ -205,6 +235,16 @@ export class ManagedCells {
         const connection = remote.managedConnection(mapping.connectionId, mount.serverId!, mapping.principalId, mapping.authorizationRevision);
         return {remote, connection};
     }
+}
+
+function watchProxy(identities:CellsIdentities,serverId:string,mounts:ProjectRemoteMountService,
+    admin:ProjectRemoteMountService,verify:()=>Promise<void>,close:()=>void) {
+    let active=true;
+    const check=()=>{void verify().catch(()=>{if(active)close();});};
+    const stop=identities.onChange(id=>{if(serverId===id)check();});
+    const sources=[...new Set([mounts,admin])];
+    const unsubscribe=sources.map(service=>service.onChange(change=>{if(change?.kind!=='status')check();}));
+    return ()=>{active=false;stop();for(const off of unsubscribe)off();};
 }
 
 function ownedProject(project: RemoteProject, userId: string): boolean {

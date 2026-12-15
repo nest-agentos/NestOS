@@ -1,3 +1,4 @@
+import {initializeAuthRoot} from '@nestos/node-host/http';
 import {afterAll, beforeAll, expect, it} from 'vitest';
 import {Agent} from 'node:https';
 import {connect} from 'node:http2';
@@ -18,12 +19,13 @@ beforeAll(async () => {
     certs = path.join(temp, 'certs'); const staticDir = path.join(temp, 'ui');
     await mkdir(staticDir); await writeFile(path.join(staticDir, 'index.html'), 'fixture');
     await createCertificates(certs, ['127.0.0.1']);
+    await initializeAuthRoot({root:path.join(temp, 'root'), usersDir:path.join(temp, 'users')});
     admin = await authenticatedFetch(certs);
     await start();
 }, 30_000);
 
 async function start(passwordLoginPort?: number) {
-    host = await startHost({root: path.join(temp, 'root'), sidecar: path.join(temp, 'sidecar'), authDir: path.join(temp, 'auth'),
+    host = await startHost({authMode: 'multi-user', root: path.join(temp, 'root'), sidecar: path.join(temp, 'sidecar'), authDir: path.join(temp, 'auth'),
         usersDir: path.join(temp, 'users'), staticDir: path.join(temp, 'ui'), auditFile: path.join(temp, 'audit.jsonl'),
         certificates: await loadCertificates(certs), passwordLogin: true, passwordLoginPort, passwordLoginAddresses: ['127.0.0.1'], port: 0, host: '127.0.0.1', backlog: 32});
     url = 'https://127.0.0.1:' + (host.server.address() as {port: number}).port;

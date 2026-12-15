@@ -25,7 +25,7 @@ async function options(): Promise<HttpHostOptions> {
     await mkdir(staticDir, { recursive: true }); await writeFile(path.join(staticDir, 'index.html'), '<title>Ready</title>');
     const socket = createServer(); await new Promise<void>(resolve => socket.listen(0, '127.0.0.1', resolve));
     const port = (socket.address() as { port: number }).port; await new Promise<void>(resolve => socket.close(() => resolve()));
-    return { root, sidecar: path.join(root, '_meta'), certificates, staticDir, port, host: '127.0.0.1', backlog: 32,
+    return { authMode: 'single-user-dev', root, sidecar: path.join(root, '_meta'), certificates, staticDir, port, host: '127.0.0.1', backlog: 32,
         auditFile: path.join(directory, path.basename(root) + '.jsonl'), authDir: path.join(directory, path.basename(root) + '-auth') };
 }
 function connected(port: number): Promise<boolean> {

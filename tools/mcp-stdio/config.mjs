@@ -1,3 +1,4 @@
+import {createPrivateKey} from 'node:crypto';
 import {constants} from 'node:fs';
 import {open} from 'node:fs/promises';
 import {isAbsolute} from 'node:path';
@@ -6,7 +7,8 @@ import {createSecureContext} from 'node:tls';
 const fields = ['origin', 'caFile', 'certFile', 'keyFile', 'tokenFile'];
 
 function destination(config) {
-    if (Object.keys(config).length !== fields.length || !fields.every(k => typeof config[k] === 'string'))
+    const allowed = config.instanceKeyFile === undefined ? fields : [...fields, 'instanceKeyFile'];
+    if (Object.keys(config).length !== allowed.length || !allowed.every(k => typeof config[k] === 'string'))
         throw new Error('MCP_CONFIG_FIELDS');
     if (!/^https:\/\/(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]{1,5})?\/?$/i.test(config.origin))
         throw new Error('MCP_CONFIG_ORIGIN');
@@ -40,5 +42,8 @@ export async function loadConfig(path, makeContext = createSecureContext) {
     const token = raw.toString().replace(/\r?\n$/, '');
     if (!/^nmg_[a-zA-Z0-9_-]{43}$/.test(token)) throw new Error('MCP_CONFIG_TOKEN');
     const secureContext = makeContext({ca, cert, key, minVersion: 'TLSv1.2'});
-    return {...host, secureContext, token};
+    if (!config.instanceKeyFile) return {...host, secureContext, token};
+    const instanceKey = createPrivateKey(await privateFile(config.instanceKeyFile, 4096));
+    if (instanceKey.asymmetricKeyType !== 'ed25519') throw new Error('MCP_INSTANCE_KEY');
+    return {...host, secureContext, token, instanceKey};
 }

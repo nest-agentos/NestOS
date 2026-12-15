@@ -3,8 +3,9 @@ import {resourceRead, rootList, validateInput} from './catalog';
 import {deny, requireScope, type ResourceContext} from './contracts';
 import {readSource, sourceFilesRevision} from './sources';
 import {claim, prepareJournal, immutableState, operationKey, type Input} from './state';
-import {analyzeFiles, fileStatus, freezeFiles} from './files';
-import {mailAnalysis, mailCommand, readMail} from './mail';
+import {fileStatus, freezeFiles} from './files';
+import {mailCommand, readMail} from './mail';
+import {liveProgress,startAnalysis} from './analysis-tasks';
 import {propose, receipt} from './proposals';
 import type {ApplicationRuntime} from '../runtime/create-application-runtime';
 
@@ -39,8 +40,10 @@ async function batchStatus(context:ResourceContext,id:string,name:string,input:I
         : await store.load('batch.index.'+operationKey(context,input.sourceOperationId));
     if (!batchId) deny('SESSION_BATCH_NOT_FOUND');
     const plan=await inspectBatch(store,batchId,context.userId,context.sessionId,context.branch);
+    requireScope(context,plan.sourceId.startsWith('fc-')?'files.read':'mail.read');
+    const progress=liveProgress(context,plan);
+    if(name==='operation_status'&&progress)return progress;
     if (plan.sourceId.startsWith('fc-')) return fileStatus(context,plan,name);
-    requireScope(context,'mail.read');
     const tool=name==='operation_cancel'?'session_cancel':name==='session_results'?'session_results':'session_status';
     return mailCommand(context,id)(tool,{batchId});
 }
@@ -54,16 +57,6 @@ async function status(context:ResourceContext,id:string,name:string,args:Input) 
     }
     return batchStatus(context,id,name,args);
 }
-const active=new WeakSet<ResourceContext['runtime']>();
-async function analyze(context:ResourceContext,id:string,input:Input) {
-    requireScope(context,'analysis.run');
-    if (active.has(context.runtime)) deny('SESSION_BATCH_BUSY');
-    active.add(context.runtime);
-    try {
-        return await (String(input.collectionId).startsWith('fc-')
-            ? analyzeFiles(context,id,input) : mailAnalysis(context,id,input));
-    } finally {active.delete(context.runtime);}
-}
 async function execute(context:ResourceContext, id:string, name:string, input:Input) {
     const {operationId,...args}=input;
     switch(name) {
@@ -71,7 +64,7 @@ async function execute(context:ResourceContext, id:string, name:string, input:In
         case 'collection_filter': return mailCommand(context,id)('mail_filter',args);
         case 'collection_diff': return mailCommand(context,id)('collection_compare',args);
         case 'fs_read_many': return mailCommand(context,id)('collection_read',{limit:4,...args});
-        case 'session_batch': return analyze(context,id,input);
+        case 'session_batch': return startAnalysis(context,id,input);
         case 'session_results': case 'operation_cancel': case 'operation_status':
             return status(context,id,name,args);
         case 'operation_receipt': return receipt(context,args.requestId);

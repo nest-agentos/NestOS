@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { execFile, execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import { promisify } from 'node:util';
-import { pinSnapshotManifests, hostArguments, hostEnvironment, runtimePaths, releaseDirectory, releasesRoot, verifyRelease, runtimeLog, freezeWorkspaceDependencies, sourceFingerprint, copySource, copyNativeRuntimes } from '../httpd-runtime.mjs';
+import { pinSnapshotManifests, hostArguments, hostEnvironment, runtimePaths, releaseDirectory, releasesRoot, verifyRelease, runtimeLog, freezeWorkspaceDependencies, sourceFingerprint, copySource, copyNativeRuntimes, requiredHttpAuth } from '../httpd-runtime.mjs';
 import {captureSourceGuard} from '../httpd-build.mjs';
 
 test('deployment retains native runtime files and rejects incompatible package builds', t => {
@@ -115,12 +115,37 @@ test('redirects both httpd logs without moving config and preserves an explicit 
         }
     }
 });
+function writeEntry(directory, source = requiredHttpAuth) {
+    mkdirSync(path.join(directory, 'server'), {recursive: true});
+    const file = path.join('server', 'main.js');
+    writeFileSync(path.join(directory, file), source);
+    return {file, sha256: createHash('sha256').update(source).digest('hex')};
+}
+test('requires the explicit authentication protocol in both the manifest and hashed entry', t => {
+    const directory = mkdtempSync(path.join(tmpdir(), 'httpd-auth-manifest-'));
+    t.after(() => rmSync(directory, {recursive: true, force: true}));
+    const record = (entry, httpAuthProtocol) => writeFileSync(path.join(directory, 'release.json'), JSON.stringify({
+        nodeMajor: Number(process.versions.node.split('.')[0]), files: [entry], httpAuthProtocol
+    }));
+    const rejected = () => assert.throws(() => verifyRelease(directory), {code: 'HTTPD_AUTH_PROTOCOL_REQUIRED'});
+    record(writeEntry(directory, 'legacy'), requiredHttpAuth);
+    rejected();
+    const valid = writeEntry(directory);
+    record(valid);
+    rejected();
+    record(valid, 'nestos-http-explicit-auth-v2');
+    rejected();
+    record(valid, requiredHttpAuth);
+    assert.equal(verifyRelease(directory).httpAuthProtocol, requiredHttpAuth);
+    writeEntry(directory, 'legacy');
+    assert.throws(() => verifyRelease(directory), /changed/);
+});
 test('rejects modified release bytes and path traversal before startup', () => {
     const directory = mkdtempSync(path.join(tmpdir(), 'httpd-manifest-'));
     try {
         writeFileSync(path.join(directory, 'server.js'), 'original');
         writeFileSync(path.join(directory, 'release.json'), JSON.stringify({ nodeMajor: Number(process.versions.node.split('.')[0]),
-            files: [{ file: 'server.js', sha256: createHash('sha256').update('original').digest('hex') }] }));
+            httpAuthProtocol: requiredHttpAuth, files: [writeEntry(directory), { file: 'server.js', sha256: createHash('sha256').update('original').digest('hex') }] }));
         assert.ok(verifyRelease(directory)); writeFileSync(path.join(directory, 'server.js'), 'development edit');
         assert.throws(() => verifyRelease(directory), /changed/);
         for (const id of ['../escape', '/absolute', '..', 'a/b']) assert.throws(() => releaseDirectory(directory, id));
@@ -138,7 +163,7 @@ test('verifies the bundled Channel against the HTTP release revisions', t => {
         writeFileSync(path.join(directory, 'channel/build.json'), metadata);
         const build = {file: 'channel/build.json', sha256: createHash('sha256').update(metadata).digest('hex')};
         writeFileSync(path.join(directory, 'release.json'), JSON.stringify({commit, channelRevision, dirty: false,
-            files: includeHost ? [host, build] : [build], nodeMajor: Number(process.versions.node.split('.')[0])}));
+            httpAuthProtocol: requiredHttpAuth, files: [writeEntry(directory), ...(includeHost ? [host, build] : [build])], nodeMajor: Number(process.versions.node.split('.')[0])}));
     };
     write(channelRevision);
     assert.equal(verifyRelease(directory).channelRevision, channelRevision);

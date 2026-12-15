@@ -4,7 +4,7 @@ import {readFile,writeFile,rename} from 'node:fs/promises';
 import {randomUUID} from 'node:crypto';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {hostArguments,hostEnvironment,runtimePaths,runtimeLog,releaseDirectory,verifyRelease} from './httpd-runtime.mjs';
+import {hostArguments,hostEnvironment,runtimePaths,runtimeLog,releaseDirectory,verifyRelease,requiredHttpAuth} from './httpd-runtime.mjs';
 import {processIdentity,runningHttpd,registerHttpd,unregisterHttpd,stopHttpd,lifecycleLog} from './httpd-process.mjs';
 import {readLaunch,changeLaunch,launcherAlive,requestLaunch,requestFingerprint,waitLaunch,pause,launchFailure} from './httpd-launch-state.mjs';
 import {cleanHealthyRelease,pinSharedReleases,sharedReleaseLease} from './httpd-retention.mjs';
@@ -106,8 +106,9 @@ export async function runLauncher(root,releases,args,cold){
     const releaseLease=sharedReleaseLease(root,releases);
     try{return await superviseReleases(root,releases,args,cold);}finally{releaseLease();}
 }
-async function superviseReleases(root,releases,args,cold){
+async function claimLauncher(root,releases,args,cold){
     const identity=await processIdentity(process.pid,false);
+    identity.httpAuthProtocol=requiredHttpAuth;
     await changeLaunch(root,'release',async old=>{
         if(await launcherAlive(old))throw launchFailure('HTTPD_ALREADY_RUNNING');
         if(cold)return coldLaunchState(root,releases,old,identity,cold);
@@ -118,6 +119,10 @@ async function superviseReleases(root,releases,args,cold){
             desiredState:old?.operation&&!terminal.has(old.operation.phase)?old.desiredState:'running',currentRelease:old?.desiredState==='running'?old.currentRelease:await selected(releases),
             lastLauncherExit:previousLauncherExit(old),launcher:identity,launcherStartedAt:Date.now(),receipts:old?.receipts??{},restarts:fresh?0:old?.restarts??0,healthyAt:fresh?undefined:old?.healthyAt};
     });
+    return identity;
+}
+async function superviseReleases(root,releases,args,cold){
+    const identity=await claimLauncher(root,releases,args,cold);
     const initial=await readLaunch(root,'release'),diagnostics=installProcessDiagnostics({role:'launcher',mode:'release',version:initial.currentRelease,serviceId:initial.serviceId});
     let failure;
     const stop=signal=>{diagnostics.signal(signal);void changeLaunch(root,'release',old=>({...old,desiredState:'stopped'})).catch(error=>diagnostics.log({stage:'launcher.stop',result:'failure',code:'HTTPD_STOP_INTENT_FAILED',...processErrorMetadata(error)}));};
@@ -125,10 +130,18 @@ async function superviseReleases(root,releases,args,cold){
     try{const probe=launchHealth(root,initial.args,'release');
         if(initial.desiredState==='running'&&(!initial.operation||terminal.has(initial.operation.phase))&&await alive(initial.child)){
             pinSharedReleases(root,releases,[initial.childRelease]);
+            verifyRelease(releaseDirectory(releases,initial.childRelease));
             if(await probe(initial.childRelease))await cleanHealthyRelease(root,releases,initial.childRelease);
         }
         await loop(root,releases,probe,diagnostics);}
-    catch(error){failure=error;throw error;}
+    catch(error){
+        failure=error;
+        if(error.code==='HTTPD_AUTH_PROTOCOL_REQUIRED'){
+            await stopChild(root,releases);
+            await changeLaunch(root,'release',state=>({...state,desiredState:'stopped'}));
+        }
+        throw error;
+    }
     finally{process.off('SIGTERM',stop);process.off('SIGINT',stop);await releaseLauncher(root,identity,diagnostics,failure);}
 }
 async function restartChild(root,releases,state,probe){
@@ -177,11 +190,12 @@ async function runOperation(root,releases,operation,probe){
         if(operation.previous&&operation.phase!=='rollback'&&(!await alive(current.child)||current.childRelease!==operation.previous)){
             await updateOperation(root,operation.id,{phase:'rollback',code});return;
         }
-        if(operation.action==='start'){
+        if(operation.action==='start'||operation.phase==='rollback'){
             await stopChild(root,releases);
             await changeLaunch(root,'release',old=>old.operation?.id===operation.id?{...old,desiredState:'stopped'}:old);
         }
-        await finish(root,operation.id,'failure',code);
+        const blocked=operation.phase==='rollback'&&code==='HTTPD_AUTH_PROTOCOL_REQUIRED';
+        await finish(root,operation.id,'failure',blocked?'HTTPD_ROLLBACK_AUTH_PROTOCOL_REQUIRED':code);
     }
 }
 export async function launcherCommand(root,releases,command,args){
@@ -197,6 +211,7 @@ export async function launcherCommand(root,releases,command,args){
         const hosts=await runningHttpd(root,'release',releases),previous=hosts[0];
         if(command==='restart'&&previous){
             const previousId=path.relative(releases,previous.entry).split(path.sep)[0],target=await selected(releases);
+            verifyRelease(releaseDirectory(releases,target));
             await changeLaunch(root,'release',old=>({...old,schema:1,root:path.resolve(root),mode:'release',serviceId:old?.serviceId??'httpd-'+randomUUID(),args:previous.args,desiredState:'running',currentRelease:previousId,receipts:old?.receipts??{},restarts:0}));
             const seeded=await readLaunch(root,'release');await requestLaunch(root,'release',{operationId:randomUUID(),action:'switch',targetRelease:target,expectedCurrent:previousId,serviceId:seeded.serviceId});
         }
@@ -209,11 +224,20 @@ export async function launcherCommand(root,releases,command,args){
         await stopHttpd(root,'release',releases,{timeoutMs,force:args.includes('--force')});
         if(command==='restart')return runLauncher(root,releases,previous?.args??[]);return;
     }
-    if(command!=='stop')launchHealth(root,state.args,'release');
+    return activeCommand({root,releases,command,args,state,value,timeoutMs});
+}
+async function activeCommand({root,releases,command,args,state,value,timeoutMs}){
+    if(command!=='stop'){
+        if(state.launcher.httpAuthProtocol!==requiredHttpAuth)throw launchFailure('HTTPD_LAUNCHER_UPGRADE_REQUIRED');
+        launchHealth(root,state.args,'release');
+    }
     const target=command==='stop'?undefined:command==='switch'?args[0]:await selected(releases);if(target)verifyRelease(releaseDirectory(releases,target));
     const operationId=value('--operation-id')??randomUUID();if(!/^[\w-]{1,128}$/.test(operationId))throw launchFailure('HTTPD_OPERATION_INVALID');
     await requestLaunch(root,'release',{operationId,action:command==='stop'?'stop':'switch',targetRelease:target,expectedCurrent:value('--expected-current')??state.currentRelease,serviceId:value('--service-id')??state.serviceId},
-        target?()=>accessSync(path.join(releaseDirectory(releases,target),'server/main.js')):undefined);
+        target?current=>{
+            if(current.launcher?.httpAuthProtocol!==requiredHttpAuth)throw launchFailure('HTTPD_LAUNCHER_UPGRADE_REQUIRED');
+            accessSync(path.join(releaseDirectory(releases,target),'server/main.js'));
+        }:undefined);
     if(args.includes('--force'))await stopHttpd(root,'release',releases,{timeoutMs,force:true});
     const receipt=await waitLaunch(root,'release',operationId,timeoutMs);
     // Launchers started before retention support return the original receipt format.

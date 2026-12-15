@@ -230,3 +230,28 @@ it('fails closed for legacy grants without a verified certificate lifetime', asy
     await expect(restored.acquire(alice, token)).rejects.toMatchObject(refused);
     await restored.close();
 });
+
+it('attenuates child grants, shares budgets and revokes retained workers across restarts',async()=>{
+    const f=await fixture();
+    await f.enable('alice');
+    const root=await f.issue(alice,{ttlSeconds:300,scopes:['mail.list','mail.read']});
+    const parentId=root.grant.id;
+    for(const change of [{scopes:['analysis.run']},{branch:'other'},{ttlSeconds:3600},
+        {disclosure:'sensitive',instanceKey:'b'.repeat(43)}]){
+        await expect(f.issue(alice,{parentId,...change})).rejects.toMatchObject(refused);
+    }
+    const paired=await f.issue(alice,{ttlSeconds:300,instanceKey:'b'.repeat(43)});
+    await expect(f.issue(alice,{parentId:paired.grant.id})).rejects.toMatchObject(refused);
+    const child=await f.issue(alice,{parentId});
+    const request=await f.grants.acquire(alice,child.token);
+    const task=await request.retain();
+    request.dispose();
+    expect(task.budgetId).toBe(parentId);
+    await task.verify();
+    await f.grants.manage(alice,{action:'revoke',id:parentId},session);
+    expect(task.signal.aborted).toBe(true);
+    task.dispose();
+    const restored=await f.open();
+    await expect(restored.acquire(alice,child.token)).rejects.toMatchObject(refused);
+    await restored.close();
+});

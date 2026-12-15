@@ -34,8 +34,14 @@ interface ParsedArgs {
 async function main(argv: string[]): Promise<number> {
     const parsed = parseArgs(argv);
     recordRuntimeDiagnostic('command.start', { command: parsed.options.http ? 'http' : parsed.options.prompt ? 'prompt' : parsed.command ?? 'help' });
-    if (parsed.options.connect && (parsed.options.http || parsed.options.profile || parsed.options.setHome || parsed.options.authDir || parsed.options.certDir || parsed.options.staticDir || parsed.options.auditFile)) throw new Error('--connect cannot be combined with local hosting/profile options');
+    if (parsed.options.connect && (parsed.options.http || parsed.options.profile || parsed.options.setHome || parsed.options.authMode || parsed.options.usersDir || parsed.options.authDir || parsed.options.certDir || parsed.options.staticDir || parsed.options.auditFile)) throw new Error('--connect cannot be combined with local hosting/profile options');
     if (parsed.options.connect && parsed.options.prompt) throw new Error('--connect uses session send or conversation send, not the standalone prompt runner');
+    if (parsed.command === 'approve') {
+        const {locateApproval} = await import('./approval-locator');
+        const result = await locateApproval(parsed.positional, parsed.options);
+        process.stdout.write(JSON.stringify(result) + '\n');
+        return 3;
+    }
     // Explicit hosting uses the same application server as httpd.
     if (parsed.options.http) {
         await startHttpServer(parsed.options.http, parsed.options);
@@ -102,6 +108,8 @@ export function parseArgs(argv: string[]): ParsedArgs {
         else if (arg === '--client-cert') options.clientCert = required(rest[++index], 'client certificate');
         else if (arg === '--client-key') options.clientKey = required(rest[++index], 'client key');
         else if (arg === '--ca-cert') options.caCert = required(rest[++index], 'CA certificate');
+        else if (arg === '--auth-mode') options.authMode = required(rest[++index], 'authentication mode');
+        else if (arg === '--users-dir') options.usersDir = required(rest[++index], 'user directory');
         else if (arg === '--auth-dir') options.authDir = required(rest[++index], 'authorization directory');
         else if (arg === '--cert-dir') options.certDir = required(rest[++index], 'server certificate directory');
         else if (arg === '--static') options.staticDir = required(rest[++index], 'static UI directory');
@@ -193,6 +201,7 @@ function help(): string {
         `  nestos conversation recover <project-id> <profile-id> <session-id> <instruction-id> <revision> <operation-id>\n` +
         `  nestos conversation show|send|rename|branches|fork|reconcile|interrupt <project-id> <profile-id> <session-id> [text/name]\n` +
         `  nestos connection list | mcp list | task show|events|cancel <session-id> <task-id>\n` +
+        `  nestos approve <confirmationCode> --connect <https-origin>  仅查找待确认操作，须在工作台独立登录并确认\n` +
         `  --connect https://host:2000 --client-cert file --client-key file --ca-cert file\n` +
         `  nestos validate [-f nestos.yml] [--offline]\n` +
         `  nestos run [-f nestos.yml] [--headless] [--json] [--sandbox native|oci]\n` +
@@ -216,6 +225,7 @@ function help(): string {
         `  nestos memory list|create|inspect|grant|revoke|delete|audit [id] [incarnation] [session] [--profile root] [--value JSON]\n\n` +
         `选项：\n` +
         `  --profile <name>    desktop（默认，共享 ~/.config/nestos）或显式数据根路径\n` +
+        `  --auth-mode multi-user --users-dir <dir> 或 --auth-mode single-user-dev（仅回环地址）\n` +
         `  -d, --http <addr>   启动 HTTP 版 NestOS UI（[ip:]port，默认 127.0.0.1）\n` +
         `  --connect <url>     应用命令连接 HTTPS httpd；默认直接启动本地运行时，不监听端口\n` +
         `  --follow            应用 session send 等待执行结果并输出事件 JSONL\n` +

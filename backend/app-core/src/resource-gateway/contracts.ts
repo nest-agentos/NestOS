@@ -12,6 +12,8 @@ export interface ResourceContext {
     readonly revision: number;
     readonly filesRevision?: number;
     readonly signal: AbortSignal;
+    readonly disclosure?: 'metadata' | 'sensitive';
+    retainTask?(): Promise<{signal: AbortSignal; verify(): Promise<void>; dispose(): void}>;
     readonly scopes: readonly string[];
     auditChild?(operationId: string, batchId: string, childSessionId: string): Promise<void>;
     verify(): Promise<void>;

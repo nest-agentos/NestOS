@@ -131,7 +131,8 @@ it('applies identical session and resource boundaries to URI reads and explicit 
     const {token} = await issue();
     const metadata = '/sessions/' + sessionId + '/metadata.json';
     const result = await rpc(token, 'resources/read', {uri: 'nestos://' + metadata});
-    expect(result.body).toContain('Private supervisor title');
+    expect(result.json().result.contents[0].text).toContain(sessionId);
+    expect(result.body).not.toContain('Private supervisor title');
     for (const path of ['/mail', '/sessions/unrelated/metadata.json', '/sessions/../mail', '/.nestos', '/sessions/%2e%2e']) {
         const response = await rpc(token, 'resources/read', {uri: 'nestos://' + path});
         expect(response.json()).toMatchObject({id: 1, error: {code: -32002}});
@@ -185,8 +186,10 @@ it('records malformed identifiers without storing client-supplied text or select
     const input = {path: '/sessions', operationId: 'private identifier with spaces'};
     const response = await rpc(token, 'tools/call', {name: 'fs_query', arguments: input});
     expect(response.json().result.isError).toBe(true);
+    const details={reasonCode:'INVALID_OPERATION_ID',deniedLayer:'input'};
+    expect(JSON.parse(response.json().result.content[0].text)).toMatchObject(details);
     expect(events).toContainEqual(expect.objectContaining({event: 'mcp.operation', grantId: grant.id,
-        userId: 'admin', stage: 'validate', code: 'INVALID_OPERATION_ID'}));
+        userId: 'admin', stage: 'validate', code: 'INVALID_OPERATION_ID',...details}));
     expect(JSON.stringify(events)).not.toContain(input.operationId);
 });
 
@@ -204,9 +207,68 @@ it('requires domain read consent for each archive capability and exposes no dele
         expect(names).toEqual(expect.arrayContaining(['fs_archive','fs_restore','operation_status','operation_receipt']));
         expect(names).not.toContain('fs_delete');
         const name=domain==='mail'?'fs_query':'fs_list', path=domain==='mail'?'/mail':'/'+domain+'s';
-        const result=await rpc(token,'tools/call',{name,arguments:{path,view:'archived'}});
+        const result=await rpc(token,'tools/call',{name,arguments:{path,view:'archived',...(domain==='mail'&&{operationId:'archive-selection'})}});
         const reply=result.json().result;
         if (domain==='swarm') expect(JSON.parse(reply.content[0].text)).toEqual({code:'RESOURCE_UNAVAILABLE'});
         else expect(reply.isError).toBeUndefined();
     }
 });
+
+it('requires one-time possession of the paired instance key and signs exactly the submitted bytes',async()=>{
+    const {generateKeyPairSync,sign}=await import('node:crypto');
+    const {publicKey,privateKey}=generateKeyPairSync('ed25519');
+    const instanceKey=publicKey.export({format:'jwk'}).x;
+    const issued=await post('/api/mcp/grants',{...issueBody(),disclosure:'sensitive',instanceKey});
+    const token=issued.json().token;
+    const body={jsonrpc:'2.0',id:4,method:'resources/read',params:{uri:'nestos:///sessions/'+sessionId+'/metadata.json'}};
+    const send=(proof='')=>post('/api/mcp',body,{authorization:'Bearer '+token+proof});
+    const challenge=await send();
+    expect(challenge.statusCode).toBe(401);
+    const {nonce}=challenge.json();
+    const proof=(bytes:string)=>'.'+nonce+'.'+sign(null,Buffer.from('nestos-mcp-v1\n'+nonce+'\n'+bytes),privateKey).toString('base64url');
+    const signed=proof(JSON.stringify(body));
+    expect((await send(signed)).body).toContain('Private supervisor title');
+    expect((await send(signed)).statusCode).toBe(401);
+    expect((await send(proof('{}'))).statusCode).toBe(401);
+    expect(JSON.stringify(events)).not.toContain(nonce);
+});
+
+it('refuses additional actor fields on the JSON-RPC envelope and on closed method parameters',async()=>{
+    const {token}=await issue();
+    const first=await post('/api/mcp',{jsonrpc:'2.0',id:1,method:'tools/list',userId:'alice'},{authorization:'Bearer '+token});
+    expect(first.json().error.code).toBe(-32600);
+    expect((await rpc(token,'resources/list',{ownerId:'alice'})).json().error.code).toBe(-32602);
+});
+
+it('holds mail body bytes for a separate approval, rejects changed digests and consumes one read',async()=>{
+    const {generateKeyPairSync,sign,randomUUID}=await import('node:crypto');
+    const {workspaceRoot}=await import('@nestos/app-contracts');
+    const archive=await runtime.vfs.openFileSystem(workspaceRoot('emails'));
+    await archive.driver.createFile({parentPath:'/test',recursive:true,name:'private.email',content:'Subject: A\n\nprotected text'});
+    const keys=generateKeyPairSync('ed25519');
+    const instanceKey=keys.publicKey.export({format:'jwk'}).x;
+    const issued=await post('/api/mcp/grants',{...issueBody(),scopes:['mail.list','mail.read'],disclosure:'sensitive',instanceKey});
+    const {token,grant}=issued.json();
+    const send=async(name:string,args:object)=>{
+        const body={jsonrpc:'2.0',id:1,method:'tools/call',params:{name,arguments:args}};
+        const {nonce}=(await post('/api/mcp',body,{authorization:'Bearer '+token})).json();
+        const signature=sign(null,Buffer.from('nestos-mcp-v1\n'+nonce+'\n'+JSON.stringify(body)),keys.privateKey);
+        const out=await post('/api/mcp',body,{authorization:'Bearer '+token+'.'+nonce+'.'+signature.toString('base64url')});
+        return JSON.parse(out.json().result.content[0].text);
+    };
+    const {collectionId}=await send('fs_query',{path:'/mail',limit:1,operationId:'select'});
+    const read=()=>send('fs_read',{path:'/mail/collections/'+collectionId+'/0/body'});
+    const pending=await read();
+    expect(pending.status).toBe('pending_disclosure');
+    const list=(await post('/api/mcp/grants',{action:'list'})).json();
+    const [review]=list.grants.find((item:{id:string})=>item.id===grant.id).releases;
+    expect(JSON.stringify(review)).not.toContain('protected text');
+    expect(review.resource).toBe('/mail/collections/'+collectionId+'/0/body');
+    const approve=(digest:string)=>post('/api/mcp/grants',{action:'release',operationId:randomUUID(),id:pending.releaseId,grantId:grant.id,digest});
+    expect((await approve('0'.repeat(64))).statusCode).toBe(403);
+    expect((await approve(review.digest)).statusCode).toBe(200);
+    expect(JSON.stringify(await read())).toContain('protected text');
+    expect((await approve(review.digest)).statusCode).toBe(403);
+    expect((await read()).status).toBe('pending_disclosure');
+    expect(JSON.stringify(events)).not.toContain('protected text');
+},20000);

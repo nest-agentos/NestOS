@@ -11,6 +11,8 @@ export { ViewApi } from './view-api';
 export { AppBusApi, isAppBusRoute } from './appbus-api';
 export { options } from './options';
 export { ViewNotifications } from './view-notifications';
+export {initializeAuthRoot} from './auth-setup';
+export {HTTP_AUTH_PROTOCOL} from './auth-root';
 export { startHost } from './start-host';
 export type { HttpHostOptions } from './start-host';
 export { createCertificates } from './create-certificates';

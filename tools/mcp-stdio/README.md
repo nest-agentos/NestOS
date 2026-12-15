@@ -35,6 +35,14 @@
 
 配置仅在启动时读取。更换授权时，在工作台撤销旧授权，安全替换令牌文件，再重启对应代理。只停止代理不会撤销授权。不要将令牌写进命令行、聊天记录、环境变量或客户端配置。
 
+## 配对到具体实例
+
+在受保护的代理账号下运行 `node tools/mcp-stdio/pair.mjs /etc/nestos/mcp/alice/instance.pem`。命令独占创建权限为 `0600` 的 Ed25519 私钥，只打印公钥。将公钥填入工作台的客户端授权面板，核对登录证书、会话、范围和期限后签发。上例 JSON 增加 `"instanceKeyFile": "/etc/nestos/mcp/alice/instance.pem"`。未配对的授权省略该字段。
+
+每次请求由宿主返回 30 秒一次性挑战。代理签署挑战与原请求字节并在同一来源提交，旧签名不能重放。轮换时先撤销旧授权，使用新路径重新生成密钥并签发。若同一 OS 身份的其他进程能读私钥，单凭配对无法隔离它们。高敏读取须另行确认，详见[外发与接入](../../doc/design/resource-mcp.md)。
+
+同目录的 `tunnel-key.mjs` 仅供服务管理员在 NestOS 宿主离线登记 Cells 隧道。它与本地代理私钥、用户证书和授权令牌分别保管。
+
 ## 协议与限制
 
 - stdin 和 stdout 每行一条 UTF-8 JSON-RPC 2.0 消息。客户端先发 `initialize`，再发 `notifications/initialized`。通知收到 HTTP 202 时无输出。支持多个并行请求，按 JSON-RPC ID 匹配返回结果。

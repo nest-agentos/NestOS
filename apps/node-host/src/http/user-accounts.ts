@@ -209,3 +209,5 @@ async function load(file: string): Promise<Catalog> {
         throw error;
     }
 }
+
+export {catalog as accountsCatalog};

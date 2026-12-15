@@ -25,7 +25,7 @@ async function fixture(route = 'toolbox/' + encodeURIComponent('/connections/rec
     document.body.replaceWith(document.importNode(html.body, true));
     const directory = await mkdtemp(path.join(tmpdir(), 'nestos-toolbox-recovery-')); releases.push(() => rm(directory, {recursive: true, force: true}));
     const certificates = path.join(directory, 'certs'); await createCertificates(certificates, ['127.0.0.1']);
-    const options = {root: path.join(directory, 'data'), sidecar: path.join(directory, 'meta'), authDir: path.join(directory, 'auth'),
+    const options = {authMode: 'single-user-dev' as const, root: path.join(directory, 'data'), sidecar: path.join(directory, 'meta'), authDir: path.join(directory, 'auth'),
         auditFile: path.join(directory, 'audit.jsonl'), certificates: await loadCertificates(certificates), staticDir: directory, host: '127.0.0.1', port: 0, backlog: 32};
     let host = await startHost(options); options.port = (host.server.address() as {port: number}).port; releases.push(() => host.close());
     const auth = await authenticatedFetch(certificates); releases.push(() => auth.close());

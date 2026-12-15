@@ -1,6 +1,6 @@
 # NestOS HTTP app
 
-Node.js 提供受双向 TLS 保护的应用能力服务，默认持有一套 Session/Kernel/LLM Runtime；配置 `http.usersDir` 或显式 `--users-dir` 时每用户一套。浏览器仅装配 UI、应用端口适配器与视图状态。Node.js >=22.13；初始化证书需要 OpenSSL。
+Node.js 提供受双向 TLS 保护的应用能力服务，生产环境显式选择 `multi-user`，按用户隔离 Session/Kernel/LLM Runtime。浏览器仅装配 UI、应用端口适配器与视图状态。Node.js >=22.13；初始化证书需要 OpenSSL。
 
 ```text
 Browser + client certificate + shared AppShell
@@ -8,7 +8,7 @@ Browser + client certificate + shared AppShell
   → ViewApi + application facade → app-core Runtime → LocalFS + SQLite
 ```
 
-多用户在启动目录的 `nestos.json` 配置 `http.usersDir` 和 `http.mtls.clients`，登记证书指纹对应的 `userId`，仍强制 mTLS；命令行 `--users-dir` 可覆盖目录。推荐 `rootDir=/srv/nestos`、`http.usersDir=/srv/nestos/home`，公共配置位于 `/srv/nestos/etc`。公共定义只保留一份，由 admin 维护；每用户完整数据包位于 `home/<userId>`，内部状态、索引与私有授权收在 `.nestos`。旧 admin 数据可用 `--import-legacy-root` 离线导入，详见 [多用户配置与迁移](../../doc/http-app.md#mtls-多用户与可迁移-home)。
+多用户在启动目录的 `nestos.json` 配置 `http.authMode` 为 `multi-user`，并指定 `http.usersDir` 和 `http.mtls.clients`，登记证书指纹对应的 `userId`，仍强制 mTLS；命令行 `--users-dir` 可覆盖目录。推荐 `rootDir=/srv/nestos`、`http.usersDir=/srv/nestos/home`，公共配置位于 `/srv/nestos/etc`。公共定义只保留一份，由 admin 维护；每用户完整数据包位于 `home/<userId>`，内部状态、索引与私有授权收在 `.nestos`。旧 admin 数据可用 `--import-legacy-root` 离线导入，详见 [多用户配置与迁移](../../doc/http-app.md#mtls-多用户与可迁移-home)。
 
 完整复用 Web/Tauri 的工作区和编辑器，包括工具箱、设置、数字分身和 Flow。浏览器不再通过原始存储 API 创建执行 Runtime；详细边界和验收见 [HTTP 应用宿主](../../doc/http-app.md)。
 
@@ -19,7 +19,8 @@ Browser + client certificate + shared AppShell
 ```bash
 npm install -g nestos@0.1.0
 nestos init-certs --cert-host 192.168.31.10
-nestos httpd
+nestos httpd --auth-mode multi-user --users-dir /srv/nestos/home --auth-setup init
+nestos httpd --auth-mode multi-user --users-dir /srv/nestos/home
 ```
 
 首次交互终端直接启动且证书目录不存在时，会询问是否生成并填写访问 IP/DNS；非交互启动给出初始化命令，不阻塞等待。已有目录不覆盖。
@@ -55,9 +56,11 @@ nestos httpd
 
 不导入 CA 时浏览器不能信任服务器；不导入客户端身份时无法连接。CA 私钥 `ca.key` 不用于浏览器导入，应妥善保管。客户端私钥和导入包只交给获准访问该个人数据的设备。
 
-从仓库根启动：
+新安装配置好 `http.authMode`、用户目录与证书后，从仓库根执行以下命令。旧安装按[迁移步骤](../../doc/http-app.md#mtls-多用户与可迁移-home)先预演和迁移。
 
 ```bash
+pnpm httpd:auth init
+pnpm httpd:auth check
 pnpm httpd
 ```
 

@@ -105,10 +105,21 @@ pnpm cli conversation reconcile <project-id> <profile-id> <native-session-id>
 
 cells 0.1.3 起支持同一远程项目的多个原生 session 并发执行；同一 session 仍只允许一个活动 turn。提交与收据按 session/requestId 隔离，一个会话等待审批不阻塞其他会话。活动执行共享文件保护，最后一个执行结束前，文件 API、project_exec 与挂载变更仍返回忙；独立修改代码时显式使用 worktree。此能力需要升级实际运行的 cells，仅更新 CLI 或 httpd 不会解除旧服务的项目串行限制。
 
+## 从独立终端查找待审批操作
+
+使用个人 mTLS 登录证书和可信服务器地址，在独立终端执行。切勿将登录私钥放入 Agent 工作目录或分享给模型。
+
+```bash
+pnpm cli approve <confirmationCode> --connect https://host:2000 \
+  --client-cert /private/client.crt --client-key /private/client.key --ca-cert /private/ca.crt
+```
+
+将占位符换成待审批回包中的 `confirmationCode`。它与 `requestId` 相同，只能定位操作。命令向 `/api/identity` 认证并将后续读取钉到同一用户，检查本人待处理的 MCP 确认单、权限版本和有效期。成功定位返回 `pending_confirmation`、工作台链接、数量和到期时间，退出码 3 表示等待人工操作。命令不打印审批码和预览详情，不接受代理或 MCP 令牌，也不执行批准。客户端证书文件和终端本身不能证明独立的人类操作。用户须在可信设备上登录工作台，核对服务端预览后批准或拒绝。已处理、已过期或不属于当前用户的记录拒绝定位。
+
 ## CLI 启动 HTTPS 服务
 
 ```bash
-pnpm cli -d 127.0.0.1:2000 --profile /path/to/data \
+pnpm cli -d 127.0.0.1:2000 --profile /path/to/data --auth-mode multi-user --users-dir /path/to/data/home \
   --cert-dir /private/http-certs --auth-dir /private/http-auth --static apps/http-app/dist
 ```
 

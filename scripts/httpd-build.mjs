@@ -5,7 +5,7 @@ import path from 'node:path';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { pinSnapshotManifests, copyLibrarySnapshot, copyNativeRuntimes, copySource, freezeWorkspaceDependencies, sourceFiles, sourceFingerprint, verifyRelease } from './httpd-runtime.mjs';
+import { pinSnapshotManifests, copyLibrarySnapshot, copyNativeRuntimes, copySource, freezeWorkspaceDependencies, sourceFiles, sourceFingerprint, verifyRelease, requiredHttpAuth } from './httpd-runtime.mjs';
 import { acquireBuildLock, markPendingRelease, artifactContext, buildEnvironment, dependencyInputs, digest, fileHash, graphInputs, readJSON, restoreArtifact, storeArtifact, treeRecords } from './httpd-build-cache.mjs';
 import state from './local-library-state.mjs';
 import {acquireLibraryLock} from './local-library-lock.mjs';
@@ -268,7 +268,8 @@ async function buildRelease(context, activate) {
         });
         const files = ['server', 'dist', ...(context.channel ? ['channel'] : [])].flatMap(folder => treeRecords(staging, folder));
         writeFileSync(path.join(staging, 'release.json'), JSON.stringify({id, commit, dirty, channelRevision: context.channel, builtAt: new Date().toISOString(),
-            buildKey: key, librarySnapshot: snapshot.id, nodeMajor: Number(process.versions.node.split('.')[0]), uiAssets: retained.uiAssets, previousUiAssets: retained.previousUiAssets, files}, null, 2) + '\n');
+            httpAuthProtocol: requiredHttpAuth, buildKey: key, librarySnapshot: snapshot.id, nodeMajor: Number(process.versions.node.split('.')[0]), uiAssets: retained.uiAssets, previousUiAssets: retained.previousUiAssets, files}, null, 2) + '\n');
+        verifyRelease(staging);
         renameSync(staging, path.join(releases, id));
         if (activate) activate(id); else markPendingRelease(releases, id);
         writeFileSync(path.join(context.cacheDirectory, 'last-release.json'), JSON.stringify({id}));

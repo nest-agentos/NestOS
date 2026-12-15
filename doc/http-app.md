@@ -1,6 +1,6 @@
 # HTTP 应用宿主
 
-`apps/http-app` 在 Node.js 中装配 ApplicationRuntime：默认单用户；显式 `--users-dir` 时按 mTLS 用户分别装配。浏览器使用与 Web 相同的 HTML、CSS、工作区配置、编辑器工厂和 `app-shell.initApp()`，通过服务端口操作后端，不创建 IndexedDB、LLM 或 Kernel Runtime。Tauri 仍通过本地端口注入同一套 UI。CLI 的 `-d` 模式见 [CLI HTTP 模式](http-mode.md)。
+`apps/http-app` 在 Node.js 中按显式认证模式装配 ApplicationRuntime。生产使用 `multi-user` 并按 mTLS 用户隔离。浏览器使用与 Web 相同的 HTML、CSS、工作区配置、编辑器工厂和 `app-shell.initApp()`，通过服务端口操作后端，不创建 IndexedDB、LLM 或 Kernel Runtime。Tauri 仍通过本地端口注入同一套 UI。CLI 的 `-d` 模式见 [CLI HTTP 模式](http-mode.md)。
 
 ## 模块和所有权
 
@@ -43,6 +43,7 @@ HTTP release 从已初始化的 Channel checkout 一起构建 `channel/host.mjs`
 {
   "rootDir": "/srv/nestos",
   "http": {
+    "authMode": "multi-user",
     "certDir": "/srv/nestos-host/certs",
     "authDir": "/srv/nestos-host/auth",
     "usersDir": "/srv/nestos/home",
@@ -57,7 +58,7 @@ HTTP release 从已初始化的 Channel checkout 一起构建 `channel/host.mjs`
 }
 ```
 
-`http.usersDir` 或 `--users-dir` 显式启用多用户。默认使用客户端证书认证。配置了 `http.mtls.clients` 后，它是基础登记来源，每次认证重新读取。删除或损坏它会拒绝证书认证。未配置 `http.mtls` 时读取证书目录的 `clients.json`，其对象格式与 `clients` 相同，旧指纹数组映射到 admin。
+生产启动要求 `http.authMode` 或 `--auth-mode` 显式为 `multi-user`，并提供 `http.usersDir` 或 `--users-dir`。配置与命令行的模式冲突时停止启动。默认使用客户端证书认证。配置了 `http.mtls.clients` 后，它是基础登记来源，每次认证重新读取。删除或损坏它会拒绝证书认证。未配置 `http.mtls` 时读取证书目录的 `clients.json`，其对象格式与 `clients` 相同。旧指纹数组在迁移前无法用于登录。
 
 管理员在「设置 → 账号与登录证书」添加、启用、停用或删除账号，并按设备签发、更新、启用、停用或吊销登录证书。账号删除后保留用户目录，账号 ID 不再分配。停用、删除、更新和吊销会断开受影响的已有连接。管理页会保护当前登录的管理员证书。更新这张证书时，先签发另一张，换到新证书登录后处理旧证书。
 
@@ -91,9 +92,25 @@ pnpm httpd --create-user-cert sxw
 userId 必须匹配 `[a-z][a-z0-9_-]{0,63}`，不能用客户端参数或证书 CN 选择目录。多张证书可以登记为同一 userId；换证保留 userId 即保留数据。至少登记一张 admin 证书。登记非 admin 身份后，未开启多用户的宿主拒绝启动和访问，避免误入旧共享 Runtime。每次请求重新核对当前凭据。SSE 周期性重新验证原证书或密码会话及其 userId，撤销后结束原事件流。浏览器通过认证后的 `/api/identity` 确认身份并钉住后续请求，身份变化时必须重新加载。
 
 ```bash
-# 新安装；证书和日志沿用原来的私密目录配置
-pnpm httpd --root /srv/nestos --users-dir /srv/nestos/home
+# 新安装先生成证书并按上面的示例配置目录
+pnpm httpd:auth init
+pnpm httpd:auth check
+pnpm httpd
 ```
+
+`pnpm httpd:auth` 运行离线工具并退出，不启动服务。新安装的 `init` 只接受空的用户根，创建私有的 `<root>/_meta/http-auth-v1.json` 和 `<usersDir>/.nestos-users-v1.json`，保存两处目录的设备号、inode 与同一随机登记 ID。正常启动要求标记匹配。用户目录与元数据目录由宿主本人拥有，Unix 权限为 0700，数据根禁止组和其他用户写入。挂载丢失、标记被复制到其他目录或所有者变化时在监听前退出。原目录同文件系统改名后仍可使用。请在升级或跨设备恢复前验证离线副本，禁止直接复制标记后启动。
+
+首次从旧安装升级时，先停止本机的服务管理器自启任务，执行 `pnpm httpd:stop` 并通过 `pnpm httpd:status` 确认启动器和宿主都已退出，再备份数据。旧启动器无法安全处理新认证协议，向它发送切换或重启请求会收到 `HTTPD_LAUNCHER_UPGRADE_REQUIRED`。确认每个旧指纹的实际归属，以 `http.mtls.clients` 相同的对象格式建立 0600 的独立映射文件。旧数组与映射必须逐项吻合。现有登记已经是对象时省略两处 `--auth-mapping`。
+
+```bash
+pnpm httpd:auth plan --auth-mapping /private/verified-clients.json
+pnpm httpd:auth apply --auth-mapping /private/verified-clients.json
+pnpm httpd:auth check
+```
+
+`plan` 检查归属冲突、证书、账户、版本和缺省权限，返回涉及的数量，不改写数据或登记标记。`apply` 持有宿主排他锁、按原状态核对，并将更改前的登记与模块策略写入私有 `_meta/http-auth-migration-v1.json`。普通用户缺失的 `mcp.use` 补为关闭，已有拒绝和白名单保留，未绑定当前策略版本的旧委托作废。再次执行 `apply` 预期 `changes=0`。没有策略或登记变化时没有备份文件。仅需恢复旧模块格式时执行 `pnpm httpd:auth rollback`。回滚拒绝覆盖迁移后的账号或权限变动，保留显式证书归属、目录身份和撤销记录。检查通过后从当前代码运行 `pnpm httpd:deploy` 冷启动，再恢复服务管理器的自启设置。迁移工具的 `rollback` 只处理数据，不授权旧程序重新启动。
+
+开发机可在独立配置和空闲开发数据根使用 `pnpm httpd:dev --auth-mode single-user-dev --host 127.0.0.1`。此模式只接受 `127.0.0.1` 或 `::1`，禁止携带用户根，禁止复用已登记的多用户根，也不开放外部 MCP。正式 release 拒绝该模式。
 
 启动先打开 admin，完成公共配置初始化，再恢复所有已登记用户，全部成功后才监听。请求只能进入证书所属的 Runtime/ViewApi；同一用户的新窗口复用该 Runtime，不同用户的相同 clientId、Session ID 和逻辑路径不会选择到同一份私有存储。新增登记的用户在首次应用请求时初始化，并复用初始化中的 Promise；最多同时保留 100 个用户 Runtime。关闭网页不停止后台任务，宿主退出才依次释放流、视图、Runtime、数据库和锁。当前实现面向少量用户，每用户仍有独立 Kernel、工具装配与后台恢复开销。
 
@@ -147,11 +164,14 @@ Node SQLite 每个连接最多保留 128 个预编译 SQL 语句，变长批量�
 先停止占用旧数据根及授权目录的宿主，使用新的 rootDir 和 home 目录。导入通过存储 API 复制文件、元数据、标签和 SeqFile 字段，不能只复制空 `.seq` 文件。它会取得旧数据与可选授权目录的互斥锁，保留源数据，拒绝覆盖已有 admin 数据包或公共配置；成功后退出，不启动服务。
 
 ```bash
-pnpm httpd --root /srv/nestos --users-dir /srv/nestos/home \
+pnpm --filter @nestos/http-app exec tsx src/server/main.ts --root /srv/nestos --users-dir /srv/nestos/home \
   --import-legacy-root /path/to/old-data \
   --import-legacy-auth-dir /path/to/old-private-auth
 
-pnpm httpd --root /srv/nestos --users-dir /srv/nestos/home
+pnpm httpd:auth plan
+pnpm httpd:auth apply
+pnpm httpd:auth check
+pnpm httpd
 ```
 
 旧侧车数据库必须位于旧根的 `_meta`；使用自定义外置侧车的 profile 应先制作完整离线副本并整理为此布局。`--import-legacy-auth-dir` 可省略，省略后 admin 需重新完成个人 OAuth 授权。公共配置进入 `<rootDir>/etc`，原费用记录进入 admin 的私有记账目录，其他旧数据归 admin。不要把目标 rootDir/home 放在旧数据根内。导入中断后，源数据仍在；未发布的 `.import-*`/`.etc-*` 目录可在确认没有导入进程后清理，不能把残留暂存目录当成成功结果。
@@ -753,7 +773,7 @@ HTTP 自动恢复保留聊天正文草稿、附件、连接选择、光标与标
 ## npm 分发
 
 HTTP 工作台以 `nestos@0.1.0` 发布，使用 `npm install -g nestos@0.1.0` 安装，
-`nestos init-certs --cert-host <实际 IP/DNS>` 初始化身份，导入 CA 和浏览器个人证书后运行 `nestos httpd`。
+`nestos init-certs --cert-host <实际 IP/DNS>` 初始化身份，配置多用户目录和认证模式。首次运行 `nestos httpd --auth-setup init` 登记空目录，导入 CA 和浏览器个人证书后运行 `nestos httpd`。
 支持聊天/分支、Agent/Flow、Markdown/嵌入式 AI、附件、项目文件、工具箱和共享工作台；模型与远程项目仍需相应配置。
 完整启动参数、功能与升级说明见 [npm README](../apps/http-app/npm/README.md)。
 
@@ -877,9 +897,11 @@ NestOS 邮件页使用 vfs-ui 的 Sidebar、FilterPanel 和分页控件。搜索
 ./httpd.sh --no-cache      # 显式禁用 HTTP 构建缓存
 ```
 
-脚本自动定位仓库，复用已登记服务的配置、端口和证书。首次部署使用当前配置。终端逐阶段显示 `preflight / build / start|switch / health`、操作 ID 和版本。构建完成后才启动候选 release，健康检查通过后更新选用版本。已有服务的切换继续使用健康检查和失败回退。构建期间发生并发启动、版本切换或服务身份变化时，部署拒绝覆盖。失败日志保留具体阶段和错误码。
+脚本自动定位仓库，复用已登记服务的配置、端口和证书。首次部署使用当前配置。终端逐阶段显示 `preflight / build / start|switch / health`、操作 ID 和版本。构建完成后才启动候选 release，健康检查通过后更新选用版本。已有服务的切换只允许回退到支持同一认证协议的版本。构建期间发生并发启动、版本切换或服务身份变化时，部署拒绝覆盖。失败日志保留具体阶段和错误码。
 
-`pnpm httpd` 常驻启动器管理 release 子进程。`pnpm httpd:status` 返回服务 ID、当前版本和切换回执；`pnpm httpd:switch <release-id> --operation-id <id> --expected-current <version>` 请求版本切换。`httpd:restart` 选取构建后的 release，不重新构建。旧宿主在安全点退出后才启动候选版本，健康检查失败自动回退原版本。
+`pnpm httpd` 常驻启动器管理 release 子进程。`pnpm httpd:status` 返回服务 ID、当前版本和切换回执；`pnpm httpd:switch <release-id> --operation-id <id> --expected-current <version>` 请求版本切换。`httpd:restart` 选取构建后的 release，不重新构建。旧宿主在安全点退出后才启动候选版本。健康检查失败时，只有原版本仍通过产物校验且支持同一认证协议才能自动回退。
+
+构建、激活、启动和恢复都会检查 `release.json` 中的 `httpAuthProtocol` 和已校验 SHA-256 的 `server/main.js` 入口标记。当前协议为 `nestos-http-explicit-auth-v1`，入口同时检查 node-host 提供的协议。旧产物缺少该能力时拒绝执行，错误码为 `HTTPD_AUTH_PROTOCOL_REQUIRED`。自动回退遇到该错误会停止服务，记录 `HTTPD_ROLLBACK_AUTH_PROTOCOL_REQUIRED` 回执。请先核对配置和离线登记，再构建并冷启动兼容版本。不要手动改写旧清单或直接执行旧服务入口。
 
 在使用 systemd 的 Linux 宿主上，生产 httpd 启动、部署启动和重启会检查 firecracker-server.service，仅对已启用且未运行或失败的服务异步请求启动。工作负载沿用各自的 systemd 自启配置。Firecracker 故障会记录阶段、错误码和耗时，管理页面仍可访问。管理员可在「设置 → Cells 管理」确认启动 VMM 服务，并刷新查看各节点状态。该操作也会触发宿主上其他已设置自启的工作负载。刷新只读取状态。显式重启还会先检查本地 nestos-cells-local.service 并等待就绪。
 

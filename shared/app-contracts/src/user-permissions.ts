@@ -59,9 +59,20 @@ export interface ManagedCellsSidebarPort {
     projects(scope: ManagedCellsScope, signal?: AbortSignal): Promise<CellsProjectAssignment[]>;
     change(command: CellsProjectChange): Promise<CellsProjectReceipt>;
 }
+export interface McpRelease {
+    id:string;
+    resource:string;
+    tool:string;
+    bytes:number;
+    expiresAt:number;
+    digest:string;
+}
 export interface McpGrantManagement {
+    release?(input:{id:string;digest:string;grantId:string;operationId:string},signal:AbortSignal):Promise<{approved:true}>;
     list(operationId: string, signal: AbortSignal): Promise<{grants: McpGrantInfo[]; canIssue?: boolean}>;
-    issue(input: Pick<McpGrantInfo, 'clientId' | 'sessionId' | 'branch' | 'scopes'> & {ttlSeconds: number; operationId: string},
+    bindProxy?(input: {grantId: string; projectId: string; operationId: string; nativeSessionId?: string; nativeProfileId?: string},
+        signal: AbortSignal): Promise<{token: string; endpoint: string; expiresAt: number}>;
+    issue(input: Pick<McpGrantInfo, 'clientId' | 'sessionId' | 'branch' | 'scopes' | 'parentId' | 'disclosure'> & {instanceKey?: string} & {ttlSeconds: number; operationId: string},
         signal: AbortSignal): Promise<{grant: McpGrantInfo; token: string}>;
     revoke(id: string, operationId: string, signal: AbortSignal): Promise<{revoked: true}>;
 }
@@ -168,6 +179,11 @@ export const MCP_GRANT_SCOPES = ['session.read', 'mail.list', 'mail.read', 'mail
     'calendar.read', 'swarm.read', 'kanban.read', 'files.read'] as const;
 export type McpGrantScope = typeof MCP_GRANT_SCOPES[number];
 export interface McpGrantInfo {
+    parentId?: string;
+    disclosure?: 'metadata' | 'sensitive';
+    paired?: boolean;
+    proxyActive?: boolean;
+    releases?: McpRelease[];
     id: string;
     clientId: string;
     sessionId: string;

@@ -17,6 +17,8 @@ export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false, m
     return {
         mcpGrants: {
             list: (operationId, signal) => request(MCP_GRANTS_ENDPOINT, {...post({action: 'list', operationId}), signal}),
+            release: (input,signal) => request(MCP_GRANTS_ENDPOINT, {...post({...input,action:'release'}),signal}),
+            bindProxy: (input, signal) => request(MCP_GRANTS_ENDPOINT, {...post({...input, action:'bindProxy'}), signal}),
             issue: (input, signal) => request(MCP_GRANTS_ENDPOINT, {...post({...input, action: 'issue'}), signal}),
             revoke: (id, operationId, signal) => request(MCP_GRANTS_ENDPOINT, {...post({action: 'revoke', id, operationId}), signal}),
         },

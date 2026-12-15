@@ -290,7 +290,9 @@ export class SuperadminConfirmationService {
             : stableProposal ? sha256HexSync(JSON.stringify([input.sessionId, authRevision, params,
             items.map(item => item.target)])) : randomUUID();
         const operationId = items.length === 1 ? items[0].operationId : randomUUID();
-        const digest = computeDigest(input.action, items, params);
+        const actor = this.deps.hostPort.actorId;
+        const digest = computeDigest(input.action, items, params, input.delegation
+            ? {requestId,initiatorId:actor,sessionId:input.sessionId,expiresAt:now+CONFIRMATION_TTL_MS} : undefined);
         const record: PendingConfirmationRecord = {
             requestId,
             operationId,
@@ -333,7 +335,7 @@ export class SuperadminConfirmationService {
         if (!current) throw new FSError('ENOENT', `Confirmation request not found: ${request.requestId}`);
         this.assertActorAllowed(current);
 
-        if (request.expectedDigest !== current.digest) {
+        if (request.expectedDigest !== current.digest || !validPreview(current)) {
             throw new FSError('ECONFLICT', 'Confirmation parameters changed; reload preview');
         }
         if (current.status === 'confirmed' && current.receipt) {
@@ -391,7 +393,7 @@ export class SuperadminConfirmationService {
         if (grant === undefined) return;
         const {hostPort, sessions} = this.deps;
         const sessionId = record.sessionId;
-        if (!sessionId || !hostPort.verifyDelegation || !hostPort.recordAudit || record.initiatorId !== hostPort.actorId
+        if (!sessionId || !validPreview(record) || !hostPort.verifyDelegation || !hostPort.recordAudit || record.initiatorId !== hostPort.actorId
             || record.authorizationRevision !== hostPort.authorizationRevision() || !validDelegation(record, grant)
             || (await sessions?.getManifest(sessionId))?.currentBranch !== grant.branch)
             throw new FSError('EACCES', 'Delegated approval is unavailable');
@@ -408,7 +410,7 @@ export class SuperadminConfirmationService {
     private async approve(current: PendingConfirmationRecord, request: SuperadminConfirmRequest, started: number) {
         if (current.status === 'confirmed') return current;
         const approved = await this.deps.store.updateConfirmation(current.requestId, row => {
-            if (!row || row.status !== 'pending' || row.digest !== request.expectedDigest)
+            if (!row || row.status !== 'pending' || row.digest !== request.expectedDigest || !validPreview(row))
                 throw new FSError('ECONFLICT', 'Confirmation state changed concurrently');
             return {...row, status: 'confirmed', confirmedBy: this.deps.hostPort.actorId, confirmedAt: Date.now(),
                 ...(request.background && row.action === 'mail.delete' && {background: true})};
@@ -829,10 +831,20 @@ function validScheduleTrigger(value: unknown): boolean {
     return false;
 }
 
-function computeDigest(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>): string {
+type PreviewIdentity = Pick<PendingConfirmationRecord,'requestId'|'initiatorId'|'sessionId'|'expiresAt'>;
+
+function validPreview(record: PendingConfirmationRecord) {
+    if(!record.params.mcpDelegation) return true;
+    const {requestId,initiatorId,sessionId,expiresAt}=record;
+    return record.digest===computeDigest(record.action,record.items,record.params,{requestId,initiatorId,sessionId,expiresAt});
+}
+
+function computeDigest(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>, identity?:PreviewIdentity): string {
     return sha256HexSync(JSON.stringify({
         action,
-        items: items.map(item => ({target: item.target, expectedRevisions: item.expectedRevisions, mailPreview:item.mailPreview, decisionReview: item.decisionReview})),
+        identity,
+        items: items.map(item => ({target: item.target, targetTitle:identity ? item.targetTitle:undefined,
+            expectedRevisions: item.expectedRevisions, mailPreview:item.mailPreview, decisionReview: item.decisionReview})),
         params,
     }));
 }

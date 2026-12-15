@@ -118,3 +118,19 @@ test('total timeout destroys request and does not retry or reply to notification
     assert.equal(replies[0].error.message, 'MCP_TIMEOUT');
     assert.deepEqual(logs.map(entry => entry.code), ['MCP_TIMEOUT', 'MCP_TIMEOUT']);
 });
+
+test('signs the exact body and one challenge without replaying the tool on another failure',async()=>{
+    const {generateKeyPairSync,verify,randomBytes}=await import('node:crypto');
+    const {privateKey,publicKey}=generateKeyPairSync('ed25519'),nonce=randomBytes(32).toString('base64url');
+    let calls=0;
+    const client=createForwarder({...config,instanceKey:privateKey},mockRequest(({headers},body)=>{
+        if(++calls===1)return {status:401,payload:JSON.stringify({nonce,code:'MCP_INSTANCE_PROOF_REQUIRED'})};
+        const [token,challenge,signature]=headers.Authorization.split('.');
+        assert.equal(token,'Bearer '+config.token);
+        assert.equal(challenge,nonce);
+        assert.ok(verify(null,Buffer.from('nestos-mcp-v1\n'+nonce+'\n'+JSON.stringify(body)),publicKey,Buffer.from(signature,'base64url')));
+        return {payload:JSON.stringify(answer(body.id))};
+    }));
+    assert.deepEqual(await client(rpc(7),JSON.stringify(rpc(7))),answer(7));
+    assert.equal(calls,2);
+});

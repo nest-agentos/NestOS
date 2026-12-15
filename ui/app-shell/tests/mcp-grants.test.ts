@@ -15,12 +15,14 @@ afterEach(() => {document.body.replaceChildren(); vi.restoreAllMocks();});
 
 async function setup(canOperate = true, grants: McpGrantInfo[] = []) {
     const mcpGrants = {
+        bindProxy: vi.fn(async () => ({token:'nmp_'+'a'.repeat(43),endpoint:'https://example.test/api/mcp',expiresAt:grant.expiresAt})),
+        release: vi.fn(async () => ({approved:true as const})),
         list: vi.fn(async () => ({grants: [...grants], canIssue: true})),
         issue: vi.fn(async () => ({grant, token: 'one-time-value'})),
         revoke: vi.fn(async () => ({revoked: true as const})),
     };
     const port = {listResources: vi.fn(async () => ({items: [{ref: {kind: 'audit' as const, scope: 'audit', id: '1'},
-        title: 'mcp.grant', subtitle: '<img src=q>', availableActions: []}], countExact: true, scanned: 1, complete: true, authorizationRevision: 1}))};
+        title: 'mcp.grant', subtitle: '<img src=q>', metadata:{deniedLayer:'disclosure',durationMs:17}, availableActions: []}], countExact: true, scanned: 1, complete: true, authorizationRevision: 1}))};
     const controller = new AbortController();
     const done = showMcpGrants({sessionId: 's', branch: 'main', title: '<script>bad</script>', canOperate, port, mcpGrants}, controller.signal);
     const root = document.querySelector<HTMLDialogElement>('dialog')!;
@@ -60,6 +62,8 @@ it('loads only on demand, hides elevated actions and escapes audit records', asy
     expect(ui.listResources).not.toHaveBeenCalled();
     ui.root.querySelector<HTMLButtonElement>('[data-action=audit]')!.click();
     await vi.waitFor(() => expect(ui.root.textContent).toContain('mcp.grant'));
+    expect(ui.root.textContent).toContain('17 ms');
+    expect(ui.root.textContent).toContain('disclosure');
     expect(ui.listResources).toHaveBeenCalledExactlyOnceWith({kind: 'audit', query: 'mcp', limit: 20});
     expect(ui.root.querySelector('img')).toBeNull();
     ui.controller.abort();
@@ -179,4 +183,27 @@ it('requires an explicit source for analysis and does not silently add mail acce
     expect(ui.issue).toHaveBeenCalledWith(expect.objectContaining({scopes: ['session.read','analysis.run','files.read']}), expect.any(AbortSignal));
     ui.controller.abort();
     await ui.done;
+});
+
+it('binds only the displayed grant and clears the separate proxy credential',async()=>{
+    const ui=await setup(true,[grant]);
+    ui.root.querySelector<HTMLInputElement>('[name=project]')!.value='project';
+    ui.root.querySelector<HTMLButtonElement>('[data-action=bindProxy]')!.click();
+    await vi.waitFor(()=>expect(ui.root.textContent).toContain('https://example.test/api/mcp'));
+    expect(ui.bindProxy).toHaveBeenCalledWith(expect.objectContaining({grantId:grant.id,projectId:'project'}),expect.anything());
+    const secret=ui.root.querySelector<HTMLInputElement>('[data-secret] input')!;
+    expect(secret.value.startsWith('nmp_')).toBe(true);
+    ui.controller.abort();
+    expect(secret.value).toBe('');
+});
+
+it('approves only the reviewed disclosure digest, without making a second credential',async()=>{
+    const release={id:'r',tool:'fs_read',digest:'d'.repeat(64),resource:'<img>',bytes:32,expiresAt:grant.expiresAt};
+    const ui=await setup(true,[{...grant,paired:true,releases:[release]}]);
+    expect(ui.root.querySelector('img, [data-action=bindProxy]')).toBeNull();
+    ui.root.querySelector<HTMLButtonElement>('[data-action=release]')!.click();
+    await vi.waitFor(()=>expect(ui.root.querySelector('[data-action=release]')).toBeNull());
+    expect(ui.release).toHaveBeenCalledWith(expect.objectContaining({grantId:grant.id,id:'r',digest:release.digest}),expect.anything());
+    expect(ui.issue).not.toHaveBeenCalled();
+    ui.controller.abort();
 });

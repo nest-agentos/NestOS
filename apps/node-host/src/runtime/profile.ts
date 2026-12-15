@@ -1,3 +1,4 @@
+import {parseUniqueJSON} from './strict-json';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -37,12 +38,12 @@ export const channelEnabled = (settings?: HttpChannelSettings) => Boolean(settin
     (settings.wechat || personalChannelPlatforms.some(platform => settings[platform])));
 
 interface NodeProfileSettings extends NestOSProfileSettings {
-    http?: {certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: unknown};
+    http?: {authMode?: string; certDir?: string; authDir?: string; usersDir?: string; publicOrigin?: string; channel?: unknown; mtls?: {clients?: unknown}; editorSwap?: boolean; swapDir?: string; strictPathChecks?: boolean; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: unknown};
 }
 
 /** Configured paths are relative to the config directory; explicit flags are relative to cwd. */
 export async function resolveHttpDirectories(configDir: string, cwd: string,
-    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: Readonly<Record<string, SshVmmTarget>>; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
+    overrides: {certDir?: string; authDir?: string; usersDir?: string} = {}, mode = 'standalone'): Promise<{authMode?: string; strictPathChecks: boolean; certDir: string; authDir: string; usersDir?: string; passwordLogin?: boolean; passwordLoginPort?: number; passwordLoginAddresses?: string[]; sshVmmTargets?: Readonly<Record<string, SshVmmTarget>>; authorizationRedirectUri?: string; channel?: HttpChannelSettings; certificateClients?: () => Promise<unknown>; editorSwap: {enabled: boolean; directory: string}}> {
     const settings = await readSettings(configDir), http = settings.http;
     if (http !== undefined && (!http || typeof http !== 'object' || Array.isArray(http)))
         throw new Error('Expected http to be an object in nestos.json');
@@ -50,6 +51,8 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
         if (http?.[key] !== undefined && (typeof http[key] !== 'string' || !http[key]!.trim()))
             throw new Error(`Expected http.${key} to be a non-empty path in nestos.json`);
     }
+    if (overrides.usersDir !== undefined && !overrides.usersDir.trim())
+        throw Object.assign(new Error('Expected a non-empty user directory'), {code:'HTTP_USERS_DIR_REQUIRED'});
     validateMtlsSettings(http?.mtls);
     const authBase = path.resolve(configDir, http?.authDir ?? 'http-auth');
     if (http?.editorSwap !== undefined && typeof http.editorSwap !== 'boolean') throw new Error('Expected http.editorSwap to be a boolean');
@@ -64,6 +67,7 @@ export async function resolveHttpDirectories(configDir: string, cwd: string,
     const usersDir = overrides.usersDir !== undefined ? path.resolve(cwd, overrides.usersDir)
         : http?.usersDir ? path.resolve(configDir, http.usersDir) : undefined;
     return {
+        authMode: http?.authMode,
         strictPathChecks: http?.strictPathChecks ?? Boolean(usersDir),
         channel: channelSettings(http?.channel),
         authorizationRedirectUri: http?.publicOrigin === undefined ? undefined : authorizationRedirect(http.publicOrigin),
@@ -160,7 +164,7 @@ async function readSettings(configDir: string): Promise<NodeProfileSettings> {
     await mkdir(configDir, { recursive: true });
     try { await writeFile(file, JSON.stringify(DEFAULT_NESTOS_SETTINGS, null, 2) + '\n', { flag: 'wx', mode: 0o600 }); }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
-    const raw: unknown = JSON.parse(await readFile(file, 'utf8'));
+    const raw: unknown = parseUniqueJSON(await readFile(file, 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error(`Expected a NestOS profile object in ${file}`);
     const settings = raw as NodeProfileSettings;
     if (settings.rootDir !== undefined && typeof settings.rootDir !== 'string') throw new Error(`Expected rootDir to be a string in ${file}`);

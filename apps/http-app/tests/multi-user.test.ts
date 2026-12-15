@@ -1,3 +1,4 @@
+import {initializeAuthRoot} from '@nestos/node-host/http';
 import {afterAll, beforeAll, expect, it, vi} from 'vitest';
 import {mkdtemp, mkdir, readFile, writeFile, rm, cp, symlink, stat, rename} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -43,7 +44,8 @@ beforeAll(async () => {
     await writeFile(path.join(certs, 'clients.json'), JSON.stringify(policy));
     await writeFile(path.join(ui, 'index.html'), '<title>Multi-user</title>');
     admin = await authenticatedFetch(certs); alice = await authenticatedFetch(second);
-    host = await startHost({root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused-meta'), authDir: path.join(temp, 'unused-auth'),
+    await initializeAuthRoot({root:path.join(temp, 'server'), usersDir: usersDirectory});
+    host = await startHost({authMode: 'multi-user', root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused-meta'), authDir: path.join(temp, 'unused-auth'),
         usersDir: usersDirectory, staticDir: ui, auditFile: path.join(temp, 'audit.jsonl'), certificates: await loadCertificates(certs),
         sshVmmTargets, port: 0, host: '127.0.0.1', backlog: 32});
 }, 30000);
@@ -864,7 +866,7 @@ it('reopens both user runtimes after moving the complete home directory', async 
     await host.close();
     const moved = path.join(temp, 'moved-home'); await rename(usersDirectory, moved);
     usersDirectory = moved;
-    host = await startHost({root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused-meta'), authDir: path.join(temp, 'unused-auth'),
+    host = await startHost({authMode: 'multi-user', root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused-meta'), authDir: path.join(temp, 'unused-auth'),
         usersDir: moved, staticDir: path.join(temp, 'ui'), auditFile: path.join(temp, 'audit.jsonl'), certificates: await loadCertificates(path.join(temp, 'certs')),
         sshVmmTargets, port: 0, host: '127.0.0.1', backlog: 32});
     const a = await view(admin.fetcher, 'moved-admin'), b = await view(alice.fetcher, 'moved-alice');

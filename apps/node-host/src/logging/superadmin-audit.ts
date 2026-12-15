@@ -3,11 +3,11 @@ import type {SuperadminAuditEntry, SuperadminHostAuditSummary} from '@nestos/app
 import type {AuditPort} from './audit-log';
 import {readRecentAudit} from './auth-activity';
 
-const events = new Set(['mcp.operation', 'mcp.grant', 'mcp.request', 'mcp.delegation', 'auth.accepted', 'auth.rejected', 'auth.account.change', 'module.access.denied', 'user.modules.change',
+const events = new Set(['mcp.operation', 'mcp.grant', 'mcp.binding', 'mcp.disclosure', 'mcp.request', 'mcp.delegation', 'auth.accepted', 'auth.rejected', 'auth.account.change', 'module.access.denied', 'user.modules.change',
     'superadmin.authorization', 'superadmin.session', 'superadmin.proposal', 'superadmin.confirmation', 'superadmin.item', 'superadmin.tool',
     'superadmin.schedule', 'superadmin.dispatch', 'superadmin.schedule.restore.failed']);
 const fields = ['eventId', 'event', 'time', 'operation', 'operationId', 'requestId', 'confirmationId', 'sessionId',
-    'userId', 'clientId', 'grantId', 'taskId', 'effectId', 'batchId', 'initiatorId', 'confirmedBy', 'targetKind', 'targetScope', 'targetId', 'stage', 'result', 'code', 'runId', 'scheduleId'] as const;
+    'userId', 'clientId', 'grantId', 'deniedLayer', 'reasonCode', 'taskId', 'effectId', 'batchId', 'initiatorId', 'confirmedBy', 'targetKind', 'targetScope', 'targetId', 'stage', 'result', 'code', 'runId', 'scheduleId'] as const;
 
 export function superadminAuditWriter(audit: AuditPort, userId: string) {
     return async (entry: SuperadminAuditEntry): Promise<void> => {

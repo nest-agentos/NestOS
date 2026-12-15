@@ -1,0 +1,20 @@
+[
+  ["initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": "parity", "version": "1"}}],
+  ["notifications/initialized", {}],
+  ["ping", {}],
+  ["tools/list", {}],
+  ["resources/list", {}],
+  ["resources/templates/list", {}],
+  ["resources/read", {"uri": "nestos:///sessions"}],
+  ["tools/call", {"name": "fs_list", "arguments": {"path": "/sessions", "limit": 1}}],
+  ["tools/call", {"name": "fs_list", "arguments": {"path": "/mail"}}],
+  ["tools/call", {"name": "fs_read", "arguments": {"path": "/sessions/%2e%2e"}}],
+  ["tools/call", {"name": "fs_list", "arguments": {"path": "/sessions", "userId": "alice"}}],
+  ["resources/read", {"uri": "nestos:///mail"}],
+  ["tools/call", {"name": "session_report"}],
+  ["unregistered", {}],
+  ["initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "parity", "version": "1"}}],
+  ["initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "parity", "version": "1"}}],
+  ["tools/call", {"name": "fs_list", "arguments": {"path": "/sessions"}, "grantId": "bad"}],
+  ["resources/read", {"uri": "nestos:///sessions", "userId": "wrong"}]
+]

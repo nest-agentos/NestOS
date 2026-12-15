@@ -66,7 +66,7 @@ export async function requestLaunch(root,mode,request,validateTarget,verifyRunni
         if(state.operation&&!state.receipts?.[state.operation.id]&&request.action!=='stop')throw launchFailure('HTTPD_SWITCH_PENDING');
         const receipts={...state.receipts};if(request.action==='stop'&&state.operation&&!receipts[state.operation.id])receipts[state.operation.id]={operationId:state.operation.id,fingerprint:state.operation.fingerprint,result:'failure',code:'HTTPD_SWITCH_CANCELLED'};
         if(request.action==='switch'&&request.expectedCurrent!==state.currentRelease)throw launchFailure('HTTPD_VERSION_CHANGED');
-        validateTarget?.();
+        validateTarget?.(state);
         await archiveSettledReceipts(root,mode,receipts,state.operation?.id);
         if(verifyRunning&&request.action==='switch'&&state.desiredState==='running'&&request.targetRelease===state.currentRelease
             &&await verifyRunning(state)){

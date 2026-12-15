@@ -17,6 +17,8 @@ const hex = z.string().regex(/^[a-f0-9]{64}$/);
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/);
 const owner = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const fields = {
+    disclosure: z.enum(['metadata','sensitive']).optional(), parentId: z.uuid().optional(),
+    instanceKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
     clientId: z.string().regex(/^(?!nmg_)[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/), sessionId: id,
     branch: z.string().min(1).max(160).regex(/^[\p{L}\p{N}_][\p{L}\p{N}./_-]*$/u),
     scopes: z.array(z.enum(MCP_GRANT_SCOPES)).min(1).max(MCP_GRANT_SCOPES.length).refine(s => new Set(s).size === s.length),
@@ -27,7 +29,7 @@ const commandSchema = z.discriminatedUnion('action', [
     z.strictObject({...request, action: z.literal('issue'), ...fields, ttlSeconds: z.int().min(60).max(86400)}),
     z.strictObject({...request, action: z.literal('revoke'), id: key}),
 ]);
-const row = z.strictObject({...fields, userId: owner, fingerprint: hex, tokenHash: hex, id: key,
+const row = z.strictObject({...fields, policyRevision: z.literal(1).optional(), userId: owner, fingerprint: hex, tokenHash: hex, id: key,
     createdAt: timestamp, expiresAt: timestamp, revision: timestamp, revokedAt: timestamp.optional(), operationId: key,
     filesRevision: timestamp.optional(), certificateRevision: timestamp.optional()});
 const catalog = z.strictObject({version: z.literal(1), grants: z.array(row).max(64000)});
@@ -41,14 +43,18 @@ export type CheckSession = (sessionId: string, branch: string, scopes: readonly 
 export interface McpLease {
     grant: McpGrantInfo & {userId: string; revision: number; filesRevision?: number};
     signal: AbortSignal;
+    readonly budgetId: string;
+    readonly instanceKey?: string;
+    retain(): Promise<McpLease>;
     verify(): Promise<void>;
     dispose(): void;
 }
 
 function visible(grant: Grant, revision: number, certificateRevision: number): McpGrantInfo {
     const {id, clientId, sessionId, branch, scopes, createdAt, expiresAt, revokedAt} = grant;
-    return {id, clientId, sessionId, branch, scopes: [...scopes], createdAt, expiresAt, revokedAt,
-        ...((revision !== grant.revision || certificateRevision !== grant.certificateRevision) && {invalidated: true})};
+    return {id, clientId, sessionId, branch, parentId:grant.parentId, paired:!!grant.instanceKey,
+        disclosure:grant.disclosure ?? 'metadata', scopes: [...scopes], createdAt, expiresAt, revokedAt,
+        ...((grant.policyRevision !== 1 || revision !== grant.revision || certificateRevision !== grant.certificateRevision) && {invalidated: true})};
 }
 
 async function load(file: string) {
@@ -127,15 +133,29 @@ export class McpGrants {
         const gate = this.modules.forUser(grant.userId);
         if (this.broken) throw failure();
         // Older records without a certificate revision also lack a verified expiry bound.
-        if (this.closed || grant.revokedAt !== undefined || grant.expiresAt <= Date.now()
+        if (this.closed || grant.policyRevision !== 1 || grant.revokedAt !== undefined || grant.expiresAt <= Date.now()
             || grant.certificateRevision !== this.certificateRevision(grant.fingerprint)
             || grant.revision !== gate.revision() || !gate.allows('mcp.use')) throw denied();
+    }
+
+    private root(grant: Grant): Grant {
+        if (!grant.parentId) return grant;
+        const parent = this.grants.find(g => g.id === grant.parentId);
+        if (!parent || parent.parentId || parent.userId !== grant.userId || parent.fingerprint !== grant.fingerprint
+            || parent.sessionId !== grant.sessionId || parent.branch !== grant.branch
+            || (parent.instanceKey && parent.instanceKey !== grant.instanceKey)
+            || (grant.scopes.includes('files.read') && parent.filesRevision!==grant.filesRevision)
+            || grant.expiresAt > parent.expiresAt || grant.scopes.some(scope => !parent.scopes.includes(scope))
+            || (grant.disclosure === 'sensitive' && parent.disclosure !== 'sensitive')) throw denied();
+        this.require(parent);
+        return parent;
     }
 
     private find(userId: string, grantId: string, sessionId: string, branch: string, scope: McpGrantScope) {
         const grant = this.grants.find(item => item.id === grantId && item.userId === userId);
         if (!grant || sessionId !== grant.sessionId || grant.branch !== branch || !grant.scopes.includes(scope)) throw denied();
         this.require(grant);
+        this.root(grant);
         return grant;
     }
 
@@ -160,8 +180,33 @@ export class McpGrants {
         catch (error) {lease.dispose(); throw error;}
     }
 
+    async verifyRecipient(ctx:McpIdentity,id:string) {
+        await this.identity(ctx);
+        const record=this.grants.find(row=>row.id===id&&row.userId===ctx.userId&&row.fingerprint===ctx.fingerprint);
+        if(!record?.instanceKey||record.disclosure!=='sensitive')throw denied();
+        this.require(record);
+        this.root(record);
+    }
+
+    /** Only authenticated workbench commands may register a proxy. */
+    async bind(ctx: McpIdentity, id: string): Promise<McpLease> {
+        await this.identity(ctx);
+        const record = this.grants.find(g => g.id === id && g.userId === ctx.userId && g.fingerprint === ctx.fingerprint);
+        if (!record || record.instanceKey || record.disclosure === 'sensitive') throw denied();
+        return this.retain(record);
+    }
+
+    private async retain(grant: Grant): Promise<McpLease> {
+        const {userId, fingerprint, expiresAt:certificateExpiresAt} = grant;
+        const authorize = async () => this.enrolled ? this.enrolled(userId,fingerprint) : false;
+        const lease = this.lease(grant,{userId,fingerprint,certificateExpiresAt,authorize});
+        try {await lease.verify(); return lease;}
+        catch (error) {lease.dispose(); throw error;}
+    }
+
     private lease(record: Grant, ctx: McpIdentity): McpLease {
-        const stop = new AbortController();
+        this.require(record);
+        const budgetId = this.root(record).id, stop = new AbortController();
         this.active.set(stop, record);
         const abort = () => stop.abort(denied());
         const timer = setTimeout(abort, Math.max(0, record.expiresAt - Date.now()));
@@ -172,12 +217,15 @@ export class McpGrants {
                 await this.identity(ctx);
                 if (stop.signal.aborted) throw denied();
                 this.require(record);
+                this.root(record);
             } catch (error) {abort(); throw error;}
         };
         const dispose = () => {abort(); unsubscribe(); clearTimeout(timer); this.active.delete(stop);};
         const {revision, userId, filesRevision} = record;
         const grant = visible(record, revision, this.certificateRevision(record.fingerprint));
-        return {grant: {...grant, userId, revision, filesRevision}, signal: stop.signal, verify, dispose};
+        const retain = async () => {await verify(); return this.retain(record);};
+        return {grant: {...grant, userId, revision, filesRevision}, signal: stop.signal, verify, dispose,
+            instanceKey: record.instanceKey, budgetId, retain};
     }
 
     private async prepare(ctx: McpIdentity, command: Command, checkSession: CheckSession) {
@@ -233,8 +281,11 @@ export class McpGrants {
         const {userId, fingerprint} = ctx, {clientId, sessionId, branch, scopes} = input;
         const expiresAt = Math.min(now + input.ttlSeconds * 1000, ctx.certificateExpiresAt);
         const certificateRevision = this.certificateRevision(fingerprint);
-        const grant: Grant = {userId, fingerprint, clientId, sessionId, branch, scopes, revision, filesRevision, id: randomUUID(),
+        if (input.disclosure === 'sensitive' && (!input.instanceKey || input.ttlSeconds > 900)) throw denied();
+        const grant: Grant = {policyRevision:1, disclosure:input.disclosure ?? 'metadata', instanceKey:input.instanceKey,
+            parentId:input.parentId, userId, fingerprint, clientId, sessionId, branch, scopes, revision, filesRevision, id: randomUUID(),
             createdAt: now, expiresAt, certificateRevision, tokenHash: digest(token), operationId};
+        this.root(grant);
         await this.persist([...current, grant]);
         this.require(grant);
         return {grant: visible(grant, revision, certificateRevision), token};
@@ -242,7 +293,9 @@ export class McpGrants {
 
     private block(rows: Grant[]) {
         const now = Date.now();
-        for (const grant of rows) grant.revokedAt ??= now;
+        const ids = new Set(rows.map(row => row.id));
+        for (const grant of this.grants)
+            if (ids.has(grant.id) || (grant.parentId && ids.has(grant.parentId))) grant.revokedAt ??= now;
         for (const [controller, grant] of this.active) if (grant.revokedAt !== undefined) controller.abort(denied());
     }
 

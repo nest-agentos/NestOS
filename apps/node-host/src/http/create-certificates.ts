@@ -22,7 +22,7 @@ export async function createCertificates(directory: string, hosts: string[]): Pr
     await run(['pkcs12', '-export', '-out', 'browser-client.p12', '-inkey', 'client.key', '-in', 'client.crt', '-certfile', 'ca.crt',
         '-name', 'NestOS browser', '-passout', 'file:client-password.txt']);
     const certificate = new X509Certificate(await readFile(path.join(directory, 'client.crt')));
-    await writeFile(path.join(directory, 'clients.json'), JSON.stringify([certificate.fingerprint256.replaceAll(':', '').toLowerCase()]) + '\n', { mode: 0o600 });
+    await writeFile(path.join(directory, 'clients.json'), JSON.stringify({[certificate.fingerprint256.replaceAll(':', '').toLowerCase()]: {userId: 'admin'}}) + '\n', { mode: 0o600 });
     await Promise.all(['ca.key', 'server.key', 'client.key', 'browser-client.p12'].map(file => chmod(path.join(directory, file), 0o600)));
 }
 

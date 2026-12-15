@@ -25,6 +25,7 @@ import {billedHarnessForProfile, type HarnessBudgetScope} from '../storage/harne
 import {stopManagedHarnessTurns} from './harness-budget-stop';
 import {globalModelBudgetsApi} from './global-model-budgets-api';
 import {personalModelsApi} from './personal-models-api';
+import {checkAuthMode, checkAuthRoot} from './auth-root';
 import {ManagedCells} from './managed-cells';
 import {CellsIdentities} from './cells-identities';
 import {userVmmApi} from './user-vmm-api';
@@ -37,6 +38,7 @@ import {createMultiUserSuperadminHostPort, SuperadminScheduleIndex} from './supe
 import type {SuperadminHostPort} from '@nestos/app-core';
 import type {UserModuleGate} from '../storage/user-module-permissions';
 import {McpGrants} from '../storage/mcp-grants';
+import {tunnelKey} from './mcp-tunnel-key';
 import {createMcpEndpoint} from './mcp-endpoint';
 import {PasswordSessions} from './password-sessions';
 
@@ -55,6 +57,12 @@ export class UserApplications {
                     budgets?.harnesses.require({userId, vmId: serverId, harness});
             }, userId => options.sshVmmTargets?.[userId]?.vmId,
             serverId => Object.keys(options.sshVmmTargets ?? {}).find(userId => options.sshVmmTargets?.[userId]?.vmId === serverId));
+    }
+    async proxySource(userId:string,projectId:string,nativeProfileId?:string) {
+        const mounts=(await this.get(userId)).cells;
+        if(!this.managedCells||!mounts)throw new FSError('ECAPABILITY','Managed Cells access unavailable');
+        const source=await this.managedCells.proxySource(userId,projectId,mounts,nativeProfileId);
+        return {...source,tunnelKey:()=>tunnelKey(this.options.root,source.serverId,source.principalId)};
     }
     listCellsProjects(userId: string, serverId: string) {
         if (!this.managedCells) throw new FSError('ECAPABILITY', 'Managed Cells access unavailable');
@@ -196,6 +204,9 @@ export class UserApplications {
 }
 
 export async function startUserHost(options: HttpHostOptions) {
+    checkAuthMode(options);
+    const paths = {root: options.root, usersDir: options.usersDir!};
+    await checkAuthRoot(paths);
     const baseUsers = options.certificates.users;
     if (!options.certificates.identity || !baseUsers) throw new Error('Multi-user hosting requires certificate-to-user enrollment');
     const cleanup: HostCleanup = [], audit = new AuditLog(options.auditFile), operationId = randomUUID(), started = Date.now();
@@ -204,6 +215,7 @@ export async function startUserHost(options: HttpHostOptions) {
         await validateUserHostPaths(options);
         await privateDirectory(path.join(options.root, '_meta'));
         cleanup.push(namedCleanup('storage.host-lock.release', await acquireHostLock(path.join(options.root, '_meta'))));
+        await checkAuthRoot(paths);
         const channel = await loadChannelHost(options);
         if (channel?.close) cleanup.push(namedCleanup('channel.host.close', async () => {await channel.close?.();}));
         await channel?.start?.();
@@ -237,7 +249,7 @@ export async function startUserHost(options: HttpHostOptions) {
                 budgets,
                 scheduleIndex,
             }),verifyDelegation: (id, grant) => grants.verifyCurrent(userId,grant.grantId,id,grant.branch,grant.scope)}));
-        const mcp = createMcpEndpoint({grants, modules, audit, runtime: async id => (await users.get(id)).runtime});
+        const mcp = createMcpEndpoint({grants, modules, audit, resolveProxy:users.proxySource.bind(users), runtime: async id => (await users.get(id)).runtime});
         cleanup.push(namedCleanup('users.close', () => users.close()));
         // Seed shared definitions via admin before listen; open other enrolled users lazily on demand.
         const enrolled = await effective.certificates.users!();

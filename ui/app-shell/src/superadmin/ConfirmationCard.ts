@@ -80,7 +80,7 @@ function delegationNotice(record: PendingConfirmationRecord): string {
     return `<div class="superadmin__confirm-delegation">
         <strong>${escapeHTML(t(isArchive(record) ? 'mcpGrants.externalArchive' : 'mcpGrants.external'))}</strong>
         <div>${escapeHTML(t('mcpGrants.clientName'))} · <bdi>${escapeHTML(client)}</bdi></div>
-        <div>${escapeHTML(t('mcpGrants.target'))} · <bdi>${escapeHTML(account || '—')}</bdi></div>
+        <div>${escapeHTML(t('mcpGrants.target'))} · <bdi>${escapeHTML(inert(account || '—'))}</bdi></div>
     </div>`;
 }
 
@@ -91,6 +91,10 @@ function renderItems(record: PendingConfirmationRecord, pending: boolean): strin
     if (!pending || rows.length <= 12 || !(archive || ['mail.delete','mail.google'].includes(record.action))) return list;
     const label = escapeHTML(t(archive ? 'superadmin.confirm.archiveItems' : 'superadmin.confirm.mailMatchItems', {count: rows.length}));
     return `<details><summary>${label}</summary>${list}</details>`;
+}
+
+function inert(value:string) {
+    return value.replace(/[\u0000-\u001f\u007f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/gu,'�');
 }
 
 function renderGoogle(item: SuperadminBatchItemRecord) {
@@ -106,7 +110,7 @@ function renderGoogle(item: SuperadminBatchItemRecord) {
     if (preview.to) rows.push([t('mail.to'), preview.to]);
     if (preview.subject) rows.push([t('mail.subject'), preview.subject]);
     const body = preview.body ? '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">' + escapeHTML(preview.body) + '</pre>' : '';
-    return renderDetailList(rows) + body;
+    return renderDetailList(rows.map(([key,value]) => [key,inert(value)])) + body;
 }
 
 function renderParameters(record: PendingConfirmationRecord): string {
@@ -152,7 +156,7 @@ function renderDecisionReview(review: NonNullable<SuperadminBatchItemRecord['dec
 function renderItem(item: SuperadminBatchItemRecord, pending: boolean, accepting: boolean, archive: boolean): string {
     return `
         <li class="superadmin__confirm-item" data-status="${escapeHTML(item.status)}">
-            <bdi class="superadmin__confirm-target">${escapeHTML(item.targetTitle ?? item.target.id)}</bdi>
+            <bdi class="superadmin__confirm-target">${escapeHTML(inert(item.targetTitle ?? item.target.id))}</bdi>
             ${archive ? archiveTarget(item) : ''}
             <span>${escapeHTML(item.target.scope)}</span>
             <span class="superadmin__confirm-outcome">${escapeHTML(t(`superadmin.confirm.status.${item.status}`))}${item.code ? ` · ${escapeHTML(item.code)}` : ''}</span>

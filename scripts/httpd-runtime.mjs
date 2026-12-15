@@ -144,13 +144,19 @@ function freezeLinks(directory, snapshot, packages) {
         rmSync(file); symlinkSync(path.relative(path.dirname(file), local), file, 'dir');
     }
 }
+export const requiredHttpAuth = 'nestos-http-explicit-auth-v1';
 export function verifyRelease(directory) {
     const manifest = JSON.parse(readFileSync(path.join(directory, 'release.json'), 'utf8'));
     if (!Array.isArray(manifest.files) || !manifest.files.length) throw new Error('Release manifest is missing');
+    let authEntry = false;
     for (const { file, sha256 } of manifest.files) {
         if (typeof file !== 'string' || path.isAbsolute(file) || file.split(/[\\/]/).includes('..')) throw new Error('Invalid release path');
-        if (createHash('sha256').update(readFileSync(path.join(directory, file))).digest('hex') !== sha256) throw new Error(`Release file changed: ${file}`);
+        const bytes = readFileSync(path.join(directory, file));
+        if (createHash('sha256').update(bytes).digest('hex') !== sha256) throw new Error(`Release file changed: ${file}`);
+        if (file === path.join('server', 'main.js')) authEntry = bytes.includes(requiredHttpAuth);
     }
+    if (!authEntry || manifest.httpAuthProtocol !== requiredHttpAuth)
+        throw Object.assign(new Error('HTTPD_AUTH_PROTOCOL_REQUIRED'), {code: 'HTTPD_AUTH_PROTOCOL_REQUIRED'});
     if (manifest.channelRevision) {
         const required = ['channel/host.mjs', 'channel/build.json'];
         if (!required.every(file => manifest.files.some(record => record.file === file))) throw new Error('Channel release files are missing');

@@ -20,11 +20,13 @@ async function setup(google=false) {
     const {runtime}=run;
     const {sessionId}=await runtime.superadmin!.createSessionDraft({title:'Resource test'});
     const filesRevision=await checkResourceGrant(runtime,'admin',sessionId,'main',scopes);
+    const revoke=new AbortController(),dispose=vi.fn(),disconnect=new AbortController();
+    const retainTask=vi.fn(async()=>({signal:revoke.signal,verify:async()=>revoke.signal.throwIfAborted(),dispose}));
     const ctx:ResourceContext={userId:'admin',clientId:'client',grantId:'grant',runtime,sessionId,branch:'main',
-        filesRevision,revision:1,signal:new AbortController().signal,scopes,verify:async()=>{},require:()=>{}};
+        filesRevision,revision:1,signal:disconnect.signal,retainTask,scopes,verify:async()=>disconnect.signal.throwIfAborted(),require:()=>{}};
     const mail=await runtime.vfs.openFileSystem(workspaceRoot('emails'));
     await mail.driver.createFile({parentPath:'/sample',name:'one.email',recursive:true,content:'Subject: First\n\nalpha'});
-    return {run,ctx,verifyDelegation,recordAudit};
+    return {run,ctx,verifyDelegation,recordAudit,dispose,revoke,disconnect,retainTask};
 }
 const call=(ctx:ResourceContext,name:string,args:Record<string,unknown>)=>
     invokeResource(ctx,operationKey(ctx,args.operationId),name,args) as Promise<any>;
@@ -83,17 +85,21 @@ it('limits discovery, rejects forged identities, unsafe paths and other principa
 },30000);
 
 it('freezes an attachment and uses an isolated child, replaying its existing summary',async()=>{
-    const {ctx,run}=await setup();
+    const {ctx,run,dispose}=await setup();
     const owner=await ctx.runtime.sessionFiles.acquireFiles(ctx.sessionId,'/');
     try {await owner.context.fs.driver.createFile({parentPath:'/attachments',name:'example.txt',content:'private report'});}
     finally {await owner.release();}
     const snapshot=await call(ctx,'collection_create',{path:'/files/attachments',operationId:'files'});
     expect(snapshot.selected).toBe(1);
     const input={operationId:'summarize',collectionId:snapshot.collectionId,prompt:'Summarize'};
-    const result=await call(ctx,'session_batch',input);
+    const accepted=await call(ctx,'session_batch',input);
+    expect(accepted).toMatchObject({status:'accepted',operationId:input.operationId,total:1,groups:1});
+    await vi.waitFor(()=>expect(dispose).toHaveBeenCalledTimes(1),{timeout:12000});
+    const result=await call(ctx,'session_results',{batchId:accepted.batchId});
     expect(result).toMatchObject({completed:1,failed:0});
-    expect(await call(ctx,'session_batch',input)).toEqual(result);
-    expect(await call(ctx,'session_results',{batchId:result.batchId})).toEqual(result);
+    expect(result.groups[0]).toMatchObject({trust:'untrusted',classification:'sensitive',source:'analysis_child'});
+    expect(await call(ctx,'session_batch',input)).toEqual(accepted);
+    await vi.waitFor(()=>expect(dispose).toHaveBeenCalledTimes(2),{timeout:12000});
     expect(run.fetch).toHaveBeenCalledTimes(1);
     expect(await call(ctx,'operation_status',{sourceOperationId:'summarize'})).toMatchObject({completed:1});
     await expect(call({...ctx,grantId:'other'},'operation_status',{sourceOperationId:'summarize'})).rejects.toThrow();
@@ -102,23 +108,25 @@ it('freezes an attachment and uses an isolated child, replaying its existing sum
 },30000);
 
 it('can discover and stop a running mail batch before its first child returns',async()=>{
-    const {ctx,run}=await setup();
+    const {ctx,run,dispose,retainTask}=await setup();
     const {collectionId}=await call(ctx,'fs_query',selection);
     const operationId='running', lookup={sourceOperationId:operationId};
     let release!:()=>void;
     const latch=new Promise<void>(resolve=>{release=resolve;});
     const auditChild=vi.fn((_task:string,_batch:string,_child:string)=>latch);
     const args={operationId,collectionId,prompt:'Summarize'};
-    const job=call({...ctx,auditChild},'session_batch',args);
-    const stopped=expect(job).rejects.toThrow('SESSION_BATCH_CANCELLED');
+    const job=await call({...ctx,auditChild},'session_batch',args);
     try {
         await vi.waitFor(()=>expect(auditChild).toHaveBeenCalledTimes(1),{timeout:5000});
         const [,batchId]=auditChild.mock.calls[0];
         expect(await call(ctx,'operation_status',lookup)).toMatchObject({batchId,completed:0,total:1});
-        await expect(call(ctx,'session_batch',args)).rejects.toThrow('SESSION_BATCH_BUSY');
+        expect(await call(ctx,'session_batch',args)).toEqual(job);
+        expect(retainTask).toHaveBeenCalledTimes(1);
+        await expect(call(ctx,'session_batch',{...args,operationId:'another'})).rejects.toThrow('SESSION_BATCH_BUSY');
+        await expect(call(ctx,'session_batch',{...args,prompt:'another'})).rejects.toThrow('RESOURCE_OPERATION_CONFLICT');
         expect(await call(ctx,'operation_cancel',lookup)).toMatchObject({status:'cancellation_requested'});
     } finally {release();}
-    await stopped;
+    await vi.waitFor(()=>expect(dispose).toHaveBeenCalledTimes(1));
     expect(run.fetch).not.toHaveBeenCalled();
     await expect(call(ctx,'session_batch',args)).rejects.toThrow('SESSION_BATCH_CANCELLED');
 },30000);
@@ -146,7 +154,7 @@ function gmailInbox() {
 }
 
 it('freezes 50 Gmail messages, records five children and waits for the owner before trashing',async()=>{
-    const {ctx,run}=await setup(true);
+    const {ctx,run,dispose}=await setup(true);
     const {handle,posted}=gmailInbox();
     run.fetch.mockImplementation(handle);
     const auditChild=vi.fn(async(_task:string,_batch:string,_child:string)=>{});
@@ -154,8 +162,17 @@ it('freezes 50 Gmail messages, records five children and waits for the owner bef
     const {collectionId,selected}=await call(manager,'fs_query',{...selection,connection:'one',limit:50});
     expect(selected).toBe(50);
     const input={collectionId,operationId:'analyze',mode:'full',prompt:'Summarize',batchSize:10,maxConcurrency:5};
-    const result=await call(manager,'session_batch',input);
+    const disconnect=new AbortController();
+    const accepted=await call({...manager,signal:disconnect.signal,verify:async()=>disconnect.signal.throwIfAborted()},'session_batch',input);
+    expect(accepted).toMatchObject({status:'accepted',operationId:'analyze',total:50,groups:5});
+    disconnect.abort();
+    await vi.waitFor(()=>expect(dispose).toHaveBeenCalledTimes(1),{timeout:25000});
+    const result=await call(manager,'session_results',{sourceOperationId:'analyze'});
     expect(result).toMatchObject({completed:50,failed:0,unknown:0});
+    const workbench=await ctx.runtime.superadmin!.readAnalysisProgress(ctx.sessionId,'main');
+    expect(workbench).toMatchObject({status:'completed',batchId:accepted.batchId,total:50,completed:50});
+    expect(JSON.stringify(workbench)).not.toMatch(/summary|grantId|shardDigest|Subject|Evidence/);
+    await expect(ctx.runtime.superadmin!.readAnalysisProgress(ctx.sessionId,'other')).rejects.toThrow();
     expect(new Set(auditChild.mock.calls.map(row=>row[2])).size).toBe(5);
     const deletion={collectionId,operationId:'trash',action:'gmail_trash'};
     await expect(call(ctx,'fs_delete',deletion)).rejects.toThrow();
@@ -170,6 +187,66 @@ it('freezes 50 Gmail messages, records five children and waits for the owner bef
     expect(run.fetch).not.toHaveBeenCalled();
     expect(posted).toHaveLength(50);
     expect(new Set(posted).size).toBe(50);
+},35000);
+
+it('aborts dependent tasks on grant revocation and refuses to retain a missing lease',async()=>{
+    const {ctx,run,revoke,dispose}=await setup();
+    const {collectionId}=await call(ctx,'fs_query',selection);
+    const input={collectionId,operationId:'revoke-test',prompt:'Summarize'};
+    await expect(call({...ctx,retainTask:undefined},'session_batch',input)).rejects.toThrow('SESSION_BATCH_LEASE_UNAVAILABLE');
+    await call({...ctx,auditChild:async()=>revoke.abort()},'session_batch',input);
+    await vi.waitFor(()=>expect(dispose).toHaveBeenCalledTimes(1));
+    expect(run.fetch).not.toHaveBeenCalled();
+    const progress=await ctx.runtime.superadmin!.readAnalysisProgress(ctx.sessionId,'main');
+    expect(progress).toMatchObject({status:'interrupted',completed:0});
+},30000);
+
+it('records a changed message by its frozen index and excludes it from the child material',async()=>{
+    const {ctx,run,dispose}=await setup(true);
+    const {handle}=gmailInbox();
+    run.fetch.mockImplementation(async(raw,init)=>{
+        if(String(raw).includes('messages/m2?format=full'))return Response.json({id:'m2',historyId:'2'});
+        if(!String(raw).includes('gmail.googleapis.com'))expect(init.body).not.toContain('Evidence m2');
+        return handle(raw,init);
+    });
+    const {collectionId}=await call(ctx,'fs_query',{...selection,connection:'one',limit:5});
+    const {batchId}=await call(ctx,'session_batch',{collectionId,operationId:'changed',mode:'full',prompt:'Summarize'});
+    await vi.waitFor(()=>expect(dispose).toHaveBeenCalledTimes(1),{timeout:12000});
+    expect(await call(ctx,'session_results',{batchId})).toMatchObject({total:5,completed:4,failed:1,conflicts:1,status:'partial',
+        groups:[{conflicts:[{index:2,code:'MAIL_MESSAGE_CHANGED'}]}]});
+},30000);
+
+it('runs identical 50-message snapshots with one and five slots without reselecting mail',async()=>{
+    const {ctx,run,dispose}=await setup(true);
+    const {handle}=gmailInbox();
+    let current=0,peak=0,models=0,searches=0,reads=0;
+    run.fetch.mockImplementation(async(raw,init)=>{
+        const url=new URL(String(raw));
+        if(url.hostname==='gmail.googleapis.com') {
+            if(url.pathname.endsWith('/messages'))searches++;
+            if(url.searchParams.get('format')==='full')reads++;
+            return handle(raw,init);
+        }
+        peak=Math.max(peak,++current);models++;
+        try {await new Promise(resolve=>setTimeout(resolve,160));return await handle(raw,init);}
+        finally {current--;}
+    });
+    const {collectionId}=await call(ctx,'fs_query',{...selection,connection:'one',limit:50});
+    for(const slots of [1,5]) {
+        current=peak=models=reads=0;dispose.mockClear();
+        const started=performance.now(),operationId='width-'+slots;
+        const args={collectionId,operationId,mode:'full',prompt:'Summarize',batchSize:10,maxConcurrency:slots};
+        const ack=await call(ctx,'session_batch',args),ackMs=performance.now()-started;
+        expect(ack).toMatchObject({status:'accepted',total:50,groups:5});
+        await vi.waitFor(()=>expect(dispose).toHaveBeenCalledTimes(1),{timeout:13000});
+        const result=await call(ctx,'operation_status',{sourceOperationId:operationId});
+        expect(result).toMatchObject({status:'completed',total:50,completed:50});
+        expect({models,reads,searches}).toEqual({models:5,reads:50,searches:1});
+        expect(peak).toBeLessThanOrEqual(slots);
+        if(slots>1)expect(peak).toBeGreaterThan(1);
+        console.info(JSON.stringify({operation:'mcp.analysis.comparison',slots,peak,models,reads,searches,
+            ackMs:Math.round(ackMs),durationMs:Math.round(performance.now()-started)}));
+    }
 },35000);
 
 async function approve(ctx:ResourceContext,requestId:string) {
@@ -207,7 +284,9 @@ it('keeps the old session grant narrow and makes scoped archive and restore reve
 it('archives local mail by exact thread and restores it with a fresh archived selection',async()=>{
     const {ctx}=await setup();
     const manager={...ctx,scopes:['mail.list','mail.archive.propose']};
-    const query=(view:string)=>call(manager,'fs_query',{path:'/mail',view});
+    await expect(call(manager,'fs_query',{path:'/mail'})).rejects.toMatchObject({code:'INVALID_OPERATION_ID'});
+    let next=0;
+    const query=(view:string)=>call(manager,'fs_query',{path:'/mail',view,operationId:'select-'+ ++next});
     const {collectionId}=await query('active');
     const path='/mail/collections/'+collectionId;
     const pending=await call(manager,'fs_archive',{path,operationId:'archive-local'});

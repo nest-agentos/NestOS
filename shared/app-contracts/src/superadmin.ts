@@ -446,10 +446,28 @@ export function mailConfirmationMatch(params: Record<string, unknown>): {field: 
 }
 
 export interface SuperadminChangeEvent {
-    kind: 'session' | 'confirmation' | 'schedule' | 'run' | 'permissions' | 'refresh';
+    kind: 'session' | 'confirmation' | 'analysis' | 'schedule' | 'run' | 'permissions' | 'refresh';
     resourceId?: string;
     revision: number;
     created?: true;
+}
+
+/** Workbench projection. Child text, source identities and grant credentials stay on the host. */
+export interface SuperadminAnalysisProgress {
+    batchId: string;
+    updatedAt: number;
+    status: 'running' | 'completed' | 'partial' | 'failed' | 'cancelled' | 'unknown' | 'interrupted';
+    total: number;
+    completed: number;
+    failed: number;
+    cancelled: number;
+    unknown: number;
+    truncated: number;
+    conflicts: number;
+    groups: Array<{
+        index: number; offset: number; count: number; childSessionId?: string;
+        state: 'pending' | 'reading' | 'analyzing' | 'completed' | 'failed' | 'unknown' | 'cancelled';
+    }>;
 }
 
 export interface SuperadminSwarmProject {id: string; name: string}
@@ -464,6 +482,7 @@ export interface SuperadminSwarmProjectRequest {
 }
 
 export interface SuperadminPort {
+    readAnalysisProgress?(sessionId: string, branch: string): Promise<SuperadminAnalysisProgress | undefined>;
     capabilities(): Promise<SuperadminCapabilitySummary>;
     workbenchProject?(): Promise<import('./ports/projects').ProjectFolder>;
     overview(request?: SuperadminOverviewRequest): Promise<SuperadminOverview>;

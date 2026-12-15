@@ -1,3 +1,4 @@
+import {parseUniqueJSON} from '../runtime/strict-json';
 import {sniCertificate} from './sni-certificate';
 import { X509Certificate } from 'node:crypto';
 import { readFile, lstat } from 'node:fs/promises';
@@ -70,14 +71,13 @@ export function validUserId(value: unknown): value is string {
 async function enrollments(file: string): Promise<Array<[string, string]>> {
     const source = await readFile(file, 'utf8');
     let value: unknown;
-    try {value = JSON.parse(source);}
+    try {value = parseUniqueJSON(source);}
     catch {throw Object.assign(new Error('Invalid client enrollment JSON'), {code: 'CLIENT_POLICY_INVALID'});}
     return parseEnrollments(value);
 }
-function parseEnrollments(value: unknown): Array<[string, string]> {
-    const entries = Array.isArray(value) ? value.map(fingerprint => [fingerprint, 'admin'])
-        : value && typeof value === 'object' ? Object.entries(value).map(([fingerprint, user]) => [fingerprint,
-            user && typeof user === 'object' ? (user as {userId?: unknown}).userId : undefined]) : [];
+export function parseEnrollments(value: unknown): Array<[string, string]> {
+    const entries = !Array.isArray(value) && value && typeof value === 'object' ? Object.entries(value).map(([fingerprint, user]) => [fingerprint,
+            user && typeof user === 'object' && Object.keys(user).length === 1 ? (user as {userId?: unknown}).userId : undefined]) : [];
     if (!entries.length || entries.length > 100 || entries.some(([fingerprint, user]) =>
         typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint) || !validUserId(user))) {
         throw Object.assign(new Error('Expected explicitly allowed certificate fingerprints with valid userId mappings'), {code: 'CLIENT_POLICY_INVALID'});

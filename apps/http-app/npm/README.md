@@ -21,8 +21,7 @@ nestos init-certs --cert-host 192.168.31.10
 # 等价于 nestos --init-certs --cert-host 192.168.31.10
 ```
 
-也可首次直接运行 `nestos httpd`：交互终端发现证书目录不存在时，会询问是否生成，默认不生成；
-确认后填写实际访问 IP/DNS，生成身份、打印浏览器导入文件位置并继续启动。
+请在登记目录前显式生成证书。
 已有目录不会被覆盖，包括内容不完整的目录。systemd 等标准输入不是终端的非交互启动缺少证书时立即提示初始化命令，不等待输入。
 自动生成仍需要 OpenSSL，不会使用自签服务器证书绕过客户端认证。
 
@@ -33,11 +32,12 @@ nestos init-certs --cert-host 192.168.31.10
 1. `ca.crt`：受信任的证书颁发机构，用来验证服务器。
 2. `browser-client.p12`：个人证书，导入密码见同目录 `client-password.txt`。
 
-启动服务：
+先按下节示例配置 `http.authMode` 和 `http.usersDir`。新安装登记空目录后启动服务。
 
 ```bash
+nestos httpd --auth-setup init
+nestos httpd --auth-setup check
 nestos httpd
-# 也可以直接 nestos，或 nestos start
 ```
 
 默认监听 HTTPS `0.0.0.0:2000`。打开 `https://192.168.31.10:2000`，选择导入的客户端证书。没有客户端身份的普通浏览器不能连接；不提供匿名或明文降级。
@@ -52,6 +52,8 @@ nestos httpd
 {
   "rootDir": "/home/li/share/prj/pair-x1/nestos",
   "http": {
+    "authMode": "multi-user",
+    "usersDir": "/home/li/share/prj/pair-x1/nestos/home",
     "certDir": "/home/li/.config/nestos/http-certs",
     "authDir": "/home/li/.config/nestos/http-auth"
   }
@@ -72,7 +74,7 @@ nestos httpd --root /srv/nestos/data --cert-dir /srv/nestos-private/certs \
   --auth-dir /srv/nestos-private/auth --audit-file /srv/nestos-private/audit.jsonl
 ```
 
-修改目录不会自动搬迁证书、凭据或应用数据。迁移前停止宿主，完整备份并复制原目录，保留私有权限，再修改配置并启动。更新 npm 包也不会重建证书或删除数据。
+旧安装在停机备份后按顺序执行 `nestos httpd --auth-setup plan`、`apply` 和 `check`。若 `clients.json` 是旧数组，在 `plan` 和 `apply` 命令后增加 `--auth-mapping /private/verified-clients.json`，为每个原指纹指定核对过的 `{"userId":"用户名"}`。旧授权须重新签发。修改目录不会自动搬迁证书、凭据或应用数据。迁移前停止宿主，完整备份并复制原目录，保留私有权限，再修改配置并启动。更新 npm 包也不会重建证书或删除数据。
 
 ## 功能
 

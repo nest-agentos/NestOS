@@ -49,7 +49,7 @@ it('sends the first input through the real httpd CLI without unloading an unmate
         await mounts.bindProject(project.project.id,connection,'/work','rw');
         await local.close(); local=undefined;
         const certs=path.join(root,'certs'); await createCertificates(certs,['127.0.0.1']);
-        host=await startHost({root:options.profile,sidecar:path.join(options.profile,'_meta'),authDir:options.authDir,auditFile:path.join(root,'http-audit.jsonl'),
+        host=await startHost({authMode: 'single-user-dev', root:options.profile,sidecar:path.join(options.profile,'_meta'),authDir:options.authDir,auditFile:path.join(root,'http-audit.jsonl'),
             certificates:await loadCertificates(certs),staticDir:root,port:0,host:'127.0.0.1',backlog:32});
         const port=(host.server.address() as {port:number}).port;
         const profiles=await cli(['conversation','profiles',project.project.id],certs,port);

@@ -631,6 +631,8 @@ export class SuperadminCatalogService {
                 sessionId: row.sessionId ?? null,
                 clientId: row.clientId ?? null,
                 grantId: row.grantId ?? null,
+                deniedLayer: row.deniedLayer ?? null,
+                reasonCode: row.reasonCode ?? null,
                 taskId: row.taskId ?? null,
                 effectId: row.effectId ?? null,
                 batchId: row.batchId ?? null,

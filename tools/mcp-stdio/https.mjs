@@ -1,3 +1,4 @@
+import {sign} from 'node:crypto';
 import {request as httpsRequest} from 'node:https';
 
 const maxResponse = 1024 * 1024;
@@ -35,7 +36,13 @@ async function responseBody(response) {
     }
 }
 
-async function receive(response, id, token) {
+async function receive(response, id, token, pairing) {
+    if (pairing && response.statusCode === 401) {
+        const challenge = await responseBody(response);
+        if (challenge?.code !== 'MCP_INSTANCE_PROOF_REQUIRED' || !/^[\w-]{43}$/.test(challenge.nonce))
+            throw new RelayError('MCP_INSTANCE_DENIED');
+        return {challenge: challenge.nonce};
+    }
     const status = response.statusCode;
     if (id === undefined && status === 202) {
         response.destroy();
@@ -53,11 +60,11 @@ async function receive(response, id, token) {
     return reply;
 }
 
-function post(request, opts, body, id, token, timeoutMs) {
+function post(request, opts, body, id, token, timeoutMs, pairing = false) {
     let timer;
     return new Promise((resolve, reject) => {
         const req = request(opts, res => {
-            receive(res, id, token).then(resolve, error => {
+            receive(res, id, token, pairing).then(resolve, error => {
                 reject(error);
                 res.destroy();
             });
@@ -75,7 +82,13 @@ export function createForwarder(config, request = httpsRequest, timeoutMs = 610_
     let version;
     return async (rpc, body) => {
         const opts = options(config, Buffer.byteLength(body), version);
-        const reply = await post(request, opts, body, rpc.id, config.token, timeoutMs);
+        let reply = await post(request, opts, body, rpc.id, config.token, timeoutMs, !!config.instanceKey);
+        if (reply?.challenge) {
+            const bytes = Buffer.concat([Buffer.from('nestos-mcp-v1\n' + reply.challenge + '\n'), Buffer.from(body)]);
+            const signature = sign(null, bytes, config.instanceKey).toString('base64url');
+            const proof = {...opts, headers: {...opts.headers, Authorization: opts.headers.Authorization + '.' + reply.challenge + '.' + signature}};
+            reply = await post(request, proof, body, rpc.id, config.token, timeoutMs);
+        }
         if (rpc.method === 'initialize' && versions.includes(reply?.result?.protocolVersion))
             version = reply.result.protocolVersion;
         return reply;

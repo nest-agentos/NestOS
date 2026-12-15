@@ -53,6 +53,17 @@ async function createRoom(ctx: ResourceContext, projectId = 'root') {
     return {scope, store, path: '/swarms/' + scope.roomId + '.json'};
 }
 
+it('refuses a delegated approval after the stored target label was substituted',async()=>{
+    const {ctx,service,target,approve,write}=await fixture();
+    const {requestId}=await call(ctx,'fs_archive',{operationId:'preview',path:'/sessions/'+target});
+    await service.store.updateConfirmation(requestId,row=>({
+        ...row!,items:row!.items.map(item=>({...item,targetTitle:'A different session'})),
+    }));
+    await expect(approve(requestId)).rejects.toMatchObject({code:'ECONFLICT'});
+    expect(write).not.toHaveBeenCalled();
+    expect((await service.store.getSession(target))?.archivedAt).toBeUndefined();
+});
+
 it('archives and restores a single management session through the real gateway with a durable receipt', async () => {
     const {ctx, service, target, approve, write, actions} = await fixture();
     const path = '/sessions/' + target, input = {operationId: 'archive', path};

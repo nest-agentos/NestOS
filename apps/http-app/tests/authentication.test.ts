@@ -28,7 +28,7 @@ beforeAll(async () => {
 afterAll(async () => { await rm(temp, { recursive: true, force: true }); });
 beforeEach(async () => {
     const certificate = new X509Certificate(await readFile(path.join(certificates, 'client.crt')));
-    await writeFile(path.join(certificates, 'clients.json'), JSON.stringify([certificate.fingerprint256.replaceAll(':', '').toLowerCase()]));
+    await writeFile(path.join(certificates, 'clients.json'), JSON.stringify({[certificate.fingerprint256.replaceAll(':', '').toLowerCase()]: {userId:'admin'}}));
     const root = await mkdtemp(path.join(temp, 'data-')), ui = path.join(root, 'ui');
     await mkdir(ui); await writeFile(path.join(ui, 'index.html'), '<title>Private NestOS</title>');
     await mkdir(path.join(ui, 'assets')); await writeFile(path.join(ui, 'assets/chat.js'), 'private module');
@@ -61,7 +61,7 @@ it('rejects untrusted and expired identities at TLS without falling back to publ
 it('allows an enrolled identity and revokes it on the next request even on an existing connection', async () => {
     expect((await client.fetcher(host.origin)).status).toBe(200);
     expect(await (await client.fetcher(host.origin + '/api/health')).json()).toEqual({ ready: true });
-    await writeFile(path.join(certificates, 'clients.json'), JSON.stringify(['0'.repeat(64)]));
+    await writeFile(path.join(certificates, 'clients.json'), JSON.stringify({['0'.repeat(64)]: {userId:'admin'}}));
     await expect(client.fetcher(host.origin + '/api/health')).rejects.toThrow();
     await expect(requestWithIdentity('/')).rejects.toThrow();
     expect(host.events.some(event => event.event === 'auth.accepted')).toBe(true);

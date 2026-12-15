@@ -5,6 +5,41 @@ import {mountManagementConfirmations} from '../src/superadmin/workbench-panels';
 
 afterEach(() => {document.body.replaceChildren();});
 
+it('restores authorized batch progress from the existing feed, defers hidden updates and ignores other sessions',async()=>{
+    const source={batchId:'sb-'+'b'.repeat(32),status:'running',updatedAt:Date.now(),total:50,completed:10,
+        failed:0,unknown:0,cancelled:0,truncated:1,conflicts:0,
+        groups:[{index:0,offset:0,count:10,state:'completed',childSessionId:'child-01',summary:'untrusted'}]};
+    const readAnalysisProgress=vi.fn(async()=>source);
+    let notify!:(event:SuperadminChangeEvent)=>void;
+    const host=document.body.appendChild(document.createElement('div'));
+    const port={readAnalysisProgress} as unknown as SuperadminPort;
+    const dock=mountManagementConfirmations(host,{port,canOperate:true,isAdmin:false,observe:listen=>{
+        notify=listen;return ()=>{};
+    }},'one',vi.fn(),{initial:[],branch:'main'});
+    try {
+        await vi.waitFor(()=>expect(host.textContent).toContain('10/50'));
+        expect(readAnalysisProgress).toHaveBeenCalledExactlyOnceWith('one','main');
+        expect(host.textContent).not.toContain('untrusted');
+        expect(host.querySelector('a')?.href).toContain('child-01');
+        notify({kind:'analysis',resourceId:'other',revision:2});
+        host.hidden=true;
+        notify({kind:'analysis',resourceId:'one',revision:3});
+        source.completed=50;source.status='completed';
+        await new Promise(resolve=>setTimeout(resolve,260));
+        expect(readAnalysisProgress).toHaveBeenCalledTimes(1);
+        host.hidden=false;
+        await vi.waitFor(()=>expect(host.textContent).toContain('50/50'));
+        expect(readAnalysisProgress).toHaveBeenCalledTimes(2);
+        window.dispatchEvent(new Event('offline'));
+        expect(host.textContent).toContain('50/50');
+        window.dispatchEvent(new Event('online'));
+        await vi.waitFor(()=>expect(readAnalysisProgress).toHaveBeenCalledTimes(3));
+        notify({kind:'permissions',revision:4});
+        expect(host.querySelector<HTMLDetailsElement>('.superadmin__analysis-progress')?.hidden).toBe(true);
+    } finally {dock.close();}
+    expect(host.childElementCount).toBe(0);
+});
+
 function record(requestId: string): PendingConfirmationRecord {
     return {requestId, operationId: requestId, action: 'session.stop', initiatorId: 'admin', summary: requestId,
         impact: 'Stops the session', digest: requestId, authorizationRevision: 1, isBatch: false,

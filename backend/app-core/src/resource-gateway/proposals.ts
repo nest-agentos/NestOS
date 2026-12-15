@@ -51,6 +51,7 @@ export async function receipt(context:ResourceContext, requestId:unknown) {
     requireScope(context,delegation.scope);
     const pending=record.status==='pending';
     const status=pending ? (Date.now()>=record.expiresAt?'expired':'pending_confirmation') : record.receipt?.status??record.status;
-    return {requestId,operationId:delegation.operationId,status,expiresAt:record.expiresAt,matched:record.items.length,
+    return {requestId,...(status==='pending_confirmation'&&{confirmationId:requestId,confirmationCode:requestId}),
+        operationId:delegation.operationId,status,expiresAt:record.expiresAt,matched:record.items.length,
         action:delegation.scope,archived:record.params.archived,items:record.items.map(({status,code,operationId})=>({operationId,status,code}))};
 }

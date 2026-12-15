@@ -15,7 +15,7 @@ interface Options {
 const logger = createModuleLogger('mcp-grants');
 const scopeLabel = (scope: McpGrantScope) => html(t(`mcpGrants.${scope}`));
 const requiresOperation = (scope: McpGrantScope) => scope.endsWith('.propose') || scope === 'analysis.run';
-type Action = 'list' | 'issue' | 'revoke' | 'audit';
+type Action = 'release' | 'bindProxy' | 'list' | 'issue' | 'revoke' | 'audit';
 const invalid = () => Object.assign(new Error('Invalid grant receipt'), {code: 'GRANT_RECEIPT_INVALID'});
 
 export function showMcpGrants(options: Options, signal: AbortSignal) {
@@ -34,7 +34,10 @@ function markup({title, branch, canOperate}: Options) {
             title="${html(t('mcpGrants.clientHint'))}" placeholder="codex-desktop"></label>
         <label>${html(t('mcpGrants.expiry'))}<select name="duration">
             ${[15,60,240,1440].map(count => `<option value="${count * 60}">${html(t('mcpGrants.minutes', {count}))}</option>`).join('')}
-        </select></label></fieldset>
+        </select></label>
+        <label>${html(t('mcpGrants.instance'))}<input name="instanceKey" maxlength="43" pattern="[A-Za-z0-9_\\-]{43}" spellcheck="false"></label>
+        <label><input type="checkbox" name="sensitive">${html(t('mcpGrants.sensitive'))}</label>
+        </fieldset>
         <fieldset disabled><legend>${html(t('mcpGrants.permissions'))}</legend>
         ${choices.map(scope => `<label><input type="checkbox" name="scope" value="${scope}">${scopeLabel(scope)}</label>`).join('')}
         </fieldset><p data-requirements aria-live="polite" hidden></p>
@@ -90,13 +93,37 @@ function grantItem(row: McpGrantInfo, options: Options) {
     return `<li><header><strong>${html(row.clientId)}</strong><span>${html(t(`mcpGrants.${state}`))}</span>
         ${state === 'active' ? `<button type="button" data-action="revoke" data-id="${html(row.id)}">${html(t('mcpGrants.revoke'))}</button>` : ''}</header>
         <small>${html(session)} · ${html(row.branch)} · ${html(t('superadmin.confirm.expires', {time: expires}))}</small>
-        <div>${row.scopes.map(scopeLabel).join(' · ')}</div></li>`;
+        <div>${row.scopes.map(scopeLabel).join(' · ')}</div>
+        ${state==='active' && row.proxyActive?html(t('mcpGrants.connected')):''}
+        ${state==='active' && !row.proxyActive && !row.paired && options.mcpGrants.bindProxy && row.sessionId===options.sessionId && row.branch===options.branch
+            ? proxyFields(row.id):''}
+        ${state==='active' && row.sessionId===options.sessionId && row.branch===options.branch ? releases(row):''}</li>`;
+}
+
+function releases(row:McpGrantInfo) {
+    return (row.releases??[]).map(info=>`<details>
+        <summary>${html(t('mcpGrants.review'))} · ${html(info.tool)} · ${info.bytes} B</summary>
+        <bdi>${html(info.resource.replace(/[\u202a-\u202e\u2066-\u2069]/gu,'�'))}</bdi>
+        <div>${html(formatDateTime(new Date(info.expiresAt)))}</div>
+        <code>${html(info.digest)}</code>
+        <button type="button" data-action="release" data-id="${html(info.id)}">${html(t('mcpGrants.release'))}</button>
+    </details>`).join('');
+}
+
+function proxyFields(id:string) {
+    return `<details><summary>${html(t('mcpGrants.proxy'))}</summary>
+        <label>${html(t('mcpGrants.project'))}<input autocomplete="off" name="project" maxlength="128"></label>
+        <label>${html(t('mcpGrants.profile'))}<input autocomplete="off" name="profile" maxlength="128"></label>
+        <label>${html(t('mcpGrants.native'))}<input autocomplete="off" name="native" maxlength="128"></label>
+        <button type="button" data-action="bindProxy" data-id="${html(id)}">${html(t('mcpGrants.bind'))}</button>
+    </details>`;
 }
 
 function auditItem(row: SuperadminResourceSummary) {
     const when = row.updatedAt ? formatDateTime(new Date(row.updatedAt)) : '';
     const fields = [when, row.title, row.subtitle, row.status, row.metadata?.stage,
-        row.metadata?.clientId, row.metadata?.operationId, row.metadata?.batchId, row.metadata?.confirmationId];
+        row.metadata?.deniedLayer, typeof row.metadata?.durationMs==='number'?row.metadata.durationMs+' ms':'',
+        row.metadata?.clientId, row.metadata?.grantId, row.metadata?.operationId, row.metadata?.batchId, row.metadata?.confirmationId];
     return `<li>${html(fields.filter(Boolean).join(' · '))}</li>`;
 }
 
@@ -142,7 +169,7 @@ class GrantDialog {
             const {action, id} = button.dataset;
             if (action === 'close') close();
             else if (action === 'clear') this.clear();
-            else if (action === 'list' || action === 'audit' || action === 'revoke') void this.run(action, id);
+            else if (action === 'release' || action === 'bindProxy' || action === 'list' || action === 'audit' || action === 'revoke') void this.run(action, id);
         };
         window.addEventListener('pagehide', close, {signal: this.lifetime.signal});
         document.body.append(this.dialog);
@@ -206,6 +233,8 @@ class GrantDialog {
 
     private async request(action: Action, operationId: string, id?: string, data?: FormData) {
         const {mcpGrants, port} = this.options, {signal} = this.lifetime;
+        if (action === 'release' && id)return this.approve(id,operationId,signal);
+        if (action === 'bindProxy' && id) return this.bindProxy(operationId,signal,id);
         if (action === 'issue') return this.issue(operationId, signal, data!);
         if (action === 'audit') {
             const list = this.dialog.querySelector('[data-events]')!;
@@ -227,23 +256,58 @@ class GrantDialog {
         return this.canIssue ? '' : t('mcpGrants.disabled');
     }
 
+    private async approve(id:string,operationId:string,signal:AbortSignal) {
+        const grant=this.rows.find(row=>row.releases?.some(item=>item.id===id));
+        const item=grant?.releases?.find(row=>row.id===id);
+        if(!grant||!item||!this.options.mcpGrants.release)throw invalid();
+        const result=await this.options.mcpGrants.release({id,grantId:grant.id,digest:item.digest,operationId},signal);
+        if(!result.approved)throw invalid();
+        grant.releases=grant.releases?.filter(row=>row.id!==id);
+        return t('mcpGrants.released');
+    }
+
+    private async bindProxy(operationId:string,signal:AbortSignal,grantId:string) {
+        const button=Array.from(this.dialog.querySelectorAll<HTMLButtonElement>('button[data-action="bindProxy"]'))
+            .find(element=>element.dataset.id===grantId);
+        const entry=button?.closest('details');
+        const projectId=entry?.querySelector<HTMLInputElement>('[name=project]')?.value.trim();
+        const nativeSessionId=entry?.querySelector<HTMLInputElement>('[name=native]')?.value.trim() || undefined;
+        const nativeProfileId=entry?.querySelector<HTMLInputElement>('[name=profile]')?.value.trim() || undefined;
+        if(!!nativeSessionId!==!!nativeProfileId)return t('mcpGrants.profile');
+        if(!projectId||!this.options.mcpGrants.bindProxy)return t('mcpGrants.project');
+        const result=await this.options.mcpGrants.bindProxy({operationId,grantId,projectId,nativeSessionId,nativeProfileId},signal);
+        signal.throwIfAborted();
+        if(!/^nmp_[\w-]{43}$/.test(result.token)||!result.endpoint)throw invalid();
+        this.rows=this.rows.map(row=>row.id===grantId?{...row,proxyActive:true}:row);
+        this.showToken(result.token);
+        return t('mcpGrants.endpoint',{endpoint:result.endpoint});
+    }
+
     private async issue(operationId: string, signal: AbortSignal, data: FormData) {
         const {mcpGrants, sessionId, branch, canOperate} = this.options;
         const scopes = MCP_GRANT_SCOPES.filter(scope => data.getAll('scope').includes(scope) && (canOperate || !requiresOperation(scope)));
         if (!this.loaded || !scopes.length) return t('mcpGrants.select');
         const clientId = String(data.get('client')).trim();
-        const {grant, token} = await mcpGrants.issue({clientId, sessionId, branch, scopes, ttlSeconds: Number(data.get('duration')), operationId}, signal);
+        const instanceKey=String(data.get('instanceKey')??'').trim();
+        const sensitive=data.has('sensitive'),ttlSeconds=Number(data.get('duration'));
+        if(sensitive&&(!instanceKey||ttlSeconds>900))return t('mcpGrants.sensitive');
+        const {grant, token} = await mcpGrants.issue({clientId, sessionId, branch, scopes, ttlSeconds, operationId,
+            ...(instanceKey && {instanceKey}),...(sensitive && {disclosure:'sensitive' as const})}, signal);
         signal.throwIfAborted();
         if (!this.dialog.open) return '';
         if (!token || grant.clientId !== clientId || grant.sessionId !== sessionId || grant.branch !== branch) throw invalid();
         if (grant.scopes.length !== scopes.length || !scopes.every(scope => grant.scopes.includes(scope))) throw invalid();
         this.rows.unshift(grant);
         this.form.reset();
+        this.showToken(token);
+        return t('mcpGrants.issued', {client: clientId});
+    }
+
+    private showToken(token:string) {
         this.secret.closest('section')!.hidden = false;
         this.secret.value = token;
         this.secret.focus();
         this.secret.select();
         this.expiry = setTimeout(() => this.clear(), 60_000);
-        return t('mcpGrants.issued', {client: clientId});
     }
 }

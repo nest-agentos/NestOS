@@ -1,3 +1,4 @@
+import {checkAuthMode, checkDevRoot, type HttpAuthMode} from './auth-root';
 import {startUserHost} from './user-host';
 import path from 'node:path';
 import { closeHostResources, namedCleanup, type HostCleanup } from '../runtime/host-runtime';
@@ -14,6 +15,7 @@ import {readSuperadminAudit} from '../logging/superadmin-audit';
 import {HostExtensions} from '../extensions/registry';
 
 export interface HttpHostOptions {
+    authMode: HttpAuthMode;
     signal?: AbortSignal;
     strictPathChecks?: boolean;
     authorizationRedirectUri?: string;
@@ -31,7 +33,9 @@ export interface HttpHostOptions {
 
 /** Admit traffic only after the application's server readiness barrier succeeds. */
 export async function startHost(options: HttpHostOptions) {
-    if (options.usersDir) return startUserHost({...options, strictPathChecks: options.strictPathChecks ?? true});
+    checkAuthMode(options);
+    if (options.authMode === 'multi-user') return startUserHost({...options, strictPathChecks: options.strictPathChecks ?? true});
+    await checkDevRoot(options.root);
     if (options.passwordLogin) throw new Error('Password login requires http.usersDir');
     if (channelEnabled(options.channel)) throw new Error('Message Channels require http.usersDir');
     if ((await options.certificates.users?.())?.some(user => user !== 'admin'))

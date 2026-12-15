@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RemoteExposurePolicy v1 (draft)",
+  "description": "One host-managed rule at a tool or mount. Missing rules deny. No remote direct writes in v1.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "remoteAllowed", "allowedClientTiers", "allowedEffects", "allowedDisclosures", "requireConfirmation"],
+  "properties": {
+    "version": {"const": 1},
+    "remoteAllowed": {"type": "boolean"},
+    "allowedClientTiers": {
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": ["trusted_managed", "standard_remote"]}
+    },
+    "allowedEffects": {
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": ["read", "run_analysis", "propose_write"]}
+    },
+    "allowedDisclosures": {
+      "type": "array", "uniqueItems": true,
+      "items": {"enum": ["metadata", "redacted_summary", "sensitive_content"]}
+    },
+    "requireConfirmation": {"type": "boolean"}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"remoteAllowed": {"const": false}}},
+      "then": {
+        "properties": {
+          "allowedClientTiers": {"type": "array", "maxItems": 0},
+          "allowedEffects": {"type": "array", "maxItems": 0},
+          "allowedDisclosures": {"type": "array", "maxItems": 0}
+        }
+      },
+      "else": {
+        "properties": {
+          "allowedClientTiers": {"type": "array", "minItems": 1},
+          "allowedEffects": {"type": "array", "minItems": 1},
+          "allowedDisclosures": {"type": "array", "minItems": 1}
+        }
+      }
+    },
+    {
+      "if": {
+        "anyOf": [
+          {"properties": {"allowedEffects": {"type": "array", "contains": {"const": "propose_write"}}}},
+          {"properties": {"allowedDisclosures": {"type": "array", "contains": {"const": "sensitive_content"}}}}
+        ]
+      },
+      "then": {"properties": {"requireConfirmation": {"const": true}}}
+    },
+    {
+      "if": {"properties": {"allowedClientTiers": {"type": "array", "contains": {"const": "standard_remote"}}}},
+      "then": {
+        "properties": {
+          "allowedEffects": {"type": "array", "items": {"const": "read"}},
+          "allowedDisclosures": {"type": "array", "items": {"enum": ["metadata", "redacted_summary"]}}
+        }
+      }
+    }
+  ]
+}

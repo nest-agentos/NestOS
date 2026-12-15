@@ -15,7 +15,7 @@ async function setup() {
     const identity = path.join(root, 'certs'); await createCertificates(identity, ['127.0.0.1']);
     const local = {profile: path.join(root, 'data'), authDir: path.join(root, 'auth'), auditFile: path.join(root, 'cli-local-audit.jsonl')};
     const start = async () => {
-        const host = await startHost({root: local.profile, sidecar: path.join(local.profile, '_meta'), authDir: local.authDir,
+        const host = await startHost({authMode: 'single-user-dev', root: local.profile, sidecar: path.join(local.profile, '_meta'), authDir: local.authDir,
             auditFile: path.join(root, 'httpd-test-audit.jsonl'), certificates: await loadCertificates(identity), staticDir: root, port: 0, host: '127.0.0.1', backlog: 32});
         cleanup.push(() => host.close());
         const port = (host.server.address() as {port: number}).port;

@@ -1,3 +1,4 @@
+import {initializeAuthRoot} from '@nestos/node-host/http';
 import {expect, it, vi} from 'vitest';
 import {mkdtemp, mkdir, writeFile, readFile, rm, cp} from 'node:fs/promises';
 import {X509Certificate} from 'node:crypto';
@@ -29,7 +30,8 @@ it('shares administrator application setup over mTLS while isolating user tokens
         const adminFingerprint = new X509Certificate(await readFile(path.join(certs, 'client.crt'))).fingerprint256.replaceAll(':', '').toLowerCase();
         await writeFile(path.join(certs, 'clients.json'), JSON.stringify({[adminFingerprint]: {userId: 'admin'}, [issued.fingerprint]: {userId: 'alice'}}));
         const a = await authenticatedFetch(certs), b = await authenticatedFetch(aliceCerts); auth.push(a, b);
-        host = await startHost({root: path.join(root, 'server'), sidecar: path.join(root, 'meta'), authDir: path.join(root, 'private'),
+        await initializeAuthRoot({root:path.join(root, 'server'), usersDir:path.join(root,'home')});
+        host = await startHost({authMode: 'multi-user', root: path.join(root, 'server'), sidecar: path.join(root, 'meta'), authDir: path.join(root, 'private'),
             usersDir: path.join(root, 'home'), staticDir: ui, auditFile: path.join(root, 'audit.jsonl'), certificates: await loadCertificates(certs), port: 0, host: '127.0.0.1', backlog: 32});
         const origin = `https://127.0.0.1:${(host.server.address() as {port: number}).port}`;
         const ports: ToolConnections[] = [];

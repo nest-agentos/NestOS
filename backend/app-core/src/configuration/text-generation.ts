@@ -50,7 +50,7 @@ async function generateDraft(services: LocalApplicationServices, request: TextRe
     return generateInSession(services, request, connection.id, model.id, signal, document);
 }
 
-async function resolveTextModel(agents: IConnectionReader, id?: string, modelId?: string) {
+export async function resolveTextModel(agents: IConnectionReader, id?: string, modelId?: string) {
     const connection = id ? await agents.getConnection(id) : await agents.getDefaultConnection('chat');
     if (!connection) return fail(id ? 'TEXT_MODEL_UNAVAILABLE' : 'TEXT_MODEL_UNCONFIGURED');
     if (connection.enabled === false) return fail('TEXT_CONNECTION_DISABLED');

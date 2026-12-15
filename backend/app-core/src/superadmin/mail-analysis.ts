@@ -1,8 +1,9 @@
 import type {MailExecution} from './mail-execution';
 import {sha256HexSync,t} from '@nestos/common';
-import {coverage,failure,operation,parseBatch,sessionTools,validate,type Scope} from '@nestos/mail-tools';
+import {coverage,failure,mailMembers,operation,parseBatch,safeCode,sessionTools,validate,type Scope} from '@nestos/mail-tools';
 
-import {batchGroups,batchView,inspectBatch,runAnalysisBatch,type AnalysisHost,type BatchPlan,type Group} from '../session/analysis-batch';
+import {verifyShard} from '../session/analysis-boundary';
+import {batchGroups,observedBatch,inspectBatch,runAnalysisBatch,type AnalysisHost,type BatchPlan,type Group} from '../session/analysis-batch';
 import {collectionAccess,mailScope,type CollectionHost} from './mail-collections';
 
 type Execution=MailExecution & {onProgress?(value:{message:string;output:string}):Promise<void>};
@@ -16,21 +17,29 @@ function planFor(scope:Scope,request:Request,access:Access):BatchPlan {
     if(!coverage(snapshot).selectionComplete)throw failure('COLLECTION_INCOMPLETE');
     if(!snapshot.items.length||snapshot.items.length>50)throw failure('SESSION_BATCH_LIMIT');
     const {collectionId,batchSize,concurrency,prompt,mode,retryOf}=request;
-    const digest=sha256HexSync(JSON.stringify([collectionId,batchSize,prompt,mode,snapshot.digest]));
+    const digest=sha256HexSync(JSON.stringify([collectionId,batchSize,prompt,mode,snapshot.digest,snapshot.membersDigest]));
     return {batchId:'sb-'+operation(scope),owner:scope.actor,sessionId:scope.sessionId,branch:scope.branch,taskId:scope.taskId,
+        snapshotDigest:snapshot.membersDigest,members:mailMembers(scope,snapshot),
         sourceId:collectionId,total:snapshot.items.length,batchSize,concurrency,digest,retryOf};
 }
-async function material(access:Access,group:Group,signal:AbortSignal,mode:'full'|'preview') {
-    const rows=[];
+async function material(scope:Scope,access:Access,group:Group,signal:AbortSignal,mode:'full'|'preview') {
+    verifyShard({snapshotDigest:access.snapshot.membersDigest,members:mailMembers(scope,access.snapshot)},group);
+    const rows=[],conflicts=[];
     let truncated=0;
     for(let index=group.offset;index<group.offset+group.count;index++) {
         signal.throwIfAborted();
         const item=access.snapshot.items[index];
-        const page=await access.read(item,mode,undefined,'batch/'+index,signal);
-        if(page.hasMore)truncated++;
-        rows.push({index,from:item.from,date:item.date,subject:item.subject,body:page.body,truncated:page.hasMore});
+        try {
+            const page=await access.read(item,mode,undefined,'batch/'+index,signal);
+            if(page.hasMore)truncated++;
+            rows.push({index,from:item.from,date:item.date,subject:item.subject,body:page.body,truncated:page.hasMore});
+        } catch(error) {
+            const code=safeCode(error);
+            if(!['MAIL_MESSAGE_CHANGED','MAIL_MESSAGE_NOT_FOUND','ENOENT','ECONFLICT'].includes(code))throw error;
+            conflicts.push({index,code});
+        }
     }
-    return {source:JSON.stringify(rows),truncated};
+    return {source:JSON.stringify(rows),truncated,conflicts:conflicts.length?conflicts:undefined};
 }
 async function lookup(scope:Scope,id:string) {
     return inspectBatch(scope,id,scope.actor,scope.sessionId,scope.branch);
@@ -46,10 +55,10 @@ async function retryGroups(scope:Scope,plan:BatchPlan) {
 }
 const cancelKey=(id:string)=>'session.batch.'+id+'.cancel';
 function analysisHost(host:Host,scope:Scope,access:Access,execution:Execution,request:Request,signal:AbortSignal):AnalysisHost {
-    return {...scope,signal,onPlan:execution.onPlan,onChild:execution.onChild,
+    return {...scope,signal,onPlan:execution.onPlan,onChild:execution.onChild,onBatchProgress:execution.onBatchProgress,
         waitForObservation:execution.waitForObservation,services:host.services,bindChild:host.bindChild,authorize:access.verify,
         title:g=>(request.name?.trim()||'邮件分析')+' · '+(g.offset+1)+'–'+(g.offset+g.count),
-        material:(g,s)=>material(access,g,s,request.mode),
+        material:(g,s)=>material(scope,access,g,s,request.mode),
         progress:async view=>{
             await execution.onProgress?.({message:t('superadmin.mail.progress',{
                 completed:view.completed,total:view.total,failed:view.failed+view.unknown}),output:JSON.stringify(view)});
@@ -90,12 +99,10 @@ async function control(host:Host,execution:Execution,name:string,batchId:string)
     const access=await collectionAccess(host,execution,plan.sourceId);
     const groups=await batchGroups(scope,plan);
     const unsettled=groups.some(g=>g.state==='pending'||g.state==='analyzing');
-    if(unsettled&&await interrupted(host,scope,plan))for(const group of groups) {
-        if(group.state==='pending')group.state='cancelled';
-        if(group.state==='analyzing')group.state='unknown';
-    }
+    const inactive=unsettled&&await interrupted(host,scope,plan);
+    const cancelled=inactive&&!!await scope.load(cancelKey(batchId));
     await access.verify();
-    return batchView(plan,groups,name==='session_results');
+    return observedBatch(plan,groups,name==='session_results',inactive,cancelled);
 }
 export async function mailAnalysis(host:Host,execution:Execution,name:string,args:Record<string,unknown>) {
     const schema=sessionTools.find(tool=>tool.id===name);

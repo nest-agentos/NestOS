@@ -106,7 +106,6 @@ export async function validateUserHostPaths(options: HttpHostOptions): Promise<v
     if (within(web, users) || within(users, web) || within(web, root) || within(web, audit)
         || within(users, root) || users === root || within(users, audit) || internals.some(internal => within(internal, users) || within(users, internal)))
         throw new FSError('EINVAL', 'User bundles, shared configuration, static UI and audit paths must not overlap');
-    await privateDirectory(users);
 }
 
 async function sharedMounts(options: HttpHostOptions, userId: string, cleanup: HostCleanup): Promise<NonNullable<HttpRuntimeMounts>> {

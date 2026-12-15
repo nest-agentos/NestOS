@@ -29,6 +29,8 @@ export interface CommandOptions {
     clientCert?: string;
     clientKey?: string;
     caCert?: string;
+    authMode?: string;
+    usersDir?: string;
     authDir?: string;
     certDir?: string;
     staticDir?: string;

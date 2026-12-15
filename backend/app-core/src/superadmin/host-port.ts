@@ -20,6 +20,8 @@ export interface SuperadminHostBudgetSummary {
 }
 
 export interface SuperadminHostAuditSummary {
+    deniedLayer?: string;
+    reasonCode?: string;
     time: string;
     event: string;
     operation?: string;

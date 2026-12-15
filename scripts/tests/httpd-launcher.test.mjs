@@ -8,7 +8,7 @@ const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 async function fixture(managed=false){
  const root=await mkdtemp(path.join(tmpdir(),'httpd-launcher-'));await mkdir(path.join(root,'scripts'));await writeFile(path.join(root,'package.json'),'{"type":"module"}');
  for(const file of ['httpd-launcher.mjs','httpd-retention.mjs','httpd-build-cache.mjs','local-library-lock.mjs','httpd-launch-state.mjs','httpd-child.mjs','httpd-process.mjs','httpd-diagnostics.mjs'])await writeFile(path.join(root,'scripts',file),await readFile(new URL('../'+file,import.meta.url)));
- await writeFile(path.join(root,'scripts/httpd-runtime.mjs'),`import{appendFileSync}from'node:fs';export const hostArguments=()=>[],hostEnvironment=()=>process.env,runtimePaths=()=>({runtime:process.env.NESTOS_HTTPD_TEST_ROOT+'/runtime.log'}),runtimeLog=file=>({write(chunk){appendFileSync(file,chunk,{mode:0o600});},close(){}}),releaseDirectory=(r,id)=>r+'/'+id,verifyRelease=()=>{};`);
+ await writeFile(path.join(root,'scripts/httpd-runtime.mjs'),`import{appendFileSync,existsSync}from'node:fs';export const requiredHttpAuth='auth-v1',hostArguments=()=>[],hostEnvironment=()=>process.env,runtimePaths=()=>({runtime:process.env.NESTOS_HTTPD_TEST_ROOT+'/runtime.log'}),runtimeLog=file=>({write(chunk){appendFileSync(file,chunk,{mode:0o600});},close(){}}),releaseDirectory=(r,id)=>r+'/'+id,verifyRelease=directory=>{if(existsSync(directory+'/legacy'))throw Object.assign(new Error(),{code:'HTTPD_AUTH_PROTOCOL_REQUIRED'});};`);
  await writeFile(path.join(root,'scripts/httpd-launch-health.mjs'),`import{existsSync}from'node:fs';export const launchHealth=root=>Object.assign(async id=>id!=='bad'&&(id!=='delayed'||existsSync(root+'/allow')),{timeoutMs:400});`);
  const releases=path.join(root,managed?'release/httpd':'releases');for(const id of ['first','next','bad','delayed']){await mkdir(path.join(releases,id,'server'),{recursive:true});await writeFile(path.join(releases,id,'server/main.js'),`process.on('SIGTERM',()=>process.exit(0));setInterval(()=>{},1000);`);}
  await writeFile(path.join(releases,'current.json'),'{"id":"first"}');
@@ -58,6 +58,40 @@ test('launcher recovery preserves the retry limit for a running service',async()
  const resumed=f.run('start');assert.equal((await once(resumed,'exit'))[0],1);
  const stopped=await f.state();assert.equal(stopped.desiredState,'stopped');assert.equal(stopped.restarts,3);
  }finally{await f.close();}});
+test('failed switch never restarts a previous release lacking explicit authentication',async()=>{
+ const f=await fixture();
+ try{
+  f.run('start');
+  const first=await f.wait(s=>s.healthyAt);
+  await writeFile(path.join(f.releases,'first','legacy'),'');
+  const failed=f.run('switch',['bad','--operation-id','migration','--timeout-ms','5000']);
+  assert.equal((await once(failed,'exit'))[0],1);
+  const stopped=await f.wait(s=>s.receipts?.migration&&!s.launcher);
+  assert.equal(stopped.receipts.migration.code,'HTTPD_ROLLBACK_AUTH_PROTOCOL_REQUIRED');
+  assert.equal(stopped.desiredState,'stopped');
+  assert.equal(stopped.child,undefined);
+  assert.equal(await processIdentity(first.child.pid),undefined);
+  assert.equal((await once(f.run('start'),'exit'))[0],1);
+  assert.equal((await f.state()).desiredState,'stopped');
+  const log=await readFile(path.join(f.root,'runtime.log'),'utf8');
+  assert.equal(log.match(/Version: first/g)?.length,1);
+ }finally{await f.close();}
+});
+test('rejects a switch through an old launcher and still allows it to stop',async()=>{
+ const f=await fixture();
+ try{
+  f.run('start');
+  const running=await f.wait(s=>s.healthyAt);
+  delete running.launcher.httpAuthProtocol;
+  await f.saveState(running);
+  const failed=f.run('switch',['next','--operation-id','upgrade','--timeout-ms','5000']);
+  assert.equal((await once(failed,'exit'))[0],1);
+  const unchanged=await f.state();
+  assert.equal(unchanged.child.pid,running.child.pid);
+  assert.equal(unchanged.operation,undefined);
+  assert.equal((await once(f.run('stop'),'exit'))[0],0);
+ }finally{await f.close();}
+});
 test('switches once, rolls a bad candidate back and does not restart after stop',async()=>{const f=await fixture();try{
  f.run('start');const first=await f.wait(s=>s.healthyAt);const launcher=first.launcher.pid;
  const change=f.run('switch',['next','--expected-current','first','--operation-id','switch-next','--timeout-ms','5000']);assert.equal((await once(change,'exit'))[0],0);

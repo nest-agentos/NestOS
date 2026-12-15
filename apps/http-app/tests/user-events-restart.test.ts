@@ -1,3 +1,4 @@
+import {initializeAuthRoot} from '@nestos/node-host/http';
 import {expect, it, vi} from 'vitest';
 import {mkdtemp, mkdir, readFile, writeFile, rm, cp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -23,9 +24,10 @@ it('serves independent browser cursors, isolates users and reopens their real pe
         await cp(path.join(certs, 'ca.crt'), path.join(certs, 'users/alice/ca.crt'));
         const admin = new X509Certificate(await readFile(path.join(certs, 'client.crt'))).fingerprint256.replaceAll(':', '').toLowerCase();
         await writeFile(path.join(certs, 'clients.json'), JSON.stringify({[admin]: {userId: 'admin'}, [alice.fingerprint]: {userId: 'alice'}}));
-        const options = {root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused'), authDir: path.join(temp, 'auth'),
+        const options = {authMode:'multi-user' as const, root: path.join(temp, 'server'), sidecar: path.join(temp, 'unused'), authDir: path.join(temp, 'auth'),
             usersDir: path.join(temp, 'home'), staticDir: ui, auditFile: path.join(temp, 'audit.jsonl'), certificates: await loadCertificates(certs),
             port: 0, host: '127.0.0.1', backlog: 32};
+        await initializeAuthRoot(options);
         host = await startHost(options);
         const connect = async (identity: string) => {
             const auth = await authenticatedFetch(identity); fetchers.push(auth);

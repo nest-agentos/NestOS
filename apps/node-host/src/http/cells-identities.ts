@@ -21,6 +21,13 @@ type Identity = z.infer<typeof verified>;
 type Verify = (id: string, serverId: string) => Promise<Identity>;
 
 export class CellsIdentities {
+    private readonly listeners=new Set<(serverId:string)=>void>();
+
+    onChange(listener:(serverId:string)=>void) {
+        this.listeners.add(listener);
+        return ()=>{this.listeners.delete(listener);};
+    }
+
     private tail: Promise<unknown> = Promise.resolve();
     private constructor(private readonly file: string, private state: Catalog) {}
 
@@ -67,13 +74,17 @@ export class CellsIdentities {
         const updated = parse(node, {serverId: request.serverId, revision: request.expectedRevision + 1, mode: request.mode, users});
         const state = parse(catalog, {version: 1, nodes: [...this.state.nodes.filter(node => node.serverId !== updated.serverId), updated]});
         if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed during verification');
-        try {await writePrivateJSON(this.file, state);}
+        try {
+            await writePrivateJSON(this.file, state);
+            this.state = state;
+        }
         catch (error) {
             this.state = await load(this.file);
             throw new FSError('EIO', 'Cells mapping persistence could not be confirmed; reload before retrying', undefined, undefined,
                 error instanceof Error ? error : undefined);
+        } finally {
+            for(const listener of this.listeners)listener(updated.serverId);
         }
-        this.state = state;
         return {...updated, users: updated.users.map(({bindingId: _bindingId, ...user}) => user)};
     }
 }

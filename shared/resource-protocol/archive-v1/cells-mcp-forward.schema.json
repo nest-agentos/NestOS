@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CellsMcpForwardEnvelope v1 (draft)",
+  "description": "Internal request after transport validation. Authentication and tool-specific validation are separate and mandatory.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "protocolVersion", "bindingId", "exchangeId", "catalogRevision", "request"],
+  "properties": {
+    "version": {"const": 1},
+    "protocolVersion": {"const": "2025-11-25"},
+    "bindingId": {"$ref": "#/$defs/id"},
+    "exchangeId": {"$ref": "#/$defs/id"},
+    "catalogRevision": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["jsonrpc", "id", "method", "params"],
+      "properties": {
+        "jsonrpc": {"const": "2.0"},
+        "id": {
+          "oneOf": [
+            {"type": "string", "minLength": 1, "maxLength": 128},
+            {"type": "integer", "minimum": -9007199254740991, "maximum": 9007199254740991}
+          ]
+        },
+        "method": {"enum": ["tools/list", "tools/call"]},
+        "params": {"type": "object"}
+      },
+      "if": {"properties": {"method": {"const": "tools/list"}}},
+      "then": {"properties": {"params": {"$ref": "#/$defs/list"}}},
+      "else": {"properties": {"params": {"$ref": "#/$defs/call"}}}
+    }
+  },
+  "$defs": {
+    "id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"},
+    "list": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {"cursor": {"type": "string", "minLength": 1, "maxLength": 512}}
+    },
+    "call": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "arguments"],
+      "properties": {
+        "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,63}$"},
+        "arguments": {
+          "type": "object",
+          "description": "Must additionally pass the admitted tool's closed inputSchema before persistence and again at dispatch.",
+          "propertyNames": {
+            "not": {
+              "enum": [
+                "userId", "ownerId", "principalId", "sessionId", "branch", "agentId", "grantId",
+                "authorizationRevision", "channelType", "clientTrustTier", "cellsServerId",
+                "cellsScopeId", "nativeSessionId", "channelToken", "authorization", "token",
+                "bindingId", "idempotencyKey", "confirmedBy"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

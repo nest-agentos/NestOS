@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "pnpm --filter nestos-web dev",
     "httpd": "node scripts/httpd.mjs start",
+    "httpd:auth": "pnpm --filter @nestos/http-app exec tsx src/server/main.ts --auth-setup",
     "httpd:status": "node scripts/httpd.mjs status",
     "httpd:switch": "node scripts/httpd.mjs switch",
     "httpd:stop": "node scripts/httpd.mjs stop",

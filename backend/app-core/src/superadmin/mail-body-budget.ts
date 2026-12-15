@@ -9,6 +9,7 @@ type State = NonNullable<MailExecution['sessionState']>;
 const MAX_MESSAGES = 32;
 const MAX_PAGES = 64;
 const limits = {preview: 32 * 1024, full: 1024 * 1024};
+const commits = new WeakMap<State, Map<string, Promise<void>>>();
 
 export function bodyReadBudget(execution: MailExecution, request: BodyRead) {
     const {sessionState, taskId, effectId, abortSignal} = execution;
@@ -19,8 +20,19 @@ export function bodyReadBudget(execution: MailExecution, request: BodyRead) {
             const entry = await sessionState.get<ReadReceipt[]>(key);
             return allowance(entry?.value ?? [], request, effectId);
         },
-        commit: (bytes: number) => settle(sessionState, key, {...request, effectId, bytes}, abortSignal),
+        commit: (bytes: number) => queueReceipt(sessionState, key, {...request, effectId, bytes}, abortSignal),
     };
+}
+
+// Only serialize the receipt update. Independent reads overlap and other writers still face the version check.
+function queueReceipt(state: State, key: string, receipt: ReadReceipt, signal: AbortSignal) {
+    const queue = commits.get(state) ?? new Map<string, Promise<void>>();
+    commits.set(state, queue);
+    const pending = (queue.get(key) ?? Promise.resolve()).then(() => settle(state, key, receipt, signal));
+    const tail = pending.then(() => {}, () => {});
+    queue.set(key, tail);
+    void tail.then(() => {if (queue.get(key) === tail) queue.delete(key);});
+    return pending;
 }
 
 function allowance(receipts: ReadReceipt[], request: BodyRead, effectId: string): number {

@@ -24,7 +24,7 @@ const archivePaths = 'Use /mail/collections/{collectionId}, /sessions/{id} or /s
 const tools = [
     tool('fs_list','List authorized projections. Start at /. List /mail to discover connections. On /sessions and /swarms use view for active, archived or all.',page,['path']),
     tool('fs_stat','Inspect projected metadata.',{path},['path']),
-    tool('fs_query','Query a projection. /mail freezes up to 50 messages. Use connection for Gmail, omit for local. Reuse operationId for replay. Filter /mail, /sessions or /swarms by view.',
+    tool('fs_query','Query a projection. /mail requires operationId and freezes up to 50 messages. Use connection for Gmail, omit for local. Reuse operationId for replay. Filter /mail, /sessions or /swarms by view.',
         {...page,...select},['path']),
     tool('fs_read','Read a resource. For mail use /mail/collections/{collectionId}/{index}/body.',{path,cursor:string(128)},['path']),
     tool('fs_read_many','Read up to four previews from a mail selection.',
@@ -34,7 +34,7 @@ const tools = [
         {operationId,collectionId,sender:select.sender,subject:select.subject},['operationId','collectionId'],['mail.list']),
     tool('collection_diff','Compare mail selections from this grant.',
         {operationId,collectionId,previousId:collectionId},['operationId','collectionId','previousId'],['mail.list']),
-    tool('session_batch','Analyze a frozen mail or file collection in isolated children. Reuse operationId to reconnect.',
+    tool('session_batch','Start isolated analysis of a frozen collection. Returns accepted after persistence. Check operation_status, then session_results. Reuse operationId to reconnect.',
         {operationId,collectionId,prompt:string(800),batchSize:integer(1,10),maxConcurrency:integer(1,5),
             mode:{type:'string',enum:['preview','full']},retryOf:batchId},['operationId','collectionId','prompt'],analysis),
     tool('session_results','Read available summaries by batchId or original sourceOperationId.',batchRef,[],analysis),
@@ -49,6 +49,7 @@ const tools = [
     tool('operation_receipt','Read an operation receipt from this grant.',{requestId},['requestId'],proposals),
 ];
 function visible(context:ResourceContext, entry:typeof tools[number]) {
+    if (context.disclosure==='metadata' && entry.name==='fs_read_many') return false;
     if (entry.scopes.length && !entry.scopes.some(s=>context.scopes.includes(s))) return false;
     if (entry.scopes===analysis && !context.scopes.some(s=>s==='mail.read'||s==='files.read')) return false;
     try {context.require('tools.use',entry.name); return true;} catch {return false;}
@@ -95,11 +96,14 @@ function validateView(path:string, name:string) {
 
 function validatePath(context:ResourceContext, name:string, input:Input) {
     const path=resourcePath(context,input.path);
+    if (context.disclosure==='metadata' && name==='fs_read'
+        && (path.startsWith('/files/')||path.startsWith('/mail/'))) deny('RESOURCE_DISCLOSURE_DENIED');
     if (path.startsWith('/mail/') && name==='fs_read' && !context.scopes.includes('mail.read')) deny();
     if (name==='fs_archive' || name==='fs_restore') {
         if (!context.scopes.includes(archivePath(path).action+'.propose')) deny();
         return;
     }
+    if (path==='/mail' && name==='fs_query' && !input.operationId) deny('INVALID_OPERATION_ID');
     if (input.view!==undefined) validateView(path,name);
     if (path==='/mail' || path.startsWith('/mail/')) return;
     const ignored=Object.keys(input).some(key=>!['path','limit','offset','operationId','view'].includes(key));
@@ -112,6 +116,7 @@ export function rootList(context:ResourceContext) {
 export function resourcePath(context:ResourceContext, value:unknown) {
     if (typeof value!=='string' || !value.startsWith('/') || /[%\\?#\u0000-\u001f\u007f]/u.test(value)) deny();
     if (value==='/') return value;
+    if (value.normalize('NFC')!==value || /[\u202a-\u202e\u2066-\u2069\u2215\u2044\uff0f\uff3c]/u.test(value)) deny();
     const parts=value.slice(1).split('/');
     if (parts.some(p=>!p || p==='.' || p==='..') || !rootList(context).includes('/'+parts[0])) deny();
     return value;

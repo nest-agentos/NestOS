@@ -81,15 +81,23 @@ async function textFile(files: Files, node: FSNode): Promise<Document> {
     if (node.type !== 'file') deny('RESOURCE_DIRECTORY');
     const maxBytes = files.root === '/files' ? fileLimit : 2 * fileLimit;
     if (node.size > maxBytes) deny('RESOURCE_FILE_TOO_LARGE');
+    const pinned = node.revision && !node.revision.startsWith('W/') ? node.revision : undefined;
+    let observed: string | undefined;
     const data = await files.fs.driver.readContent(node.path, {
+        representation:'bytes', ifRevision:pinned, onRevision:value=>{observed=value;},
         encoding: 'binary', offset: 0, length: maxBytes + 1, signal: files.signal,
     });
     if (data.byteLength > maxBytes) deny('RESOURCE_FILE_TOO_LARGE');
+    if (pinned && observed!==pinned) deny('RESOURCE_FILE_CHANGED');
+    const after = await targetNode(files,node.path);
+    if (after.type!=='file' || after.sourceIdentity!==node.sourceIdentity || after.revision!==node.revision
+        || after.version!==node.version || after.modifiedAt!==node.modifiedAt || after.size!==node.size
+        || after.viewId!==node.viewId || after.contentHash!==node.contentHash) deny('RESOURCE_FILE_CHANGED');
     let text: string;
     try { text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(data); }
     catch { deny('RESOURCE_FILE_NOT_TEXT'); }
     if (text.includes('\0')) deny('RESOURCE_FILE_NOT_TEXT');
-    const revision = sha256HexSync(JSON.stringify([files.fs.revision, node.path, node.version, node.revision, text]));
+    const revision = sha256HexSync(JSON.stringify([files.fs.revision, node.viewId, node.sourceIdentity, node.path, node.version, node.revision, text]));
     return {path: files.root + node.path, bytes: data.byteLength, revision, text};
 }
 
