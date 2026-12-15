@@ -1,3 +1,4 @@
+import type {ArchiveAction,ResourceDelegation} from '../resource-gateway/contracts';
 import { createModuleLogger, diagnosticContext, randomUUID, sha256HexSync } from '@nestos/common';
 import { FSError } from '@nestos/vfs-core';
 import {SUPERADMIN_ACTIONS} from '@nestos/app-contracts/superadmin';
@@ -50,6 +51,7 @@ export interface SuperadminConfirmationDeps {
     schedules: () => SuperadminScheduleController;
     actions: {getAction(id: string): SuperadminManagedAction | undefined};
     sessions?: Pick<ISessionRepository, 'getManifest'>;
+    checkSource?(sessionId:string,branch:string):Promise<void>;
     stopSession?: (id: string) => Promise<void>;
     onChanged?: (kind: 'confirmation', resourceId: string) => void;
     onArchiveChanged?: (operationId: string, stage: 'admitted' | 'settled') => Promise<void>;
@@ -60,7 +62,8 @@ type ConfirmationJob = {completion: Promise<SuperadminActionReceipt>; admission:
 type FrozenMailTarget = {target: ResourceRef; title: string; revision: string};
 type ProposalInput = {
     action: SuperadminActionName; targets: ResourceRef[]; params?: Record<string, unknown>;
-    sessionId?: string; summary?: string; isBatch: boolean; mailSnapshot?: readonly FrozenMailTarget[];
+    delegation?: ResourceDelegation;
+    sessionId?: string; summary?: string; isBatch: boolean; frozenTrash?: boolean; collectionBranch?: string; mailSnapshot?: readonly FrozenMailTarget[];
 };
 
 /** Host-owned proposal, freeze, confirmation, and batch execution coordinator. */
@@ -106,15 +109,30 @@ export class SuperadminConfirmationService {
         });
     }
 
-    proposeMailSnapshot(sessionId: string, params: Record<string, unknown>, mailSnapshot: readonly FrozenMailTarget[]) {
-        return this.createProposal({sessionId, params, mailSnapshot, action: 'mail.delete', targets: [], isBatch: true});
+    proposeArchive(sessionId:string,action:ArchiveAction,targets:ResourceRef[],archived:boolean,delegation:ResourceDelegation) {
+        if (!targets.length || targets.length>MAX_BATCH_SIZE || new Set(targets.map(t=>t.id)).size!==targets.length)
+            throw new FSError('EINVAL','Invalid archive selection');
+        if (typeof archived!=='boolean' || delegation.scope!==action+'.propose' ||
+            targets.some(t=>t.scope!=='user:'+this.deps.hostPort.actorId || t.parentId!==sessionId))
+            throw new FSError('EACCES','Invalid archive delegation');
+        return this.createProposal({sessionId,targets,action,params:{archived},delegation,isBatch:true});
+    }
+
+    proposeGmailTrash(sessionId:string,targets:ResourceRef[],delegation?:ResourceDelegation) {
+        if (!targets.length || targets.length>MAX_BATCH_SIZE || new Set(targets.map(t=>t.id)).size!==targets.length)
+            throw new FSError('EINVAL','Invalid frozen Gmail selection');
+        return this.createProposal({sessionId,targets,delegation,action:'mail.google',isBatch:true,frozenTrash:true});
+    }
+
+    proposeMailSnapshot(sessionId: string, params: Record<string, unknown>, mailSnapshot: readonly FrozenMailTarget[], collectionBranch?: string, delegation?:ResourceDelegation) {
+        return this.createProposal({sessionId, params, mailSnapshot, collectionBranch, delegation, action: 'mail.delete', targets: [], isBatch: true});
     }
 
     async repreviewSwarmProject(request: SuperadminSwarmProjectRequest, sessionId: string, target: ResourceRef,
         swarm: object): Promise<PendingConfirmationRecord> {
         const started = Date.now();
         const authRevision = await this.deps.authorizer.require({capability: 'operate', sessionId, operation: 'superadmin.swarm.repreview'});
-        const {targetTitle, decisionReview: _unused, ...expectedRevisions} = await this.snapshotTargetRevisions('swarm.create', target, authRevision, {});
+        const {targetTitle, decisionReview: _unused, mailPreview: _mail, ...expectedRevisions} = await this.snapshotTargetRevisions('swarm.create', target, authRevision, {});
         const params = {swarm: {...swarm, previewId: randomUUID()}};
         const next = await this.deps.store.updateConfirmation(request.requestId, row => {
             if (!row || row.action !== 'swarm.create' || row.sessionId !== sessionId || row.isBatch || row.items.length !== 1
@@ -224,6 +242,11 @@ export class SuperadminConfirmationService {
 
     private async freezeProposal(input: ProposalInput): Promise<PendingConfirmationRecord> {
         if (!ALLOWED_ACTIONS.has(input.action)) throw new FSError('EINVAL', 'Unsupported superadmin action');
+        if (input.action === 'mail.google' && ((input.isBatch && !input.frozenTrash) || !input.sessionId
+            || input.targets.some(target=>target.parentId!==input.sessionId)))
+            throw new FSError('EACCES', 'Gmail proposal requires its originating Session');
+        if (input.action.endsWith('.archive') && !input.delegation)
+            throw new FSError('EACCES','Archiving requires an authorized resource proposal');
         const capability = actionCapability(input.action);
         const authRevision = await this.deps.authorizer.require({
             capability,
@@ -231,7 +254,11 @@ export class SuperadminConfirmationService {
             operation: `superadmin.propose.${input.action}`,
         });
         const params = sanitizeParams(input.action, input.params ?? {});
+        if(input.delegation)params.mcpDelegation=input.delegation;
+        if(input.mailSnapshot && input.collectionBranch!==undefined)params.collectionBranch=input.collectionBranch;
         const items = await this.freezeTargets(input, authRevision, params);
+        if (input.frozenTrash && items.some(item=>item.mailPreview?.action!=='trash'
+            || item.mailPreview.account!==items[0].mailPreview?.account)) throw new FSError('EACCES','Only one Gmail trash selection is allowed');
         return this.savePreview(input, params, authRevision, items);
     }
 
@@ -240,11 +267,12 @@ export class SuperadminConfirmationService {
             target, targetTitle: title, expectedRevisions: {authorizationRevision: authRevision, controlRevision: revision}, status: 'pending'}));
         const items: SuperadminBatchItemRecord[] = [];
         for (const target of input.targets) {
-            const {targetTitle, decisionReview, ...expectedRevisions} = await this.snapshotTargetRevisions(input.action, target, authRevision, params);
+            const {targetTitle, decisionReview, mailPreview, ...expectedRevisions} = await this.snapshotTargetRevisions(input.action, target, authRevision, params);
             items.push({
                 operationId: randomUUID(),
                 target: structuredClone(target),
                 targetTitle,
+                ...(mailPreview && {mailPreview}),
                 ...(decisionReview && {decisionReview}),
                 expectedRevisions,
                 status: 'pending',
@@ -256,8 +284,10 @@ export class SuperadminConfirmationService {
     private async savePreview(input: ProposalInput, params: Record<string, unknown>, authRevision: number,
         items: SuperadminBatchItemRecord[]): Promise<PendingConfirmationRecord> {
         const now = Date.now();
-        const stableProposal = input.mailSnapshot || input.action === 'swarm.create';
-        const requestId = stableProposal ? sha256HexSync(JSON.stringify([input.sessionId, authRevision, params,
+        const stableProposal = input.delegation || input.mailSnapshot || ['swarm.create', 'mail.google'].includes(input.action);
+        const requestId = input.frozenTrash ? sha256HexSync(JSON.stringify(['gmail.trash',input.sessionId,items.map(i=>i.target)]))
+            : input.action === 'mail.google' ? sha256HexSync(JSON.stringify([input.action, input.sessionId, items[0].target.id]))
+            : stableProposal ? sha256HexSync(JSON.stringify([input.sessionId, authRevision, params,
             items.map(item => item.target)])) : randomUUID();
         const operationId = items.length === 1 ? items[0].operationId : randomUUID();
         const digest = computeDigest(input.action, items, params);
@@ -280,7 +310,7 @@ export class SuperadminConfirmationService {
         };
         if (stableProposal) {
             const saved = await this.deps.store.updateConfirmation(requestId, current =>
-                current?.status === 'pending' && current.expiresAt > now || current?.status === 'confirmed' ? current : record);
+                ((input.action === 'mail.google' || input.delegation) && current) || current?.status === 'pending' && current.expiresAt > now || current?.status === 'confirmed' ? current : record);
             if (saved !== record) return saved;
         } else await this.deps.store.saveConfirmation(record);
         if (input.isBatch && input.action !== 'mail.delete') {
@@ -342,9 +372,37 @@ export class SuperadminConfirmationService {
             throw Object.assign(new FSError('ECONFLICT', drift), { remoteCode: 'CONFIRMATION_CONFLICT', latestRevision: authRevision });
         }
 
+        // Recovery must still collect durable results after the issuing grant expires.
+        if (current.status === 'pending') await this.checkDelegation(current, 'authorize');
         const approved = await this.approve(current, request, started);
         const admissionError = await this.admitBackground(approved, admitted, started);
         return this.executeBatch(approved, started, admissionError);
+    }
+
+    async verifyDelegatedWrite(record: PendingConfirmationRecord) {
+        try {await this.checkDelegation(record);}
+        catch {
+            throw Object.assign(new FSError('EACCES', 'Delegated access denied'), {remoteCode: 'MCP_DELEGATION_DENIED'});
+        }
+    }
+
+    private async checkDelegation(record: PendingConfirmationRecord, stage?: string, itemId?: string) {
+        const grant = record.params.mcpDelegation as ResourceDelegation | undefined;
+        if (grant === undefined) return;
+        const {hostPort, sessions} = this.deps;
+        const sessionId = record.sessionId;
+        if (!sessionId || !hostPort.verifyDelegation || !hostPort.recordAudit || record.initiatorId !== hostPort.actorId
+            || record.authorizationRevision !== hostPort.authorizationRevision() || !validDelegation(record, grant)
+            || (await sessions?.getManifest(sessionId))?.currentBranch !== grant.branch)
+            throw new FSError('EACCES', 'Delegated approval is unavailable');
+        await this.deps.checkSource?.(sessionId,grant.branch);
+        await hostPort.verifyDelegation(sessionId, grant);
+        if (!stage) return;
+        await hostPort.recordAudit({event:'mcp.operation', operation:record.action, operationId:grant.operationId,
+            sessionId, confirmationId:record.requestId, confirmedBy:hostPort.actorId, targetId:itemId,
+            clientId:grant.clientId, grantId:grant.grantId, initiatorId:grant.clientId, targetScope:grant.grantId,
+            stage, result:'admitted'});
+        await hostPort.verifyDelegation(sessionId, grant);
     }
 
     private async approve(current: PendingConfirmationRecord, request: SuperadminConfirmRequest, started: number) {
@@ -380,10 +438,7 @@ export class SuperadminConfirmationService {
         const results: SuperadminBatchItemRecord[] = [];
         for (const item of current.items) {
             const itemStarted = Date.now();
-            const outcome = admissionError && item.status === 'pending'
-                ? {...item, status: admissionError.code === 'ECONFLICT' ? 'conflict' as const : 'failed' as const,
-                    code: admissionError.code, message: admissionError.message}
-                : await this.continueItem(current, item);
+            const outcome = await this.continueItem(current, item, admissionError);
             results.push(outcome);
             const opReceipt: SuperadminOperationReceipt = {
                 operationId: outcome.operationId,
@@ -425,7 +480,7 @@ export class SuperadminConfirmationService {
             receipt,
         }));
         this.deps.onChanged?.('confirmation', current.requestId);
-        if (current.action === 'mail.delete' && results.some(item => item.status === 'succeeded' || item.status === 'unknown')) {
+        if ((current.action === 'mail.delete' || current.action === 'mail.archive') && results.some(item => item.status === 'succeeded' || item.status === 'unknown')) {
             await this.deps.onArchiveChanged?.(current.operationId, 'settled');
         }
         await this.auditConfirmation({...current, confirmedBy: receipt.confirmedBy}, 'commit', receipt.status, Date.now() - started);
@@ -449,7 +504,23 @@ export class SuperadminConfirmationService {
             ...auditTarget(record.items.length === 1 ? record.items[0].target : undefined), stage, result, durationMs, count: record.items.length});
     }
 
-    private async continueItem(record: PendingConfirmationRecord, item: SuperadminBatchItemRecord): Promise<SuperadminBatchItemRecord> {
+    async googleStatus(record: PendingConfirmationRecord, branch: string) {
+        const handler = this.deps.actions.getAction('mail.google');
+        const item = record.items[0];
+        if (record.action !== 'mail.google' || !record.sessionId || !handler?.reconcile ||
+            (await this.deps.sessions?.getManifest(record.sessionId))?.currentBranch !== branch)
+            throw new FSError('EACCES','Invalid Gmail operation');
+        await handler.inspect(item.target);
+        const status = record.status === 'pending' && record.expiresAt <= Date.now() ? 'expired' : record.status;
+        if (record.isBatch) return {requestId:record.requestId,status,result:record.receipt?.status,
+            items:record.receipt?.items.map(({status,code,resultRef})=>({status,code,id:resultRef?.id}))};
+        const receipt = record.receipt?.items[0];
+        const result = receipt?.status === 'unknown' ? await handler.reconcile(record,item) : receipt;
+        return {requestId:record.requestId,status,result:result?.status,code:result?.code,id:result?.resultRef?.id};
+    }
+
+    private async continueItem(record: PendingConfirmationRecord, item: SuperadminBatchItemRecord,
+        admissionError?: FSError): Promise<SuperadminBatchItemRecord> {
         if (item.status !== 'pending') return item;
         const receipt = await this.deps.store.getReceipt(item.operationId);
         if (receipt) {
@@ -464,6 +535,10 @@ export class SuperadminConfirmationService {
             return {...item, status: 'unknown', code: 'ACTION_OUTCOME_UNKNOWN', runId: run?.runId,
                 targetSessionId: run?.targetSessionId, targetSessionUrl: run?.targetSessionUrl};
         }
+        if (admissionError) return {...item, status: admissionError.code === 'ECONFLICT' ? 'conflict' : 'failed',
+            code: auditErrorCode(admissionError), message: admissionError.message};
+        try {await this.checkDelegation(record, 'dispatch', item.operationId);}
+        catch {return {...item, status: 'failed', code: 'MCP_DELEGATION_DENIED'};}
         await this.persistItem(record.requestId, {...item, dispatchStarted: true});
         return this.executeItem(record, item);
     }
@@ -586,7 +661,7 @@ export class SuperadminConfirmationService {
         authRevision: number,
         params: Record<string, unknown>,
     ): Promise<{targetTitle?: string; authorizationRevision: number; projectBinding?: string; controlRevision?: string | number; mountRevision?: string;
-        decisionReview?: SuperadminBatchItemRecord['decisionReview']}> {
+        mailPreview?: SuperadminBatchItemRecord['mailPreview']; decisionReview?: SuperadminBatchItemRecord['decisionReview']}> {
         if (action === 'session.create' || action === 'schedule.create') {
             const project = await resolveProjectTarget(this.deps.projects, target, this.deps.hostPort.actorId);
             requireDispatchEnvironment(project, action === 'schedule.create', typeof params.gitCommit === 'string' ? params.gitCommit : undefined);
@@ -608,7 +683,7 @@ export class SuperadminConfirmationService {
         const handler = this.deps.actions.getAction(action);
         if (handler) {
             const current = await handler.inspect(target);
-            return {authorizationRevision: authRevision, controlRevision: current.revision, targetTitle: current.title, decisionReview: current.decisionReview};
+            return {authorizationRevision: authRevision, controlRevision: current.revision, targetTitle: current.title, mailPreview:current.mailPreview, decisionReview: current.decisionReview};
         }
         if (action === 'session.stop') return {authorizationRevision: authRevision, controlRevision: await this.sessionRevision(target)};
         if (target.kind !== 'run') throw new FSError('EINVAL', `Action ${action} requires a run target`);
@@ -657,7 +732,8 @@ export class SuperadminConfirmationService {
     private async checkManagedResourceDrift(handler: SuperadminManagedAction, item: SuperadminBatchItemRecord) {
         try {
             const current = await handler.inspect(item.target);
-            const snapshotMatches = !item.decisionReview || JSON.stringify(item.decisionReview) === JSON.stringify(current.decisionReview);
+            const snapshotMatches = (!item.decisionReview || JSON.stringify(item.decisionReview) === JSON.stringify(current.decisionReview))
+                && JSON.stringify(item.mailPreview) === JSON.stringify(current.mailPreview);
             return current.revision === item.expectedRevisions.controlRevision && snapshotMatches ? undefined : 'Target state changed; preview again';
         } catch (error) {
             if (error instanceof FSError && ['ENOENT', 'ECONFLICT'].includes(error.code)) return error.message;
@@ -723,6 +799,7 @@ function sanitizeParams(action: SuperadminActionName, raw: Record<string, unknow
 function validateParameter(action: SuperadminActionName, key: string, value: unknown, text: ReadonlySet<string>): void {
     if (FORBIDDEN_PARAM_KEYS.has(key)) throw new FSError('EACCES', `Forbidden parameter key: ${key}`);
     if (text.has(key) && typeof value === 'string' && value.length <= (key === 'prompt' ? 32_768 : 512)) return;
+    if (action.endsWith('.archive') && key === 'archived' && typeof value === 'boolean') return;
     if (action === 'mail.delete' && typeof value === 'string' && (key === 'matchField' && ['subject', 'sender', 'body'].includes(value)
         || key === 'matchTerm' && value.trim() && value.length <= 120)) return;
     if ((action === 'kanban.decision.create' || action === 'kanban.decision.discuss') && typeof value === 'string'
@@ -755,9 +832,24 @@ function validScheduleTrigger(value: unknown): boolean {
 function computeDigest(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>): string {
     return sha256HexSync(JSON.stringify({
         action,
-        items: items.map(item => ({target: item.target, expectedRevisions: item.expectedRevisions, decisionReview: item.decisionReview})),
+        items: items.map(item => ({target: item.target, expectedRevisions: item.expectedRevisions, mailPreview:item.mailPreview, decisionReview: item.decisionReview})),
         params,
     }));
+}
+
+function validDelegation(record: PendingConfirmationRecord, grant: ResourceDelegation) {
+    if (!record.isBatch || !grant?.branch || !grant.grantId || !grant.clientId || !grant.operationId) return false;
+    if (record.action.endsWith('.archive')) return validArchive(record,grant);
+    if (record.action === 'mail.delete') return grant.scope === 'mail.delete.propose' && grant.branch === record.params.collectionBranch;
+    return record.action === 'mail.google' && grant.scope === 'mail.trash.propose'
+        && record.items.every(item => item.mailPreview?.action === 'trash');
+}
+
+function validArchive(record: PendingConfirmationRecord,grant: ResourceDelegation) {
+    const kind = record.action === 'mail.archive' ? 'mail-message' : record.action === 'session.archive' ? 'session' : 'swarm';
+    return grant.scope === record.action+'.propose' && typeof record.params.archived === 'boolean'
+        && record.items.length>0 && record.items.every(({target})=>target.kind===kind
+            && target.scope==='user:'+record.initiatorId && target.parentId===record.sessionId);
 }
 
 function summarizeBatchStatus(items: SuperadminBatchItemRecord[]): SuperadminActionReceipt['status'] {
@@ -778,6 +870,8 @@ function formatImpact(action: SuperadminActionName, items: SuperadminBatchItemRe
         + (items.length > 3 ? ` (+${items.length - 3})` : '');
     if (action === 'swarm.create') return (params.swarm as {mode: string}).mode === 'discussion'
         ? 'Start the discussion with the confirmed members.' : 'Start the workflow with the confirmed stages and members.';
+    if (action.endsWith('.archive')) return params.archived ? 'Archive the listed resources.' : 'Restore the listed resources from the archive.';
+    if (action === 'mail.google') return 'Confirm the exact action on the selected Gmail account.';
     if (action === 'mail.delete') return 'Remove the listed messages from the local archive and suppress future collection from their sources.';
     if (action === 'kanban.decision.discuss') return 'Open a Kanban decision Session for discussion and confirmation in that Session.';
     if (action === 'schedule.create') {

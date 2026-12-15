@@ -7,6 +7,7 @@ import type {
     SuperadminPort,
 } from '@nestos/app-contracts/superadmin';
 import {openSwarmAdjustModal, renderSwarmConfirmationBody} from './swarm-confirm';
+import {archiveHeading, archiveTarget, completeArchive, delegatedClient, isArchive} from './archive-confirm';
 
 export interface ConfirmationCardOptions {
     superadmin: SuperadminPort;
@@ -35,17 +36,27 @@ export function decisionReviewTarget(record: PendingConfirmationRecord) {
     return target?.kind === 'kanban-decision' && target.parentId ? target : undefined;
 }
 
+function heading(record: PendingConfirmationRecord) {
+    if (isArchive(record)) return archiveHeading(record);
+    if (record.action === 'mail.google' && record.isBatch)
+        return {summary: t('superadmin.batch.trash', {count: record.items.length}), impact: t('superadmin.batch.trashNotice')};
+    if (record.action === 'mail.google') return {summary: t('superadmin.action.mail.google'), impact: t('superadmin.confirm.googleImpact')};
+    if (record.action === 'swarm.create')
+        return {summary: t('superadmin.confirm.swarmTitle', {title: record.summary}), impact: t('superadmin.confirm.swarmImpact')};
+    if (record.action === 'mail.delete') return {summary: t('superadmin.action.mail.delete'), impact: t('superadmin.confirm.mailDeleteImpact')};
+    return {summary: record.summary, impact: record.impact};
+}
+
 /** Renders a structured pending confirmation card and handles idempotent confirm/reject actions. */
 export function renderConfirmationCard(record: PendingConfirmationRecord, canOperate = false, review = false): string {
     const status = confirmationStatus(record);
-    const pending = status === 'pending', deleteMail = record.action === 'mail.delete';
-    const summary = record.action === 'swarm.create' ? t('superadmin.confirm.swarmTitle', {title: record.summary}) : deleteMail ? t('superadmin.action.mail.delete') : record.summary;
-    const impact = record.action === 'swarm.create' ? t('superadmin.confirm.swarmImpact') : deleteMail ? t('superadmin.confirm.mailDeleteImpact') : record.impact;
+    const pending = status === 'pending', {summary, impact} = heading(record);
     return `<section class="superadmin__confirm-card" data-request-id="${escapeHTML(record.requestId)}" data-status="${status}">
         <header class="superadmin__confirm-header">
             <strong class="superadmin__confirm-title">${escapeHTML(summary)}</strong>
             <span class="superadmin__badge">${escapeHTML(formatStatus(record, status))}</span>
         </header>
+        ${delegationNotice(record)}
         ${pending ? `<p class="superadmin__confirm-impact">${escapeHTML(impact)}</p>
             ${renderParameters(record)}` : ''}
         <div class="superadmin__confirm-meta">
@@ -60,14 +71,49 @@ export function renderConfirmationCard(record: PendingConfirmationRecord, canOpe
     </section>`;
 }
 
+function delegationNotice(record: PendingConfirmationRecord): string {
+    if (!isArchive(record) && !['mail.delete', 'mail.google'].includes(record.action)) return '';
+    if (!record.params.mcpDelegation && !isArchive(record)) return '';
+    const client = delegatedClient(record) ?? t('mcpGrants.unknownClient');
+    const account = record.action === 'mail.google' || record.action === 'mail.archive'
+        ? [...new Set(record.items.map(item => item.mailPreview?.account).filter(Boolean))].join(', ') : record.initiatorId;
+    return `<div class="superadmin__confirm-delegation">
+        <strong>${escapeHTML(t(isArchive(record) ? 'mcpGrants.externalArchive' : 'mcpGrants.external'))}</strong>
+        <div>${escapeHTML(t('mcpGrants.clientName'))} · <bdi>${escapeHTML(client)}</bdi></div>
+        <div>${escapeHTML(t('mcpGrants.target'))} · <bdi>${escapeHTML(account || '—')}</bdi></div>
+    </div>`;
+}
+
 function renderItems(record: PendingConfirmationRecord, pending: boolean): string {
-    const list = `<ul class="superadmin__confirm-items">${record.items.map(item => renderItem(item, pending, record.params.accept === true)).join('')}</ul>`;
-    if (record.action !== 'mail.delete' || !record.params.matchField || record.items.length <= 12 || !pending) return list;
-    const label = escapeHTML(t('superadmin.confirm.mailMatchItems', {count: record.items.length}));
+    const archive = isArchive(record);
+    const rows = record.items.map(item => renderItem(item, pending, record.params.accept === true, archive));
+    const list = `<ul class="superadmin__confirm-items">${rows.join('')}</ul>`;
+    if (!pending || rows.length <= 12 || !(archive || ['mail.delete','mail.google'].includes(record.action))) return list;
+    const label = escapeHTML(t(archive ? 'superadmin.confirm.archiveItems' : 'superadmin.confirm.mailMatchItems', {count: rows.length}));
     return `<details><summary>${label}</summary>${list}</details>`;
 }
 
+function renderGoogle(item: SuperadminBatchItemRecord) {
+    const preview = item.mailPreview;
+    if (!preview) return '';
+    const actions = ['draft','send','reply','forward','mark_read','mark_unread','archive','restore','trash','label','move','unsubscribe'];
+    const label = t('superadmin.confirm.googleActions').split('|')[actions.indexOf(preview.action)] ?? preview.action;
+    const rows: [string,string][] = [['Gmail', preview.account], [t('superadmin.action.mail.google'), label]];
+    if (preview.source) rows.push([t('superadmin.confirm.googleSource'),preview.source]);
+    if (preview.messageId) rows.push(['Message ID',preview.messageId]);
+    if (preview.draftId) rows.push(['Draft ID',preview.draftId]);
+    if (preview.labelId) rows.push(['Label ID',preview.labelId]);
+    if (preview.to) rows.push([t('mail.to'), preview.to]);
+    if (preview.subject) rows.push([t('mail.subject'), preview.subject]);
+    const body = preview.body ? '<pre style="white-space:pre-wrap;overflow-wrap:anywhere">' + escapeHTML(preview.body) + '</pre>' : '';
+    return renderDetailList(rows) + body;
+}
+
 function renderParameters(record: PendingConfirmationRecord): string {
+    if (isArchive(record)) return '';
+    if (record.action==='mail.google'&&record.isBatch)
+        return record.params.mcpDelegation ? '' : renderDetailList([['Gmail',record.items[0]?.mailPreview?.account??'']]);
+    if (record.action === 'mail.google') return renderGoogle(record.items[0]);
     if (record.action === 'swarm.create') {
         return renderSwarmConfirmationBody(record);
     }
@@ -103,10 +149,11 @@ function renderDecisionReview(review: NonNullable<SuperadminBatchItemRecord['dec
     ])}</div>`;
 }
 
-function renderItem(item: SuperadminBatchItemRecord, pending: boolean, accepting: boolean): string {
+function renderItem(item: SuperadminBatchItemRecord, pending: boolean, accepting: boolean, archive: boolean): string {
     return `
         <li class="superadmin__confirm-item" data-status="${escapeHTML(item.status)}">
-            <span class="superadmin__confirm-target">${escapeHTML(item.targetTitle ?? item.target.id)}</span>
+            <bdi class="superadmin__confirm-target">${escapeHTML(item.targetTitle ?? item.target.id)}</bdi>
+            ${archive ? archiveTarget(item) : ''}
             <span>${escapeHTML(item.target.scope)}</span>
             <span class="superadmin__confirm-outcome">${escapeHTML(t(`superadmin.confirm.status.${item.status}`))}${item.code ? ` · ${escapeHTML(item.code)}` : ''}</span>
             ${item.targetSessionUrl ? `<a class="superadmin__link" href="${escapeHTML(item.targetSessionUrl)}" data-confirm-session>${escapeHTML(t(item.target.kind === 'kanban-board' ? 'kanban.enterDecisionSession' : 'superadmin.runs.openSession'))}</a>` : ''}
@@ -116,7 +163,19 @@ function renderItem(item: SuperadminBatchItemRecord, pending: boolean, accepting
         </li>`;
 }
 
+function canApprove(record: PendingConfirmationRecord): boolean {
+    if (isArchive(record)) return completeArchive(record);
+    if (record.action !== 'mail.google') return true;
+    return record.items.length > 0 && record.items.every(i => i.mailPreview && (!record.isBatch || i.mailPreview.action === 'trash'));
+}
+
+function canRepreview(record: PendingConfirmationRecord, status: PendingConfirmationRecord['status']): boolean {
+    if (isArchive(record) || record.params.mcpDelegation || needsMailScope(record, status)) return false;
+    return !['mail.google', 'swarm.create'].includes(record.action) && (status === 'conflicted' || status === 'expired');
+}
+
 function renderActions(record: PendingConfirmationRecord, status: PendingConfirmationRecord['status'], canOperate: boolean, review: boolean): string {
+    if (!canOperate && (isArchive(record) || record.params.mcpDelegation)) return '';
     const id = escapeHTML(record.requestId);
     const button = (action: string, label: Parameters<typeof t>[0], primary = false) =>
         `<button type="button" class="superadmin__btn${primary ? ' superadmin__btn--primary' : ''}" data-confirm-${action}="${id}">${escapeHTML(t(label))}</button>`;
@@ -126,8 +185,9 @@ function renderActions(record: PendingConfirmationRecord, status: PendingConfirm
     const approve = record.action === 'kanban.decision.discuss' ? 'superadmin.confirm.startAndEnterDecision'
         : record.action === 'kanban.decision.review' ? decisionReviewLabel(record) : 'superadmin.confirm.approve';
     const legacyHandoff = discuss && record.action === 'kanban.decision.create';
-    if (status === 'pending' && !legacyHandoff) buttons.push(needsPreview ? button('repreview', 'superadmin.confirm.repreview', true) : button('approve', approve, true));
-    if (!legacyHandoff && record.action !== 'swarm.create' && !needsMailScope(record, status) && (status === 'conflicted' || status === 'expired'))
+    if (status === 'pending' && !legacyHandoff && canApprove(record))
+        buttons.push(needsPreview ? button('repreview', 'superadmin.confirm.repreview', true) : button('approve', approve, true));
+    if (!legacyHandoff && canRepreview(record, status))
         buttons.push(button('repreview', 'superadmin.confirm.repreview', true));
     if (discuss) buttons.push(button('discuss', legacyHandoff ? 'superadmin.action.kanban.decision.discuss' : 'superadmin.confirm.discuss', legacyHandoff));
     if (canOperate && record.action === 'swarm.create' && !(record.params.swarm as {demoBudget?:number})?.demoBudget
@@ -227,6 +287,7 @@ function approvedDecisionUrl(record: PendingConfirmationRecord): string | undefi
 }
 
 async function applyCardAction(record: PendingConfirmationRecord, approve: boolean, reject: boolean, port: SuperadminPort) {
+    if (isArchive(record) && !reject && (!approve || !completeArchive(record))) return;
     if (approve) {
         const receipt = await port.confirmAction({requestId: record.requestId, expectedDigest: record.digest,
             expectedAuthorizationRevision: record.authorizationRevision, ...(record.action === 'mail.delete' && {background: true})});

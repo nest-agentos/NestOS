@@ -10,7 +10,7 @@ import type {AuditPort} from '../logging/audit-log';
 
 const userId = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const DEFAULT_DENIED_ACTIONS = new Set<UserModuleAction>(['superadmin.view', 'superadmin.operate']);
+const DEFAULT_DENIED_ACTIONS = new Set<UserModuleAction>(['superadmin.view', 'superadmin.operate', 'mcp.use']);
 const SUPERADMIN_LOCKED_ACTIONS: readonly UserModuleAction[] = ['superadmin.view', 'superadmin.operate'];
 
 export function defaultModuleActions(id: string): Record<UserModuleAction, boolean> {
@@ -92,7 +92,9 @@ export class UserModulePermissions {
             throw new FSError('EACCES', 'The administrator account must retain superadmin permissions');
         if (current.revision !== expectedRevision) throw new FSError('ECONFLICT', 'User permissions changed; reload before editing');
         if (!await authorize()) throw new FSError('EACCES', 'Administrator enrollment changed; reload');
-        const actions = normalizeActions(next.userId, {...next.actions, 'swarms.use': next.actions['swarms.use'] ?? current.actions['swarms.use']});
+        const actions = normalizeActions(next.userId, {...next.actions,
+            'swarms.use': next.actions['swarms.use'] ?? current.actions['swarms.use'],
+            'mcp.use': next.actions['mcp.use'] ?? current.actions['mcp.use']});
         const previousEpoch = this.passwordSessionEpoch(next.userId);
         const epoch = current.active && !next.active ? expectedRevision + 1 : previousEpoch;
         const updated = {...next, actions, allowedToolIds: next.allowedToolIds && [...new Set(next.allowedToolIds)], revision: expectedRevision + 1,

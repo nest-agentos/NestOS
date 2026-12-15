@@ -21,10 +21,13 @@ it('edits a module permission and an explicit tool list for the selected account
     all.checked = false; all.dispatchEvent(new Event('change', {bubbles: true}));
     (form.elements.namedItem('toolIds') as HTMLTextAreaElement).value = 'notes.read\nnotes.search';
     (form.elements.namedItem('ssh.execute') as HTMLInputElement).checked = false;
+    const mcp = form.elements.namedItem('mcp.use') as HTMLInputElement;
+    expect(mcp.checked).toBe(true);
+    mcp.checked = false;
     form.dispatchEvent(new Event('submit', {bubbles: true, cancelable: true}));
     await vi.waitFor(() => expect(root.textContent).toContain(t('userModules.saved')));
     expect(modules.change).toHaveBeenCalledWith({userId: 'alice', active: true, expectedRevision: 2,
-        actions: {...policy.actions, 'ssh.execute': false}, allowedToolIds: ['notes.read', 'notes.search']});
+        actions: {...policy.actions, 'ssh.execute': false, 'mcp.use': false}, allowedToolIds: ['notes.read', 'notes.search']});
     expect(modules.overview).toHaveBeenCalledTimes(1);
 });
 
@@ -33,6 +36,7 @@ it('renders the authenticated user policy without editable settings for an ordin
     expect(root.textContent).toContain('alice');
     expect(root.querySelector('form')).toBeNull();
     expect(root.querySelector<HTMLInputElement>('[name="ssh.execute"]')?.disabled).toBe(true);
+    expect(root.querySelector<HTMLInputElement>('[name="mcp.use"]')?.disabled).toBe(true);
 });
 
 async function mount(modules: UserModulesManagement) {

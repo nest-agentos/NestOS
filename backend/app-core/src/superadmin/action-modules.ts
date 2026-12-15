@@ -11,15 +11,19 @@ import {notificationResource} from './notification-resources';
 export type SuperadminManagedAction = Omit<SuperadminActionHandler<SuperadminActionName, ResourceRef, PendingConfirmationRecord, SuperadminBatchItemRecord>, 'inspect'> & {
     admit?(proposal: PendingConfirmationRecord): Promise<void>;
     reconcile?(proposal: PendingConfirmationRecord, item: SuperadminBatchItemRecord): Promise<SuperadminBatchItemRecord | undefined>;
-    inspect(target: ResourceRef): Promise<{revision: string | number; title: string; decisionReview?: SuperadminBatchItemRecord['decisionReview']}>;
+    inspect(target: ResourceRef): Promise<{revision: string | number; title: string; mailPreview?: SuperadminBatchItemRecord['mailPreview']; decisionReview?: SuperadminBatchItemRecord['decisionReview']}>;
 };
-interface Sources {actorId: string; mail?: () => LocalApplicationServices['vfs']; authorizeMail?(sessionId: string, batch: boolean): Promise<void>; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService;
+interface Sources {actorId: string; mail?: () => LocalApplicationServices['vfs']; authorizeMail?(record: PendingConfirmationRecord): Promise<void>; kanban?: () => LocalApplicationServices['kanban']; events?: UserEventService;
+    gmail?: SuperadminManagedAction;
+    archives?: SuperadminManagedAction[];
     swarm?: SuperadminManagedAction;
     receipt(operationId: string): Promise<SuperadminOperationReceipt | undefined>}
 
 export function createSuperadminActionModules(sources: Sources) {
     const scope = `user:${sources.actorId}`;
     return new SuperadminPluginRegistry<never, SuperadminManagedAction>([
+        ...(sources.archives ? [{id: 'archives', actions: sources.archives}] : []),
+        ...(sources.gmail ? [{id: 'google-mail', actions: [sources.gmail]}] : []),
         ...(sources.swarm ? [{id: 'swarm', actions: [sources.swarm]}] : []),
         {id: 'kanban', actions: kanbanActions(sources, scope)},
         {id: 'notifications', actions: notificationActions(sources.events, scope)},

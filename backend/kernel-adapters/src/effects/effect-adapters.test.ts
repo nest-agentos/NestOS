@@ -107,6 +107,20 @@ describe('KernelAdapters Effect adapters', () => {
         expect(loaded).not.toHaveBeenCalled();
     });
 
+    it('only retries an enabled, matching, replay-safe local tool',async()=>{
+        const service=toolService(vi.fn());
+        let enabled=true;
+        service.getToolMeta=()=>({enabled,sideEffect:'local'} as any);
+        const adapter=new ToolCallEffectAdapter(service,undefined,undefined,[{
+            meta:{id:'bound',version:'2'} as any,definition:{name:'bound'},invoke:vi.fn(),replaySafe:true,
+        }]);
+        const request={resourceHandleId:'tool-handle',toolId:'bound',toolVersion:'2',args:{}};
+        expect(await adapter.reconcile(request,context('tool'))).toEqual({status:'retry'});
+        expect(await adapter.reconcile({...request,toolVersion:'1'},context('tool'))).toMatchObject({status:'indeterminate'});
+        enabled=false;
+        expect(await adapter.reconcile(request,context('tool'))).toMatchObject({status:'indeterminate'});
+    });
+
     it('keeps unknown mutation outcomes indeterminate', async () => {
         const service = toolService(vi.fn());
         service.getToolMeta = () => ({ sideEffect: 'local' } as any);

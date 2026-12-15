@@ -1,15 +1,16 @@
-import {KernelErrorCode, type EffectExecutionContext} from '@nestos/durable-kernel';
+import type {MailExecution} from './mail-execution';
+import {KernelErrorCode} from '@nestos/durable-kernel';
 import type {MailBodyRequest} from '@nestos/superadmin';
 
-type ReadReceipt = {effectId: string; requestId: string; refId: string; mode: Exclude<MailBodyRequest['mode'], 'source'>; bytes: number};
+type ReadReceipt = {delegated?: boolean; effectId: string; requestId: string; refId: string; mode: Exclude<MailBodyRequest['mode'], 'source'>; bytes: number};
 type BodyRead = Omit<ReadReceipt, 'effectId' | 'bytes'>;
-type State = NonNullable<EffectExecutionContext['sessionState']>;
+type State = NonNullable<MailExecution['sessionState']>;
 
 const MAX_MESSAGES = 32;
 const MAX_PAGES = 64;
 const limits = {preview: 32 * 1024, full: 1024 * 1024};
 
-export function bodyReadBudget(execution: EffectExecutionContext, request: BodyRead) {
+export function bodyReadBudget(execution: MailExecution, request: BodyRead) {
     const {sessionState, taskId, effectId, abortSignal} = execution;
     if (!sessionState || !taskId || !effectId) throw failure('MAIL_BODY_EXECUTION_REQUIRED');
     const key = 'superadmin.mail-body.' + taskId;
@@ -28,11 +29,28 @@ function allowance(receipts: ReadReceipt[], request: BodyRead, effectId: string)
         if (request.requestId !== previous.requestId) throw failure('MAIL_BODY_EXECUTION_CONFLICT');
         return previous.bytes;
     }
+    return availableBytes(receipts,request);
+}
+
+function availableBytes(receipts: ReadReceipt[], request: BodyRead) {
     const refs = new Set(receipts.map(receipt => receipt.refId));
-    const used = receipts.filter(receipt => receipt.mode === request.mode).reduce((sum, receipt) => sum + receipt.bytes, 0);
-    if ((!refs.has(request.refId) && refs.size >= MAX_MESSAGES) || receipts.length >= MAX_PAGES || used >= limits[request.mode])
+    const direct = receipts.filter(item => !item.delegated);
+    const directRefs = new Set(direct.map(item => item.refId));
+    if (!request.delegated && !directRefs.has(request.refId) && directRefs.size >= MAX_MESSAGES)
         throw failure('MAIL_BODY_BUDGET_EXCEEDED');
-    return limits[request.mode] - used;
+    if ((!refs.has(request.refId) && refs.size >= 50) || receipts.length >= MAX_PAGES)
+        throw failure('MAIL_BODY_BUDGET_EXCEEDED');
+    return checkBytes(receipts,direct,request);
+}
+
+function checkBytes(receipts: ReadReceipt[], direct: ReadReceipt[], request: BodyRead) {
+    const used = receipts.filter(receipt => receipt.mode === request.mode).reduce((sum, receipt) => sum + receipt.bytes, 0);
+    const max = request.mode === 'preview' ? 50 * 2048 : limits.full;
+    const available = request.mode === 'preview' && !request.delegated
+        ? Math.min(max-used,limits.preview-direct.filter(item=>item.mode==='preview').reduce((n,r)=>n+r.bytes,0)) : max-used;
+    if (available <= 0)
+        throw failure('MAIL_BODY_BUDGET_EXCEEDED');
+    return available;
 }
 
 async function settle(state: State, key: string, receipt: ReadReceipt, signal: AbortSignal) {

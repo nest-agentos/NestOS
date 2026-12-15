@@ -14,8 +14,9 @@ const log = createModuleLogger('tool-package-ui');
 const label = (key: string) => t(`toolbox.packages.${key}` as LocaleKey);
 
 /** Package locations and executable discovery stay behind the trusted host port. */
-export function showToolPackages(controls: PackageControls, signal?: AbortSignal, changed: () => Promise<void> = async () => {}): Promise<void> {
-    return new ToolPackagesDialog(controls, changed).open(signal);
+export function showToolPackages(controls: PackageControls, signal?: AbortSignal, changed: () => Promise<void> = async () => {},
+    packageId?: string): Promise<void> {
+    return new ToolPackagesDialog(controls, changed,packageId).open(signal);
 }
 
 class ToolPackagesDialog {
@@ -35,7 +36,7 @@ class ToolPackagesDialog {
     private readonly connectionNotices = new Map<string, ConnectionNotice>();
     private connectionToReveal?: string;
     private formEdited = false;
-    constructor(private readonly controls: PackageControls, private readonly changed: () => Promise<void>) {}
+    constructor(private readonly controls: PackageControls, private readonly changed: () => Promise<void>, private packageId?: string) {}
 
     open(signal?: AbortSignal): Promise<void> {
         if (signal?.aborted) return Promise.resolve();
@@ -310,7 +311,18 @@ class ToolPackagesDialog {
         this.body.scrollTop = scroll;
         connectionFeedback(this.body, this.connectionNotices, this.busy, !!this.controls.toolPackages?.connections?.verify);
         if (this.connectionToReveal && revealConnection(this.body, this.connectionToReveal)) this.connectionToReveal = undefined;
+        this.revealPackage();
         this.pollAuthorizations();
+    }
+
+    private revealPackage() {
+        if (!this.packageId || this.busy) return;
+        const details = [...this.body.querySelectorAll<HTMLDetailsElement>('[data-connection-details]')]
+            .find(node => node.dataset.connectionDetails === 'package:' + this.packageId);
+        if (!details) return;
+        details.open = true;
+        details.closest('article')?.scrollIntoView?.({block:'start'});
+        this.packageId = undefined;
     }
 }
 

@@ -11,6 +11,7 @@ export interface AuditEvent {
     traceId?: string; spanId?: string; parentSpanId?: string; browserSessionId?: string;
     userId?: string; operationId?: string; stage?: string; result?: string; count?: number; bytes?: number;
     viewTag?: string; idleMs?: number;
+    clientId?:string; grantId?:string; taskId?:string; effectId?:string; batchId?:string;
     event: string; requestId?: string; clientRequestId?: string; remoteAddress?: string; method?: string; route?: string;
     status?: number; durationMs?: number; operation?: string; code?: string; certificate?: string; parentRequestId?: string;
     asset?: string; encoding?: string; strictPathChecks?: boolean;

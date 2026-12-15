@@ -966,6 +966,20 @@ it('opens the trusted package manager from the tools category without registerin
     dialog.close(); dialog.dispatchEvent(new Event('close')); expect(dialog.isConnected).toBe(false);
 });
 
+it('opens a linked package account panel without enabling the package', async () => {
+    const f = await setup(), ensure = vi.fn();
+    const list = async () => [{id:'mail-tools',version:'1',status:'available',tools:[{id:'gmail.profile'}]}];
+    Object.defineProperty(f.resources,'toolPackages',{value:{list,ensure},configurable:true});
+    await f.workbench.openResource('/tools/packages/mail-tools');
+    expect(f.workbench.getActiveResourceId()).toBe('/tools/packages/mail-tools');
+    expect(f.workbench.firstSidebarResource()).toBeUndefined();
+    await vi.waitFor(()=>expect(document.querySelector('[data-connection-details="package:mail-tools"][open]')).toBeTruthy());
+    expect(ensure).not.toHaveBeenCalled();
+    const dialog = document.querySelector<HTMLDialogElement>('.tool-packages-dialog')!;
+    dialog.close(); dialog.dispatchEvent(new Event('close'));
+    await vi.waitFor(()=>expect(f.workbench.getActiveResourceId()).not.toBe('/tools/packages/mail-tools'));
+});
+
 it('shows dependency issues returned by import instead of treating saved Flow resources as ready', async () => {
     const f = await setup(), report = {flowId: 'imported-flow', name: 'Imported Flow', status: 'missingTools' as const,
         tools: [{id: 'document.inspect', status: 'missing' as const, reason: 'Trusted package is not installed'}], parameters: [], connections: [], errors: []};

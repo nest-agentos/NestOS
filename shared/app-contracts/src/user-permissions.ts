@@ -59,7 +59,15 @@ export interface ManagedCellsSidebarPort {
     projects(scope: ManagedCellsScope, signal?: AbortSignal): Promise<CellsProjectAssignment[]>;
     change(command: CellsProjectChange): Promise<CellsProjectReceipt>;
 }
+export interface McpGrantManagement {
+    list(operationId: string, signal: AbortSignal): Promise<{grants: McpGrantInfo[]; canIssue?: boolean}>;
+    issue(input: Pick<McpGrantInfo, 'clientId' | 'sessionId' | 'branch' | 'scopes'> & {ttlSeconds: number; operationId: string},
+        signal: AbortSignal): Promise<{grant: McpGrantInfo; token: string}>;
+    revoke(id: string, operationId: string, signal: AbortSignal): Promise<{revoked: true}>;
+}
+
 export interface CellsIdentityManagement {
+    mcpGrants?: McpGrantManagement;
     accounts?: UserAccountsManagement;
     vmms?: UserVmmManagement;
     ownProjects?: OwnCellsProjects;
@@ -151,8 +159,25 @@ export interface ModelBudgetsManagement {
 }
 
 export const USER_MODULE_PERMISSIONS_ENDPOINT = '/api/user-permissions/modules';
-export const USER_MODULE_ACTIONS = ['agents.execute', 'flows.execute', 'models.use', 'tools.use', 'dream.execute', 'swarms.use', 'channel.use', 'ssh.view', 'ssh.configure', 'ssh.execute', 'superadmin.view', 'superadmin.operate'] as const;
+export const USER_MODULE_ACTIONS = ['agents.execute', 'flows.execute', 'models.use', 'tools.use', 'dream.execute', 'swarms.use', 'channel.use', 'ssh.view', 'ssh.configure', 'ssh.execute', 'superadmin.view', 'superadmin.operate', 'mcp.use'] as const;
 export type UserModuleAction = typeof USER_MODULE_ACTIONS[number];
+
+export const MCP_GRANTS_ENDPOINT = '/api/mcp/grants';
+export const MCP_GRANT_SCOPES = ['session.read', 'mail.list', 'mail.read', 'mail.trash.propose', 'mail.delete.propose', 'analysis.run',
+    'mail.archive.propose', 'session.catalog.read', 'session.archive.propose', 'swarm.archive.propose',
+    'calendar.read', 'swarm.read', 'kanban.read', 'files.read'] as const;
+export type McpGrantScope = typeof MCP_GRANT_SCOPES[number];
+export interface McpGrantInfo {
+    id: string;
+    clientId: string;
+    sessionId: string;
+    branch: string;
+    scopes: McpGrantScope[];
+    createdAt: number;
+    expiresAt: number;
+    revokedAt?: number;
+    invalidated?: boolean;
+}
 
 export interface UserModulePolicy {
     userId: string;

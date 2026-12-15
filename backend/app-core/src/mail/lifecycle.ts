@@ -157,12 +157,14 @@ export class MailLifecycle {
         const {path, revision, operationId} = input;
         assertMailPath(path);
         return this.serial(path, () => this.report('remove', operationId, async () => {
-            await authorize();
             const recorded = await this.state.get(operationId);
-            if (recorded && (recorded.path !== path || recorded.revision !== revision)) throw new FSError('ECONFLICT', 'Mail operation changed');
+            if (recorded && (recorded.path !== path || recorded.revision !== revision || recorded.sessionId !== input.sessionId ||
+                recorded.confirmationId !== input.confirmationId || recorded.batch !== input.batch))
+                throw new FSError('ECONFLICT', 'Mail operation changed');
             if (recorded?.completedAt !== undefined) return;
+            if (!recorded) await authorize();
             const row = recorded ?? await this.admit(input, authorize);
-            await this.finish(row);
+            await this.finish(row, authorize);
         }));
     }
 
@@ -173,7 +175,7 @@ export class MailLifecycle {
         paths.forEach(assertMailPath);
         const admit = async () => {
             await authorize();
-            const rows = await Promise.all(inputs.map(input => this.prepareAdmission(input)));
+            const rows = await Promise.all(inputs.map(input => this.prepareAdmission(input, authorize)));
             await authorize();
             await this.state.admitBatch(rows);
             this.notify(operationId);
@@ -262,7 +264,8 @@ export class MailLifecycle {
                 if (!row || row.completedAt !== undefined || !matches(row)) continue;
                 await this.serial(row.path, async () => {
                     const current = await this.state.get(row.operationId);
-                    if (running() && current && current.completedAt === undefined) {await authorize?.(current); await this.finish(current);}
+                    if (running() && current && current.completedAt === undefined)
+                        await this.finish(current, authorize && (() => authorize(current)));
                 }).catch(error => this.logFailure('recover', row.operationId, error, 0));
             }
             after = batch.at(-1);
@@ -286,10 +289,10 @@ export class MailLifecycle {
         } while (batch.length === 200);
     }
 
-    private async prepareAdmission(input: DeletionInput): Promise<MailDeletion> {
+    private async prepareAdmission(input: DeletionInput, authorize: () => Promise<void>): Promise<MailDeletion> {
         const {path, revision} = input;
         await this.checkRevision(path, revision);
-        const source = (await this.sourceId(path, true))!;
+        const source = (await this.sourceId(path, true, input.delegated ? authorize : undefined))!;
         return {...input, suppression: suppressionKey(source, path)};
     }
 
@@ -299,25 +302,33 @@ export class MailLifecycle {
     }
 
     private async admit(input: DeletionInput, authorize: () => Promise<void>): Promise<MailDeletion> {
-        const row = await this.prepareAdmission(input);
+        const row = await this.prepareAdmission(input, authorize);
         await authorize();
         await this.state.admit(row);
         this.notify(row.operationId);
         return row;
     }
 
-    private async finish(row: MailDeletion): Promise<void> {
+    private async finish(row: MailDeletion, authorize?: () => Promise<void>): Promise<void> {
         assertMailPath(row.path);
         // Admission already hid this row and invalidated the index.
         this.hiddenDeleting.add(row.path);
-        try {await this.finishRemoval(row);}
+        try {await this.finishRemoval(row, authorize);}
         finally {this.hiddenDeleting.delete(row.path);}
     }
 
-    private async finishRemoval(row: MailDeletion): Promise<void> {
+    private async finishRemoval(row: MailDeletion, authorize?: () => Promise<void>): Promise<void> {
         const node = await this.files.driver.getNode(row.path);
         if (node) {
             if (node.type !== 'file' || !matchesStamp(node, row.revision)) throw new FSError('ECONFLICT', 'Mail changed while deletion was pending');
+            try {await authorize?.();}
+            catch (error) {
+                if (row.delegated) {
+                    await this.state.withdraw(row);
+                    this.notify(row.operationId);
+                }
+                throw error;
+            }
             await this.files.driver.delete([row.path], {assetDirStrategy: 'keep'});
             if (await this.files.driver.getNode(row.path)) throw new FSError('EIO', 'Mail removal could not be verified');
         }
@@ -330,10 +341,11 @@ export class MailLifecycle {
         }
     }
 
-    private async sourceId(path: string, create: boolean): Promise<string | undefined> {
+    private async sourceId(path: string, create: boolean, authorize?: () => Promise<void>): Promise<string | undefined> {
         const parent = pathUtils.dirname(path), marker = pathUtils.join(parent, sourceFile);
         if (!await this.files.driver.exists(marker)) {
             if (!create) return;
+            await authorize?.();
             try {await this.files.driver.createFile({parentPath: parent, name: sourceFile, content: randomUUID(), overwrite: false});}
             catch (error) {if (!(error instanceof FSError && error.code === 'EEXIST')) throw error;}
         }

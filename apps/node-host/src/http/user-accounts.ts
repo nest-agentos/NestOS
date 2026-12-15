@@ -19,7 +19,8 @@ export const userAccountCommand = z.union([
     z.strictObject({...target, action: z.literal('set-password'), password: z.string().max(1024).refine(validPassword)}),
     z.strictObject({...target, action: z.literal('remove-password')}),
 ]);
-const storedCertificate = z.strictObject({userId, state: z.enum(['enabled', 'disabled', 'revoked']), issued: z.boolean(), expiresAt: z.iso.datetime().optional()});
+const storedCertificate = z.strictObject({userId, state: z.enum(['enabled', 'disabled', 'revoked']), issued: z.boolean(),
+    expiresAt: z.iso.datetime().optional(), revocationRevision: revision.optional()});
 const catalog = z.strictObject({version: z.literal(1), revision, accounts: z.record(userId, z.enum(['present', 'deleted'])),
     certificates: z.record(fingerprint, storedCertificate), passwords: z.record(userId, storedPassword).optional()});
 type Catalog = z.infer<typeof catalog>;
@@ -78,6 +79,17 @@ export class UserAccounts {
         return job;
     }
 
+    async isEnrolled(id: string, fp: string) {
+        const decision = await this.lookup(fp);
+        const expires = this.state.certificates[fp]?.expiresAt;
+        return !decision.code && decision.userId === id && (!expires || Date.parse(expires) > Date.now());
+    }
+
+    certificateRevision(fp: string) {
+        this.requireAvailable();
+        return this.state.certificates[fp]?.revocationRevision ?? 0;
+    }
+
     private async lookup(fp: string): Promise<CertificateDecision> {
         this.requireAvailable();
         const base = await this.base.enrollments!();
@@ -88,7 +100,8 @@ export class UserAccounts {
         if (saved && saved.userId !== userId) return {userId, code: 'CLIENT_CERTIFICATE_REVOKED'};
         if (this.state.accounts[userId] === 'deleted') return {userId, code: 'CLIENT_ACCOUNT_DELETED'};
         if (!this.modules.active(userId)) return {userId, code: 'CLIENT_ACCOUNT_DISABLED'};
-        return {userId, code: saved?.state === 'disabled' ? 'CLIENT_CERTIFICATE_DISABLED' : undefined};
+        return {userId, certificateRevision: this.certificateRevision(fp),
+            code: saved?.state === 'disabled' ? 'CLIENT_CERTIFICATE_DISABLED' : undefined};
     }
 
     private accountIds(base: Enrollment[]) {
@@ -158,8 +171,9 @@ export class UserAccounts {
         if ('fingerprint' in input) {
             const row = this.permissions(base).get(input.fingerprint);
             if (!row || row.userId !== input.userId || row.state === 'revoked') throw new FSError('ENOENT', 'Login certificate not found');
-            next.certificates[input.fingerprint] = {...row, state: input.action === 'enable-certificate' ? 'enabled' :
-                input.action === 'disable-certificate' ? 'disabled' : 'revoked'};
+            // Persist the invalidation with the certificate, even if grant cleanup is interrupted.
+            next.certificates[input.fingerprint] = input.action === 'enable-certificate' ? {...row, state: 'enabled'} :
+                {...row, state: input.action === 'disable-certificate' ? 'disabled' : 'revoked', revocationRevision: next.revision};
         }
         if (input.action !== 'issue' && input.action !== 'rotate') return;
         if (!this.base.issue) throw new FSError('ECAPABILITY', 'Certificate issuance is unavailable');

@@ -5,6 +5,7 @@ packages:
   - libraries/*
   - apps/*
   - tools/image-tools
+  - tools/mail-tools
 
 onlyBuiltDependencies:
   - better-sqlite3

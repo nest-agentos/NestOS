@@ -9,6 +9,7 @@ const log = createModuleLogger('superadmin-confirmations');
 
 export interface ManagementPanels {
     port: SuperadminPort;
+    mcpGrants?: import('@nestos/app-contracts/user-permissions').McpGrantManagement;
     canOperate: boolean;
     isAdmin: boolean;
     observe?(listener: (event: SuperadminChangeEvent) => void): () => void;

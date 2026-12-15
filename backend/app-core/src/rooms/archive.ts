@@ -30,11 +30,13 @@ export function roomArchiveSettled(room: RoomRecord): boolean {
         && !room.nativeDispatch && !['running', 'stopping', 'unverified', 'interaction'].includes(room.reason);
 }
 
-export async function changeRoomArchive(store: RoomStore, scope: RoomScope, files: SessionArchiveFiles,
+export async function changeRoomArchive(store: RoomStore, scope: RoomScope & {revision?: number}, files: SessionArchiveFiles,
     archived: boolean, now = Date.now): Promise<RoomRecord> {
     return store.update(scope, async (room, io) => {
         if (!room) return fail('ROOM_NOT_FOUND');
-        if (room.receipts.includes(scope.operationId) || Boolean(room.archive) === archived) return room;
+        if (room.receipts.includes(scope.operationId)) return room;
+        if (scope.revision !== undefined && room.revision !== scope.revision) return fail('ROOM_CONFLICT');
+        if (Boolean(room.archive) === archived) return room;
         if (archived && !roomArchiveSettled(room)) return fail('ROOM_BUSY');
         const started = Date.now();
         const archive = archived ? await writeRoomArchive(scope, room, io, files, now()) : undefined;

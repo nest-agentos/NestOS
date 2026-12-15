@@ -326,3 +326,19 @@ it('updates an attached waiting task on effect changes without exposing provider
         expect(binding.source.getSnapshot().error).toBeUndefined();
     } finally {binding.dispose();}
 });
+
+it('shows structural batch progress even before the assistant message and removes it on completion',()=>{
+    const host=fixture(),binding=createSessionChatBinding(host.options);
+    const output=JSON.stringify({tool:'session_batch',batchId:'sb-'+'1'.repeat(32),completed:10,total:50,failed:0,unknown:0,cancelled:0,
+        groups:[{index:0,offset:0,count:10,state:'completed',childSessionId:'child-001',summary:'untrusted-content'}]});
+    const emit=(type:string)=>host.listeners.forEach(listener=>(listener as (event:unknown)=>void)(
+        {type,payload:{call:{toolId:'call',name:'session_batch',progress:{output}}}}));
+    emit('tool:progress');
+    const live=JSON.stringify(binding.source.getSnapshot().messages);
+    expect(live).toContain('#/workbench/');
+    expect(live).toContain('child-001');
+    expect(live).not.toContain('untrusted-content');
+    emit('tool:success');
+    expect(JSON.stringify(binding.source.getSnapshot().messages)).not.toContain('child-001');
+    binding.dispose();
+});

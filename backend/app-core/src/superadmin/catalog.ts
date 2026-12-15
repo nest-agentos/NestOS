@@ -365,6 +365,7 @@ export class SuperadminCatalogService {
             case 'audit': return this.collectAudit();
             case 'kanban-board': return this.collectKanban();
             case 'mail-message':
+            case 'swarm':
             case 'notification':
             case 'kanban-decision':
             case 'kanban-task':
@@ -628,6 +629,11 @@ export class SuperadminCatalogService {
                 operationId: row.operationId ?? null,
                 confirmationId: row.confirmationId ?? null,
                 sessionId: row.sessionId ?? null,
+                clientId: row.clientId ?? null,
+                grantId: row.grantId ?? null,
+                taskId: row.taskId ?? null,
+                effectId: row.effectId ?? null,
+                batchId: row.batchId ?? null,
                 initiatorId: row.initiatorId ?? null,
                 confirmedBy: row.confirmedBy ?? null,
                 targetKind: row.targetKind ?? null,

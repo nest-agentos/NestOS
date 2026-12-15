@@ -2,7 +2,8 @@ import {vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {createApplicationRuntime} from '../../src/runtime/create-application-runtime';
 import {openApplicationView} from '../../src/host';
-export async function textRuntime(thinkingDefaults = false) {
+export async function textRuntime(thinkingDefaults = false, toolConnections?: import('@nestos/app-contracts/services').ToolConnectionAccess,
+    superadminHost?: import('../../src/superadmin/host-port').SuperadminHostPort) {
     const storage = new MemoryBackend(); await storage.init();
     for (const path of ['/etc', '/etc/llm', '/etc/llm/.providers', '/etc/llm/.connections']) await storage.mkdir(path);
     const write = (path: string, value: unknown) => storage.write(path, new TextEncoder().encode(JSON.stringify(value)));
@@ -14,7 +15,7 @@ export async function textRuntime(thinkingDefaults = false) {
     await write('/etc/llm/.connection-settings.json', {defaultConnectionId:'default'});
     const fetch = vi.fn(async (_url: unknown, _options: any) => response('--generated--'));
     vi.stubGlobal('fetch', fetch);
-    const runtime = await createApplicationRuntime({backend:storage,ownerKind:'tauri',digitalTwinAutoStart:false});
+    const runtime = await createApplicationRuntime({superadminHost,toolConnections,backend:storage,ownerKind:'tauri',digitalTwinAutoStart:false});
     const view = await openApplicationView(runtime);
     const sessionId = await view.backend.createSessionDraft({title:'Anki creation',inputText:''});
     const input = {sessionId,operationId:'first',prompt:'Instructions',source:'Material',previousDraft:''};

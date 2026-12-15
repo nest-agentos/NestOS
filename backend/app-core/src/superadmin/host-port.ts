@@ -32,6 +32,11 @@ export interface SuperadminHostAuditSummary {
     requestId?: string;
     confirmationId?: string;
     sessionId?: string;
+    clientId?: string;
+    grantId?: string;
+    taskId?: string;
+    effectId?: string;
+    batchId?: string;
     initiatorId?: string;
     confirmedBy?: string;
     targetKind?: string;
@@ -71,6 +76,7 @@ export interface SuperadminHostPort {
     listAccounts?(): Promise<SuperadminHostAccountSummary[]>;
     listModelBudgets?(): Promise<SuperadminHostBudgetSummary[]>;
     readAuditSummary?(filter?: { limit?: number; failuresOnly?: boolean; userId?: string }): Promise<SuperadminHostAuditSummary[]>;
+    verifyDelegation?(sessionId: string, delegation: import('../resource-gateway/contracts').ResourceDelegation): Promise<void>;
     recordAudit?(event: SuperadminAuditEntry): void | Promise<void>;
     updateScheduleIndex?(activeCount: number, pendingRuns: number): Promise<void>;
 }

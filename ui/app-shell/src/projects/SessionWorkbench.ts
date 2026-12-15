@@ -3899,11 +3899,24 @@ export class SessionWorkbench implements WorkspaceController {
         container.append(button);
         return () => button.remove();
     }
-    private mountManagementRoomChains(container: HTMLElement,sessionId:string,branch:string): () => void {
-        const button = this.actionButton(container, t('room.chain.title'),
-            () => this.openResource(this.backend.roomWorkflows?sessionRoomChainPath(sessionId,branch):roomChainPath(SUPERADMIN_PROJECT_ID), {fromSidebar: true}));
-        button.dataset.action = 'open-management-room-chains';
-        return () => button.remove();
+    private mountManagementMenu(container: HTMLElement, sessionId: string, branch: string, title: string): () => void {
+        const buttons: HTMLButtonElement[] = [];
+        const {mcpGrants, canOperate, port} = this.management!;
+        if (canOperate && this.backend.roomChains && this.backend.changeRoomChain) {
+            const chains = this.actionButton(container, t('room.chain.title'),
+                () => this.openResource(this.backend.roomWorkflows ? sessionRoomChainPath(sessionId, branch) : roomChainPath(SUPERADMIN_PROJECT_ID), {fromSidebar: true}));
+            chains.dataset.action = 'open-management-room-chains';
+            buttons.push(chains);
+        }
+        if (mcpGrants) {
+            const access = this.actionButton(container, t('mcpGrants.title'), async () => {
+                const {showMcpGrants} = await import('../superadmin/mcp-grants');
+                return showMcpGrants({mcpGrants, port, canOperate, sessionId, branch, title}, this.dialogs.signal);
+            });
+            access.dataset.action = 'open-mcp-grants';
+            buttons.push(access);
+        }
+        return () => buttons.forEach(button => button.remove());
     }
     private async localEditorOptions(prepared: SessionOpenView, context: FileSystemContextOwner, assets: FileSystemView,
         branch?: string, initialInputState?: EditorOptions['initialInputState'], signal?: AbortSignal,
@@ -3913,8 +3926,8 @@ export class SessionWorkbench implements WorkspaceController {
         let displayedTitle = manifest.title;
         if (root) await this.refreshRootAccess();
         return {signal, filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
-            mountMoreMenu: root && this.management?.canOperate && this.backend.roomChains && this.backend.changeRoomChain
-                ? container => this.mountManagementRoomChains(container,id,branch ?? manifest.currentBranch ?? 'main')
+            mountMoreMenu: root && (this.management?.mcpGrants || this.management?.canOperate && this.backend.roomChains && this.backend.changeRoomChain)
+                ? container => this.mountManagementMenu(container, id, branch ?? manifest.currentBranch ?? 'main', displayedTitle)
                 : !root && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             onConversationTitle: title => {

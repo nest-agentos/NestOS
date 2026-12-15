@@ -1,0 +1,58 @@
+.mcp-grants {
+    box-sizing: border-box;
+    width: min(40rem, calc(100vw - 2rem));
+    max-height: 88dvh;
+    padding: 1.25rem;
+    background: var(--mm-bg, Canvas);
+    color: inherit;
+    border: 1px solid var(--border-color, #98a2b3);
+    border-radius: 14px;
+    overflow-wrap: anywhere;
+    font-size: 0.9rem;
+    line-height: 1.45;
+}
+.mcp-grants::backdrop { background: rgb(0 0 0 / 42%); }
+.mcp-grants header {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    align-items: center;
+    justify-content: space-between;
+}
+.mcp-grants > header:first-child strong { font-size: 1.05rem; }
+.mcp-grants fieldset {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+    gap: 0.5rem;
+    min-width: 0;
+    border: none;
+    padding: 0;
+    margin: 0.8rem 0;
+}
+.mcp-grants legend { font-weight: 600; padding: 0 0 0.4rem; }
+.mcp-grants fieldset label { display: flex; gap: 0.45rem; align-items: center; }
+.mcp-grants fieldset:first-child label { align-items: stretch; flex-direction: column; }
+.mcp-grants input:not([type="checkbox"]),
+.mcp-grants select,
+.mcp-grants button {
+    padding: 0.45rem 0.7rem;
+    font: inherit;
+    min-width: 0;
+    color: inherit;
+    background: var(--mm-sidebar-bg, transparent);
+    box-sizing: border-box;
+    border: 1px solid var(--border-color, #98a2b3);
+    border-radius: 7px;
+}
+.mcp-grants button { cursor: pointer; }
+.mcp-grants button[type="submit"] { color: white; background: var(--primary-color, #175cd3); border-color: transparent; }
+.mcp-grants button:disabled { opacity: 0.6; cursor: wait; }
+.mcp-grants [data-secret] { padding: 0.8rem; background: var(--mm-sidebar-bg, transparent); margin-block-end: 1rem; }
+.mcp-grants [data-secret] input { display: block; width: 100%; margin-block: 0.4rem; }
+.mcp-grants ul { list-style: none; margin: 0.4rem 0 1rem; padding: 0; }
+.mcp-grants li { padding: 0.6rem 0; border-top: 1px solid var(--border-color, #98a2b3); }
+.mcp-grants ul:empty { display: none; }
+.mcp-grants [data-action="revoke"] { color: var(--danger-color, #d92d20); }
+@media (pointer: coarse) {
+    .mcp-grants button, .mcp-grants fieldset label { min-height: 44px; }
+}

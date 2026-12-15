@@ -20,6 +20,7 @@ export type SuperadminResourceKind =
     | 'kanban-decision'
     | 'kanban-task'
     | 'mail-message'
+    | 'swarm'
     | 'notification'
     | 'audit';
 
@@ -35,6 +36,9 @@ export interface ResourceRef {
 
 export const SUPERADMIN_ACTIONS = [
     'swarm.create',
+    'mail.archive',
+    'session.archive',
+    'swarm.archive',
     'session.create',
     'session.stop',
     'schedule.create',
@@ -56,6 +60,7 @@ export const SUPERADMIN_ACTIONS = [
     'kanban.task.resume',
     'kanban.task.cancel',
     'mail.delete',
+    'mail.google',
     'notification.mark_read',
     'notification.mark_unread',
 ] as const;
@@ -217,6 +222,8 @@ export interface SuperadminBatchItemRecord {
     operationId: string;
     target: ResourceRef;
     targetTitle?: string;
+    mailPreview?: {account: string; action: string; to?: string; subject?: string; body?: string;
+        source?: string; messageId?: string; labelId?: string; draftId?: string};
     decisionReview?: {title: string; content: string; rationale?: string; revision: number; startAfterConfirmation?: true};
     expectedRevisions: Record<string, string | number>;
     status: SuperadminItemOutcome;

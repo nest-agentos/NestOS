@@ -133,3 +133,53 @@ it('renders readable swarm confirmation cards and adjusts project, groups, and r
         document.querySelectorAll('.mm-modal-overlay, dialog').forEach(node => node.remove());
     }
 });
+
+it('shows the exact Gmail proposal as text, with no approval on a stale or incomplete preview', () => {
+    setLocale('zh-CN');
+    const record = makeRecord({action:'mail.google',params:{}});
+    const container = document.createElement('div');
+    container.innerHTML = renderConfirmationCard(record);
+    expect(container.querySelector('[data-confirm-approve]')).toBeNull();
+    record.items[0].mailPreview = {account:'me@example.org',action:'send',to:'friend@example.org',
+        subject:'<img src=x>',body:'<script>alert(1)</script>\nNext'};
+    container.innerHTML = renderConfirmationCard(record);
+    expect(container.querySelector('script, img')).toBeNull();
+    expect(container.textContent).toContain('friend@example.org');
+    expect(container.textContent).toContain('<img src=x>');
+    expect(container.querySelector('pre')?.textContent).toBe(record.items[0].mailPreview.body);
+    expect(container.querySelector('[data-confirm-approve]')).toBeTruthy();
+    container.innerHTML = renderConfirmationCard({...record,status:'expired'});
+    expect(container.querySelector('[data-confirm-approve], [data-confirm-repreview]')).toBeNull();
+});
+
+it('shows frozen Gmail trash targets and rejects missing previews',()=>{
+    const record=makeRecord({action:'mail.google',isBatch:true,params:{}});
+    record.items=Array.from({length:50},(_,index)=>({...record.items[0],index,targetTitle:'<img src=x> '+index,
+        mailPreview:{account:'me@example.org',action:'trash' as const}}));
+    const container=document.createElement('div');
+    container.innerHTML=renderConfirmationCard(record);
+    expect(container.querySelectorAll('details li')).toHaveLength(50);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('[data-confirm-approve]')).toBeTruthy();
+    delete record.items[25].mailPreview;
+    container.innerHTML=renderConfirmationCard(record);
+    expect(container.querySelector('[data-confirm-approve]')).toBeNull();
+});
+
+it.each(['mail.google', 'mail.delete'] as const)('labels the external client and target account for %s without interpreting markup', async action => {
+    await setLocale('zh-CN');
+    const clientId = 'desktop<img src=x>', account = 'me<script>@example.org';
+    const record = makeRecord({action, initiatorId: 'alice', isBatch: true, params: {mcpDelegation: {clientId}}});
+    if (action === 'mail.google') record.items[0].mailPreview = {action: 'trash', account};
+    const root = document.createElement('div');
+    root.innerHTML = renderConfirmationCard(record);
+    const notice = root.querySelector('.superadmin__confirm-delegation')!;
+    expect(notice.textContent).toContain('外部 MCP 客户端');
+    expect(notice.textContent).toContain('客户端名称');
+    expect(notice.textContent).toContain(clientId);
+    expect(notice.textContent).toContain('目标账号');
+    expect(notice.textContent).toContain(action === 'mail.google' ? account : 'alice');
+    expect(root.querySelector('img,script')).toBeNull();
+    root.innerHTML = renderConfirmationCard({...record, params: {}});
+    expect(root.querySelector('.superadmin__confirm-delegation')).toBeNull();
+});

@@ -514,7 +514,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         if (strategyType === 'chat') {
             const {createProjectModule} = await import('./projects');
             const management = backend.superadmin ? {
-                port: backend.superadmin, canOperate: false, isAdmin: false,
+                port: backend.superadmin, canOperate: false, isAdmin: false, mcpGrants: options.userPermissions?.mcpGrants,
                 openUrl: (url: string) => {
                     const resource = conversationHandoffResource(url);
                     if (resource) void conversationNavigation.handoff(resource, navigationSignal).catch(reportConversationNavigation);

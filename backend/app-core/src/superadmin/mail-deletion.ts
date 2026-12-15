@@ -7,6 +7,7 @@ import type {MailArchiveRequest} from '@nestos/superadmin';
 import {FSError} from '@nestos/vfs-core';
 import {withMailArchive} from '../host/mail-view';
 import {mailLifecycle} from '../mail/lifecycle';
+import type {MailDeletion} from '../mail/state';
 import {prepareQuery} from './mail-archive';
 
 export const mailReference = (actorId: string, item: MailSelectedMessage): ResourceRef => ({
@@ -93,15 +94,29 @@ async function inspectArchive(archive: import('@nestos/mail').MailArchive, actor
 const inspect = (vfs: FileSystemsPort, actorId: string, ref: ResourceRef) =>
     withMailArchive(vfs, archive => inspectArchive(archive, actorId, ref));
 
+export function matchMailOperation(proposal: PendingConfirmationRecord, row: MailDeletion, actorId: string) {
+    const item = proposal.items.find(entry => entry.operationId === row.operationId);
+    if (row.confirmationId !== proposal.requestId || row.sessionId !== proposal.sessionId || row.batch !== proposal.isBatch ||
+        (row.delegated && proposal.params.mcpDelegation === undefined))
+        throw new FSError('EACCES', 'Mail operation does not match this confirmation');
+    if (!item || item.target.kind !== 'mail-message' || item.target.scope !== 'user:' + actorId ||
+        item.target.id !== sha256HexSync(row.path) || row.revision !== String(item.expectedRevisions.controlRevision))
+        throw new FSError('EACCES', 'Mail target does not match this confirmation');
+    return item;
+}
+
 function deletionInput(proposal: PendingConfirmationRecord, item: SuperadminBatchItemRecord, path: string) {
     return {path, sessionId: proposal.sessionId!, batch: proposal.isBatch, revision: String(item.expectedRevisions.controlRevision),
+        ...(proposal.params.mcpDelegation !== undefined && {delegated: true}),
         operationId: item.operationId, confirmationId: proposal.requestId};
 }
 
-export function mailDeletion(vfs: () => FileSystemsPort, actorId: string, authorize: (sessionId: string, batch: boolean) => Promise<void>) {
+export function mailDeletion(vfs: () => FileSystemsPort, actorId: string, authorize: (record: PendingConfirmationRecord) => Promise<void>) {
     async function admit(proposal: PendingConfirmationRecord): Promise<void> {
-        const assertAuthorized = () => authorize(proposal.sessionId ?? '', proposal.isBatch);
+        const assertAuthorized = () => authorize(proposal);
         await assertAuthorized();
+        // The confirmed record is the durable queue. Reserve each delegated item only on dispatch.
+        if (proposal.params.mcpDelegation !== undefined) return;
         const files = vfs(), lifecycle = await mailLifecycle(files);
         const inputs = await withMailArchive(files, archive => Promise.all(proposal.items.map(async item => {
             if (item.status !== 'pending' || await lifecycle.readOperation(item.operationId)) return undefined;
@@ -112,14 +127,21 @@ export function mailDeletion(vfs: () => FileSystemsPort, actorId: string, author
     }
 
     async function apply(proposal: PendingConfirmationRecord, item: SuperadminBatchItemRecord): Promise<SuperadminBatchItemRecord> {
-        const assertAuthorized = () => authorize(proposal.sessionId ?? '', proposal.isBatch);
-        await assertAuthorized();
+        const assertAuthorized = () => authorize(proposal);
         const lifecycle = await mailLifecycle(vfs()), operation = await lifecycle.readOperation(item.operationId);
-        const message = operation ?? await inspect(vfs(), actorId, item.target);
-        const path = 'path' in message ? message.path : message.id;
-        try {await lifecycle.remove(deletionInput(proposal, item, path), assertAuthorized);}
+        if (operation) matchMailOperation(proposal, operation, actorId);
+        try {
+            if (!operation) await assertAuthorized();
+            const path = operation?.path ?? (await inspect(vfs(), actorId, item.target)).id;
+            await lifecycle.remove(deletionInput(proposal, item, path), assertAuthorized);
+        }
         catch (error) {
-            if (await lifecycle.readOperation(item.operationId)) return {...item, status: 'unknown', code: 'MAIL_DELETE_PENDING'};
+            const current = await lifecycle.readOperation(item.operationId);
+            if (current) matchMailOperation(proposal, current, actorId);
+            if (current?.completedAt !== undefined) return {...item, status: 'succeeded', resultRef: item.target};
+            if (current) return {...item, status: 'unknown', code: 'MAIL_DELETE_PENDING'};
+            if ((error as {remoteCode?:string})?.remoteCode === 'MCP_DELEGATION_DENIED')
+                return {...item, status: 'failed', code: 'MCP_DELEGATION_DENIED'};
             throw error;
         }
         return {...item, status: 'succeeded', resultRef: item.target};

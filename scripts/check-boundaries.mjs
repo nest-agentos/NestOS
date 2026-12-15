@@ -9,7 +9,7 @@ import { WORKSPACE_GROUPS } from './workspace-packages.mjs';
 
 const application = new Set(['@nestos/app-core', '@nestos/app-shell', '@nestos/app-settings']);
 const coreDependencies = new Set(['app-contracts', 'common', 'llm-context', 'vfs-core', 'durable-kernel', 'kernel-adapters',
-    'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'git-delivery', 'digital-twin', 'dream', 'superadmin'].map(name => '@nestos/' + name));
+    'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'mail-tools', 'git-delivery', 'digital-twin', 'dream', 'superadmin'].map(name => '@nestos/' + name));
 // Portable codecs are allowed explicitly; native I/O still requires host ports.
 coreDependencies.add('js-yaml');
 coreDependencies.add('@nestos/llm-swarm');
@@ -28,7 +28,9 @@ export function dependencyError(source, target) {
     if (source === '@nestos/usermanagement-ui') return 'usermanagement-ui must receive all host capabilities through its view ports';
     if (source === '@nestos/dream' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'dream must receive host capabilities through its own ports';
     if (['@nestos/durable-kernel','@nestos/kernel-adapters','@nestos/llm-tasks','@nestos/llm-flow','@nestos/llm-session'].includes(source)
-        && ['@nestos/kanban','@nestos/kanban-ui','@nestos/git-delivery','@nestos/superadmin','@nestos/digital-twin','@nestos/digital-twin-ui'].includes(target)) return 'execution mechanisms must not depend on application domain policy';
+        && ['@nestos/kanban','@nestos/kanban-ui','@nestos/git-delivery','@nestos/superadmin','@nestos/mail-tools','@nestos/digital-twin','@nestos/digital-twin-ui'].includes(target)) return 'execution mechanisms must not depend on application domain policy';
+    if (target === '@nestos/mail-tools' && source !== '@nestos/app-core')
+        return 'mail-tools is assembled by app-core with user-scoped ports';
     if (target === '@nestos/digital-twin' && source !== '@nestos/app-core')
         return 'digital-twin is assembled by app-core; consume the shared service contract';
     if (target === '@nestos/digital-twin-ui' && source !== '@nestos/app-shell')

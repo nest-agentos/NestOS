@@ -79,8 +79,8 @@ export type RoomChange = RoomScope & (
     | {kind: 'summarize'; speaker?: string}
     | {kind: 'pause'; expectedExecutionRef?: string}
     | {kind: 'verify'}
-    | {kind: 'archive'}
-    | {kind: 'unarchive'}
+    | {kind: 'archive'; revision?: number}
+    | {kind: 'unarchive'; revision?: number}
     | {kind: 'artifact'; revision: number; name: string; content: string}
     | {kind: 'branch.create'; revision: number; name?: string; inheritArtifacts?: boolean; forkMessageId?: string}
     | {kind: 'branch.switch'; revision: number; branchId: string}

@@ -36,6 +36,8 @@ import {openUserApplication, privateDirectory, userAudit, userErrorCode, validat
 import {createMultiUserSuperadminHostPort, SuperadminScheduleIndex} from './superadmin-host';
 import type {SuperadminHostPort} from '@nestos/app-core';
 import type {UserModuleGate} from '../storage/user-module-permissions';
+import {McpGrants} from '../storage/mcp-grants';
+import {createMcpEndpoint} from './mcp-endpoint';
 import {PasswordSessions} from './password-sessions';
 
 type UserApplication = Awaited<ReturnType<typeof openUserApplication>>;
@@ -215,11 +217,15 @@ export async function startUserHost(options: HttpHostOptions) {
         if (passwords) cleanup.push(namedCleanup('password.sessions.close', async () => passwords.close()));
         const enrolledUsers = accounts ? () => accounts.enrolled() : baseUsers;
         const effective = {...options, certificates: accounts?.certificates() ?? activeCertificates(options.certificates, modules)};
+        const grants = await McpGrants.open(permissionsDirectory, modules, audit, async (id,fp) =>
+            accounts ? accounts.isEnrolled(id,fp) : (await options.certificates.enrollments?.())?.some(([key,user])=>key===fp&&user===id)===true,
+            fp => accounts?.certificateRevision(fp) ?? 0);
+        cleanup.push(namedCleanup('mcp.grants.close', () => grants.close()));
         const budgets = await GlobalModelBudgets.open(permissionsDirectory);
         cleanup.push(namedCleanup('model.ledger.close', budgets.close));
         const scheduleIndex = await SuperadminScheduleIndex.open(path.join(options.root, '_meta'));
         const users = new UserApplications(effective, audit, channel, identities, budgets, modules,
-            (userId, gate) => createMultiUserSuperadminHostPort({
+            (userId, gate) => ({...createMultiUserSuperadminHostPort({
                 userId,
                 logMode: options.logMode,
                 auditFile: options.auditFile,
@@ -230,7 +236,8 @@ export async function startUserHost(options: HttpHostOptions) {
                 accounts,
                 budgets,
                 scheduleIndex,
-            }));
+            }),verifyDelegation: (id, grant) => grants.verifyCurrent(userId,grant.grantId,id,grant.branch,grant.scope)}));
+        const mcp = createMcpEndpoint({grants, modules, audit, runtime: async id => (await users.get(id)).runtime});
         cleanup.push(namedCleanup('users.close', () => users.close()));
         // Seed shared definitions via admin before listen; open other enrolled users lazily on demand.
         const enrolled = await effective.certificates.users!();
@@ -247,11 +254,13 @@ export async function startUserHost(options: HttpHostOptions) {
         const modelBudgets = globalModelBudgetsApi(budgets, audit, enrolledUsers,
             async () => (await users.get('admin')).models, userId => options.sshVmmTargets?.[userId]?.vmId, users.stopHarness.bind(users));
         const moduleApi = userModulesApi(modules, audit, enrolledUsers, async id => {
+            grants.invalidate(id);
             passwords?.revoke(id);
             await users.stopInactive(id);
         });
         const accountsApi = accounts && userAccountsApi(accounts, effective.certificates, audit, options.auditFile, id => users.stopInactive(id, true),
             (id, fingerprint, passwordOnly) => {
+                if (!passwordOnly) grants.invalidate(id, fingerprint);
                 server.revokeLogin(id, fingerprint, passwordOnly);
                 passwordServer?.revokeLogin(id, fingerprint, passwordOnly);
             });
@@ -279,7 +288,7 @@ export async function startUserHost(options: HttpHostOptions) {
         };
         const extensions = await HostExtensions.open(options.authDir, audit, () => effective.certificates.users!());
         cleanup.push(namedCleanup('extensions.close', () => extensions.close()));
-        const serverOptions: Parameters<typeof createHttpServer>[0] = {userPermissions, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true, extensions,
+        const serverOptions: Parameters<typeof createHttpServer>[0] = {mcp, userPermissions, certificates: effective.certificates, staticDir: options.staticDir, audit, application: users, multiUser: true, extensions,
             userAudit: id => userAudit(audit, id), build: {mode: options.logMode ?? 'standalone', version:process.env.NESTOS_HTTPD_VERSION,serviceId:process.env.NESTOS_HTTPD_SERVICE_ID}};
         const passwordPort = options.passwordLoginPort;
         if (passwordPort !== undefined && (!passwords || (passwordPort !== 0 && passwordPort === options.port))) throw new Error('Password listener requires a separate port');

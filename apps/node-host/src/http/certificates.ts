@@ -6,7 +6,13 @@ import type { ServerOptions } from 'node:https';
 import type { TLSSocket } from 'node:tls';
 import type {issueLoginCertificate} from './create-user-certificate';
 
-export interface CertificateDecision {userId?: string; fingerprint?: string; code?: string}
+export interface CertificateDecision {
+    userId?: string;
+    fingerprint?: string;
+    code?: string;
+    certificateExpiresAt?: number;
+    certificateRevision?: number;
+}
 
 export interface CertificateAuth {
     tls: ServerOptions;
@@ -44,11 +50,13 @@ export async function enrollmentDecision(socket: TLSSocket, lookup: (fingerprint
     if (!raw) return {code: 'CLIENT_CERTIFICATE_MISSING'};
     const cert = new X509Certificate(raw), now = Date.now();
     const fingerprint = cert.fingerprint256.replaceAll(':', '').toLowerCase();
-    if (Date.parse(cert.validTo) <= now) return {fingerprint, code: 'CLIENT_CERTIFICATE_EXPIRED'};
+    const certificateExpiresAt = Date.parse(cert.validTo);
+    if (!(certificateExpiresAt > now)) return {fingerprint, code: 'CLIENT_CERTIFICATE_EXPIRED'};
     if (Date.parse(cert.validFrom) > now) return {fingerprint, code: 'CLIENT_CERTIFICATE_NOT_YET_VALID'};
     try {
         const value = await lookup(fingerprint);
-        return {fingerprint, ...(typeof value === 'string' ? {userId: value} : value ?? {code: 'CLIENT_CERTIFICATE_NOT_ENROLLED'})};
+        return {...(typeof value === 'string' ? {userId: value} : value ?? {code: 'CLIENT_CERTIFICATE_NOT_ENROLLED'}),
+            fingerprint, certificateExpiresAt};
     } catch (error) {
         const code = (error as NodeJS.ErrnoException)?.code;
         return {fingerprint, code: code === 'CLIENT_POLICY_INVALID' ? code : 'CLIENT_POLICY_UNAVAILABLE'};

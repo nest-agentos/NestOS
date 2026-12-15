@@ -107,3 +107,7 @@ VFS `IPlugin` 可以提供变更提示，但不能替代跨窗口扫描、恢复
 `tools/image-tools` 是参与 pnpm 工作区的通用外部 Tool 包；核心工厂与 Node 引擎位于该包，Canvas 装配在 Web 宿主，Tauri 复用公开宿主入口。Rust `tools/anki-cli` 与 Node `tools/googlecli` 均为独立 Git 子模块，未加入 pnpm 包工作区；各自的提交先推送到外部仓库，再由主仓库记录子模块提交。
 
 `tools/fc-hp` 是 NestOS 使用的 Firecracker 源码子模块，提供 virtio-fs 目录直通与 Rust 测试工具；`tools/fc-server` 默认从相邻 `../fc-hp` 构建该分支。
+
+[MCP 资源入口](design/resource-mcp.md)由 `apps/node-host/src/http/mcp-endpoint.ts` 认证并选择当前用户运行时。`backend/app-core/src/resource-gateway/` 组合逻辑资源、受限集合、批次和确认回执。[本地 stdio 代理](../tools/mcp-stdio/README.md)只转发到固定 HTTPS 入口。
+
+[tools/mail-tools](../tools/mail-tools/README.md) 是独立 Git 子模块和 pnpm 工作区包。可移植入口提供邮件集合、并发读取、Gmail 请求和回执核对。Node 扩展注册连接与验证工具。app-core 在总管会话中装配用户授权、Session 状态、预算和确认端口。

@@ -8,6 +8,7 @@ import type {TargetRef} from '@nestos/llm-flow/contracts';
 import type {ContextOptionsQuery, ContextOptionsPage} from '@nestos/llm-session/contracts';
 import type {InteractionDraftStorage} from '../domain/interaction-draft';
 import {CallControlOperations} from './call-control';
+import {batchPart} from './session-batch';
 import {SessionCallPresentation} from './session-calls';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import {isDirectCommandInput} from '../commands/direct-command';
@@ -94,6 +95,7 @@ class SessionChatBinding {
     private readonly releases: (() => void)[];
     private independentDraft?: ComposerDraft;
     private readonly independentInputs = new WeakSet<ChatSubmission>();
+    private batch?: {callId:string;part:MessagePart;revision:number};
     private readonly confirmed = new Set<string>();
     private readonly queued = new Set<string>();
     private readonly checking = new Map<string, Promise<boolean>>();
@@ -141,6 +143,15 @@ class SessionChatBinding {
         }
         if (options.composerCommands) this.actions.command = (input, context) => this.command(input, context);
         this.releases = [options.session.onEvent(event => {
+            if (this.current() && event?.type==='tool:progress' && event.payload.call.name==='session_batch') {
+                const part=batchPart(event.payload.call.progress.output);
+                if(part)this.batch={callId:event.payload.call.toolId,part,revision:(this.batch?.revision??0)+1};
+                this.publish();
+                return;
+            }
+            if ((event?.type==='tool:success'||event?.type==='tool:error') && this.batch?.callId===event.payload.call.toolId)
+                this.batch=undefined;
+            if(event?.type==='finished')this.batch=undefined;
             if (this.current() && event?.type === 'instructions:changed') this.observeQueue(event.payload);
             this.publish();
             if (event?.type === 'stream:content' || event?.type === 'stream:thinking'
@@ -273,8 +284,19 @@ class SessionChatBinding {
         const submissions = new Map(records.filter(record => record.conversationId === this.sessionId && (record.kind === 'send' || record.kind === 'command'))
             .map(record => [`round-${record.context.operationId}-user`, record]));
         const projected = visible.map(group => this.projectHistoryGroup(group, submissions.get(group.id)));
+        const messages=[...(this.presentation?.merge(projected, visible, earlier) ?? projected.flat())];
+        if(this.batch) {
+            const {part,revision}=this.batch;
+            const last=messages.at(-1);
+            if(last?.role!=='assistant') {
+                const placeholder:SessionGroup={id:'live-'+part.id,role:'assistant',timestamp:last?.timestamp??0};
+                messages.push({...projectGroup(placeholder,undefined,this.confirmed,false),parts:[part],revision,allowed:[]});
+            } else if(!last.parts.some(p=>p.id===part.id)) {
+                messages[messages.length-1]={...last,parts:[...last.parts,part],revision:last.revision+revision};
+            }
+        }
         return {
-            messages: this.presentation?.merge(projected, visible, earlier) ?? projected.flat(),
+            messages,
             hasEarlier: start > 0,
             earlierSubmissions: earlier.flatMap(group => submissions.get(group.id) ?? []),
         };
@@ -637,14 +659,29 @@ function projectGroup(group: SessionGroup, operation: OperationRecord | undefine
         submissionId: operation?.context.operationId,
         acceptance: operation && !confirmed.has(operation.context.operationId) ? 'optimistic' as const : 'confirmed' as const };
 }
+function toolSummary(node: ExecutionNode) {
+    const name = node.data.toolCall?.name ?? node.name;
+    if (!node.data.output || !['mail_search','mail_filter','collection_compare','collection_status','collection_read','collection_analyze'].includes(name)) return name;
+    try {
+        const {selected,read,failed,truncated,total,completed} = JSON.parse(node.data.output);
+        if ([completed,total,failed].every(Number.isSafeInteger)) return t('superadmin.mail.progress',{completed,total,failed});
+        if ([read,failed,truncated].every(Number.isSafeInteger)) return t('superadmin.mail.read',{read,failed,truncated});
+        if (Number.isSafeInteger(selected)) return t('superadmin.mail.selected',{selected});
+    } catch { /* Partial output has no verified counts yet. */ }
+    return name;
+}
 function projectNode(node?: ExecutionNode): MessagePart[] {
     if (!node) return [];
     if (node.data.metaInfo?.flowInteraction || node.children?.some(child => child.data.metaInfo?.flowInteraction))
         return [...(node.children ?? []).flatMap(projectNode),
             ...(node.data.thought ? [{id: `${node.id}-thought`, kind: 'reasoning' as const, text: node.data.thought}] : []), flowNodeDocument(node)];
     const parts: MessagePart[] = [];
+    if(node.executorType==='tool' && (node.data.toolCall?.name??node.name)==='session_batch') {
+        const report=batchPart(node.data.output);
+        if(report)parts.push(report);
+    }
     if (node.executorType === 'tool') parts.push({ id: node.id, kind: 'tool', name: node.name,
-        summary: node.data.toolCall?.name ?? node.name, detail: node.data.error ?? node.data.output,
+        summary: toolSummary(node), detail: node.data.error ?? node.data.output,
         state: toolState(node.status) });
     else {
         if (node.data.thought) parts.push({ id: `${node.id}-thought`, kind: 'reasoning', text: node.data.thought });

@@ -73,7 +73,7 @@ export async function openUserApplication(options: HttpHostOptions, userId: stri
         cleanup.push(namedCleanup('views.close', () => application.close()));
         scoped.write({event: 'user.runtime.ready', operationId, stage: 'ready', result: 'success', durationMs: Date.now() - started});
         const startChannel = onceAsync(() => channel?.start());
-        return {application, channel, startChannel, cells: host.runtime.projects.remoteMounts, projects: host.runtime.projects, models: host.runtime.llmDriver,
+        return {application, runtime: host.runtime, channel, startChannel, cells: host.runtime.projects.remoteMounts, projects: host.runtime.projects, models: host.runtime.llmDriver,
             startBackground: () => {host.runtime.startBackground?.(); void startChannel().catch(() => {});},
             quiesce: onceAsync(async () => {try {await closeChannel();} finally {await host.runtime.quiesce();}}),
             close: onceAsync(() => closeUser(cleanup, scoped))};

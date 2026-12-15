@@ -26,9 +26,10 @@ export function mailBodyTaskIds(messages: readonly {role: string; content?: unkn
 }
 
 function readBodyResult(content: unknown): {taskId: string} | undefined {
-    if (typeof content !== 'string' || !content.includes(MAIL_BODY_TOOL)) return;
+    if (typeof content !== 'string' || (!content.includes(MAIL_BODY_TOOL) && !content.includes('collection_'))) return;
     try {
         const read = JSON.parse(content);
+        if (['collection_read','collection_analyze'].includes(read?.tool) && typeof read.taskId === 'string') return read;
         if (read?.tool === MAIL_BODY_TOOL && typeof read.body === 'string' && typeof read.taskId === 'string') return read;
     } catch { /* Other tool output is often unstructured. */ }
 }

@@ -63,7 +63,7 @@ const RESOURCE_KINDS = [
     'model-connection', 'model-budget', 'schedule', 'run', 'agent', 'flow', 'audit', 'kanban-decision', 'kanban-task', 'notification', 'mail-message',
 ] as const satisfies readonly SuperadminResourceKind[];
 
-const ACTION_NAMES = SUPERADMIN_ACTIONS.filter(action => action !== 'kanban.decision.create' && action !== 'swarm.create');
+const ACTION_NAMES = SUPERADMIN_ACTIONS.filter(action => !action.endsWith('.archive') && action !== 'kanban.decision.create' && action !== 'swarm.create' && action !== 'mail.google');
 
 const RESOURCE_KIND_SET = new Set<string>(RESOURCE_KINDS);
 const MODEL_ACTIVITY_PAGE_LIMIT = 50;
@@ -224,7 +224,12 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
                 const runId = optionalString(args.runId, 'runId', 160);
                 if (runId) return svc.getRun(runId);
                 const requestId = optionalString(args.requestId, 'requestId', 160);
-                if (requestId) return svc.getConfirmation(requestId);
+                if (requestId) {
+                    const row = await svc.getConfirmation(requestId);
+                    if (row?.action !== 'mail.google') return row;
+                    return {requestId, status:row.status, result:row.receipt?.status,
+                        items:row.receipt?.items.map(({status,code,resultRef}) => ({status,code,id:resultRef?.id}))};
+                }
                 const operationId = optionalString(args.operationId, 'operationId', 160);
                 if (operationId) return svc.getOperationReceipt(operationId);
                 throw new FSError('EINVAL', 'Provide operationId, runId, or requestId');
@@ -233,7 +238,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_action',
-            'Propose one action from a resource availableActions for human confirmation. Only for an explicit Kanban decision request use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title. For mail deletion use superadmin_propose_batch_action with mailMatch.',
+            'Propose one action from a resource availableActions for human confirmation. Only for an explicit Kanban decision request use kanban.decision.discuss on a board with params.projectId (Cells project), params.title, params.content (goal and known constraints), and optional params.rationale, moduleId when a Kanban module is requested, or manualStart. Ask only for missing launch parameters here. Have the user approve opening the discussion, then share the targetSessionUrl from the receipt. Resolve open questions, refine the proposal, and obtain decision confirmation in the linked Kanban Session. For session.create use params.prompt and optional title. For an existing collection use mail_delete. For a new local mail match use superadmin_propose_batch_action with mailMatch.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -260,7 +265,7 @@ export function createSuperadminTools(getService: () => SuperadminService | unde
         ),
         toolDef(
             'superadmin_propose_batch_action',
-            'Prepare one human confirmation. For mail.delete use only the user-specified mailMatch field (subject, sender or body) and literal term. Ask which field when unclear. NestOS freezes all matches and opens one card. For other actions provide exact targets.',
+            'Prepare one human confirmation. Use mail_delete for an existing collection. For a new local mail.delete match use only the user-specified mailMatch field (subject, sender or body) and literal term. Ask which field when unclear. NestOS freezes all matches and opens one card. For other actions provide exact targets.',
             {
                 type: 'object',
                 additionalProperties: false,
@@ -357,7 +362,8 @@ function toolDef(
     sideEffect: 'none' | 'local' = 'none',
 ): EffectTool {
     return {
-        meta: { id, name: id, description, sideEffect, timeoutMs: 30_000, type: 'builtin', enabled: true },
+        replaySafe: id === 'session_batch',
+        meta: { id, name: id, description, sideEffect, timeoutMs: id === 'session_batch' ? 600_000 : 30_000, type: 'builtin', enabled: true },
         definition: { type: 'function', function: { name: id, description, parameters } },
         invoke: async (args, context) => {
             context.abortSignal.throwIfAborted();

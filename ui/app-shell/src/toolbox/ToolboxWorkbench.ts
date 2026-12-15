@@ -96,6 +96,7 @@ export class ToolboxWorkbench implements WorkspaceController {
     private descriptions = new Map<string, { name: string; description?: string }>();
     private editorLifecycle?: ReturnType<typeof connectEditorLifecycle>;
     private scheduledTasks?: TwinWorkbench;
+    private packagePath?: string;
     private restoring = false;
     private cleanups: Array<() => void | Promise<void>> = [];
     private readonly loadedDirectories = TOOLBOX_KINDS.map(kind => '/' + kind);
@@ -201,6 +202,14 @@ export class ToolboxWorkbench implements WorkspaceController {
     }
     private buildFilters(): void {
         this.searchFilters.className = 'toolbox-search-filters'; this.searchFilters.append(this.categories.element, this.filterPanel.summary);
+        if (this.options.resources.toolPackages) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.textContent = t('toolbox.packages.title');
+            button.dataset.toolPackages = '';
+            button.onclick = () => {void showToolPackages(this.options.resources, this.abort.signal, () => this.refresh());};
+            this.categories.element.append(button);
+        }
         if (this.options.scheduledTasks) this.categories.element.append(this.scheduledTasksButton());
         this.filterPanel.content.append(this.capabilities.root); this.updateScope();
     }
@@ -232,6 +241,8 @@ export class ToolboxWorkbench implements WorkspaceController {
     }
     private updateScope(): void {
         this.categories.update(this.prefs.filter);
+        const packages = this.categories.element.querySelector<HTMLButtonElement>('[data-tool-packages]');
+        if (packages) packages.hidden = this.prefs.filter !== 'tools';
     }
     setFilter(filter: ToolboxFilter, remember = true): void {
         if (this.ui && remember) this.prefs.queries[this.prefs.filter] = this.ui.getQuery();
@@ -382,7 +393,7 @@ export class ToolboxWorkbench implements WorkspaceController {
         }
     }
     private selected(path: string | null): void {
-        this.options.selected(path);
+        this.options.selected(this.packagePath ?? path);
     }
     private persist(): void { this.options.uiPreferences?.save(this.prefs); }
     private scheduleRefresh(): void {
@@ -420,6 +431,18 @@ export class ToolboxWorkbench implements WorkspaceController {
         else if (this.dirty) await this.refresh();
     }
     async openResource(path: string): Promise<void> {
+        const settings = /^\/tools\/packages\/([a-zA-Z0-9._-]{1,128})$/.exec(path);
+        if (settings && this.options.resources.toolPackages) {
+            if (this.packagePath) return;
+            this.packagePath = path;
+            this.setFilter('tools',false);
+            this.selected(path);
+            void showToolPackages(this.options.resources,this.abort.signal,() => this.refresh(),settings[1]).finally(() => {
+                this.packagePath = undefined;
+                if (!this.closed) this.selected(this.getActiveResourceId());
+            });
+            return;
+        }
         if (path === SCHEDULED_TASKS_PATH && this.options.scheduledTasks) return this.editorLifecycle?.openResource(path);
         const kind = toolboxKind(path);
         if (!kind) throw new Error('Invalid toolbox resource');
@@ -491,10 +514,11 @@ export class ToolboxWorkbench implements WorkspaceController {
             await showFlowDependencies(this.options.resources.flowInstallations, pending.flowId, this.abort.signal, () => this.openResource('/tools'));
     }
     firstSidebarResource(): string | undefined {
-        if (this.ui.getSnapshot().activeId) return;
+        if (this.packagePath || this.ui.getSnapshot().activeId) return;
         return this.ui.getFirstNavigationResource(node => node.type === 'file', true);
     }
     getActiveResourceId(): string | null {
+        if (this.packagePath) return this.packagePath;
         if (this.editorLifecycle?.getActiveResourceId() === SCHEDULED_TASKS_PATH) return SCHEDULED_TASKS_PATH;
         return this.ui?.getActiveSession()?.id ?? null;
     }

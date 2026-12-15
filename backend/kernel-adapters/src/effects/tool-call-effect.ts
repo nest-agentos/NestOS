@@ -13,9 +13,11 @@ export type SkillLoadTracker = Pick<ISkillService, 'getLoadedSkills' | 'unloadSk
 
 /** Host tools requiring Kernel-owned execution identity rather than model arguments. */
 export interface EffectToolBinding {
+    /** The binding journals each sub-operation and reattaches by durable effect identity. */
+    replaySafe?: boolean;
     meta: import('@nestos/tools/contracts').ToolMeta;
     definition: import('@nestos/tools/contracts').ToolDefinition;
-    invoke(args: Record<string, unknown>, context: EffectExecutionContext): Promise<string>;
+    invoke(args: Record<string, unknown>, context: EffectExecutionContext & Pick<import('@nestos/tools/contracts').ToolInvokeRequest, 'onProgress'>): Promise<string>;
 }
 
 export interface ToolCallEffectRequest {
@@ -82,17 +84,29 @@ export class ToolCallEffectAdapter implements EffectAdapter<ToolCallEffectReques
         catch { /* Diagnostics cannot change the outcome of an external side effect. */ }
     }
 
+    private progress(request: ToolCallEffectRequest, context: EffectExecutionContext):
+        import('@nestos/tools/contracts').ToolInvokeRequest['onProgress'] {
+        return request.callId ? async progress => {
+            context.abortSignal.throwIfAborted();
+            await context.emit?.({ type: 'agent.event', payload: { type: 'tool:progress', call: {
+                toolId: request.callId!, invocationId: context.effectId, name: request.toolId,
+                progress: { message: progress.message.slice(0, 2048), output: progress.output?.slice(0, 8192) },
+            } } });
+        } : undefined;
+    }
+
     private async invoke(request: ToolCallEffectRequest, context: EffectExecutionContext,
         admitOutput?: import('@nestos/tools/contracts').ToolInvokeRequest['admitOutput']): Promise<ToolInvokeResult> {
         assertEffectGrant(context, request.resourceHandleId, 'tool');
         const service = await (typeof this.service === 'function' ? this.service(context, request) : this.service);
+        const onProgress = this.progress(request, context);
         const bound = this.effectTools.find(tool => tool.meta.id === request.toolId);
         if (bound) {
             if (service.getToolMeta(request.toolId)?.enabled !== true) throw new Error('Effect tool is disabled');
             context.abortSignal.throwIfAborted();
             const started = Date.now();
             if (request.toolVersion && request.toolVersion !== (bound.meta.version ?? '1')) throw new Error('Required tool version is unavailable');
-            const output = await bound.invoke(request.args, context);
+            const output = await bound.invoke(request.args, onProgress ? {...context,onProgress} : context);
             return { toolId: request.toolId, success: true, output, ...(request.resultMode === 'structured' ? { data: JSON.parse(output) } : {}), durationMs: Date.now() - started };
         }
         const unloadKey = service.getToolMeta(request.toolId)?.skillUnloaderArgKey;
@@ -109,13 +123,6 @@ export class ToolCallEffectAdapter implements EffectAdapter<ToolCallEffectReques
         // introduced may be undone when identity persistence fails.
         const tracker = loadsSkill ? await this.resolveSkillTracker?.(context) : undefined;
         const wasLoaded = tracker ? tracker.getLoadedSkills().some(item => item.id === skillId) : true;
-        const onProgress: import('@nestos/tools/contracts').ToolInvokeRequest['onProgress'] = request.callId ? async progress => {
-            context.abortSignal.throwIfAborted();
-            await context.emit?.({ type: 'agent.event', payload: { type: 'tool:progress', call: {
-                toolId: request.callId!, invocationId: context.effectId, name: request.toolId,
-                progress: { message: progress.message.slice(0, 2048), output: progress.output?.slice(0, 8192) },
-            } } });
-        } : undefined;
         const isolated = service.getToolMeta(request.toolId)?.executionIsolation === 'process';
         const invoke = async (signal: AbortSignal) => {
             try {return await service.invoke({ ...request, executionIdentity: toolIdentity(context), signal, admitOutput, onProgress });}
@@ -151,6 +158,9 @@ export class ToolCallEffectAdapter implements EffectAdapter<ToolCallEffectReques
         context.abortSignal.throwIfAborted();
         const service = await (typeof this.service === 'function' ? this.service(context, request) : this.service);
         context.abortSignal.throwIfAborted();
+        const binding = this.effectTools.find(tool=>tool.meta.id===request.toolId);
+        if (binding?.replaySafe && service.getToolMeta(request.toolId)?.enabled === true
+            && (!request.toolVersion || request.toolVersion === (binding.meta.version ?? '1'))) return {status:'retry'};
         if (service.reconcile) {
             if (service.getToolMeta(request.toolId)?.executionIsolation !== 'process' || !context.waitForObservation)
                 return service.reconcile({...request, ...toolIdentity(context), signal: context.abortSignal});

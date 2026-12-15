@@ -147,3 +147,7 @@
 	path = libraries/ocr
 	url = git@github.com:nest-agentos/ocr.git
 	branch = main
+[submodule "tools/mail-tools"]
+	path = tools/mail-tools
+	url = git@github.com:nest-agentos/mail-tools.git
+	branch = main

@@ -33,6 +33,7 @@
 | 主题 | 入口 |
 | --- | --- |
 | 文件与挂载 | [VFS](design/VFS-design.md)、[Session 挂载](design/vfs-session-mount-access.md)、[HTTP 文件系统](design/vfs-http-driver.md)、[SeqFile 结构化查询与 ioctl](design/vfs-structured-records.md) |
+| MCP 资源访问 | [总管会话授权、并行分析、人工确认与回执](design/resource-mcp.md) |
 | 多用户管理 | [用户隔离、模块权限、模型额度和远端主体映射](design/multi-user-management.md) |
 | 会话归档 | [账号 YAML 快照、恢复与到期清理](design/account-session-archive.md) |
 | 项目与会话授权 | [项目默认、会话覆盖和工具调用询问（独立 RFC）](design/session-authorization-policy.md) |

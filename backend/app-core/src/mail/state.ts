@@ -15,7 +15,10 @@ const refreshPrefix = (directory: string) => 'refresh/pending/' + hash(directory
 const refreshKey = (path: string) => refreshPrefix(pathUtils.dirname(path)) + hash(path);
 const refreshReceipt = (id: string) => 'refresh/receipt/' + id;
 export interface MailRefresh {path: string; version: string; operationId: string; source: string; attemptedDigest?: string}
-export interface MailDeletion {operationId: string; confirmationId: string; sessionId: string; batch: boolean; path: string; revision: string; suppression: string; completedAt?: number; origin?: 'mail-ui'}
+export interface MailDeletion {
+    operationId: string; confirmationId: string; sessionId: string; batch: boolean; path: string; revision: string;
+    suppression: string; completedAt?: number; origin?: 'mail-ui'; delegated?: boolean;
+}
 export type MailAdmissionGroup = {id: string; rows: MailDeletion[]} | MailBatchFailure;
 type ArchiveReceipt = {requestHash: string; result: MailBatchResult};
 
@@ -148,17 +151,36 @@ export class MailState {
             await tx.setEntry(file, detail(row.operationId), JSON.stringify(row));
             await tx.increment(file, pendingCount, 1);
             await tx.setEntry(file, pending(row.operationId), '1');
-            await tx.deleteEntry(file, archivedKey(row.suppression));
             await tx.setEntry(file, hiddenKey(row.path), row.operationId);
-            await tx.setEntry(file, row.suppression, '1');
-            await tx.deleteEntry(file, refreshKey(row.path));
+            if (!row.delegated) await this.suppress(tx, row);
+            else if (!await tx.getEntry(file, row.suppression)) await tx.setEntry(file, row.suppression, row.operationId);
         }
         return true;
+    }
+
+    private async suppress(tx: import('@nestos/vfs-core').ISeqFileTransaction, row: MailDeletion) {
+        await tx.deleteEntry(file, archivedKey(row.suppression));
+        await tx.setEntry(file, row.suppression, '1');
+        await tx.deleteEntry(file, refreshKey(row.path));
+    }
+
+    // Only release this operation's provisional reservation. The source file still exists.
+    async withdraw(row: MailDeletion): Promise<void> {
+        if (!row.delegated) throw new FSError('EINVAL', 'Only delegated mail reservations can be withdrawn');
+        await this.transaction(async tx => {
+            if (await tx.getEntry(file, hiddenKey(row.path)) !== row.operationId) return;
+            if (await tx.getEntry(file, row.suppression) === row.operationId) await tx.deleteEntry(file, row.suppression);
+            await tx.increment(file, pendingCount, -1);
+            await tx.deleteEntry(file, detail(row.operationId));
+            await tx.deleteEntry(file, pending(row.operationId));
+            await tx.deleteEntry(file, hiddenKey(row.path));
+        });
     }
 
     async settle(row: MailDeletion, now: number): Promise<void> {
         await this.transaction(async tx => {
             if (!await tx.getEntry(file, pending(row.operationId))) return;
+            if (row.delegated) await this.suppress(tx, row);
             await tx.setEntry(file, detail(row.operationId), JSON.stringify({...row, completedAt: now}));
             await tx.increment(file, pendingCount, -1);
             await tx.setEntry(file, expiry(retainUntil(now), row.operationId), '1');

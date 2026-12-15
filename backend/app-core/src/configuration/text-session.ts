@@ -13,6 +13,14 @@ const failure = (code: string) => Object.assign(new Error(code), {code});
 /** Uses the ordinary durable submission path and observes only this operation's round. */
 export async function generateInSession(services: LocalApplicationServices, request: Request, connectionId: string,
     modelName: string | undefined, signal: AbortSignal, document?: TextDocument, options: TextSessionOptions = {}): Promise<string> {
+    const call=await submitTextSession(services,request,connectionId,modelName,signal,document,options);
+    try {return await (options.waitForObservation ? options.waitForObservation(call.read,{confirmLocalStop:true}) : call.read(signal));}
+    finally {await call.dispose();}
+}
+
+/** Split admission from observation so a batch can wait under one Kernel observation permit. */
+export async function submitTextSession(services: LocalApplicationServices, request: Request, connectionId: string,
+    modelName: string | undefined, signal: AbortSignal, document?: TextDocument, options: TextSessionOptions = {}) {
     if (!services.acquireConversation) throw failure('TEXT_SESSION_UNAVAILABLE');
     const lease = await services.acquireConversation(request.sessionId);
     try {
@@ -31,8 +39,8 @@ export async function generateInSession(services: LocalApplicationServices, requ
             historyPolicy: options.isolated ? 'exclude' : 'none',
         });
         const read = (activeSignal: AbortSignal) => observe(services, request, activeSignal, lease.commandBus);
-        return await (options.waitForObservation ? options.waitForObservation(read, {confirmLocalStop: true}) : read(signal));
-    } finally {await lease.dispose();}
+        return {read,dispose:()=>lease.dispose()};
+    } catch(error) {await lease.dispose();throw error;}
 }
 
 function generationPrompt(request: Request, document?: TextDocument): string {
@@ -42,7 +50,24 @@ function generationPrompt(request: Request, document?: TextDocument): string {
         request.previousDraft && `${t('textGeneration.previousDraft')}\n${request.previousDraft}`].filter(Boolean).join('\n\n');
 }
 
-function observe(services: LocalApplicationServices, request: Request, signal: AbortSignal,
+type SubmissionIdentity=Pick<Request,'sessionId'|'operationId'>;
+
+/** Reattach to an admitted round without re-reading its materials or sending a second instruction. */
+export async function resumeTextSession(services:LocalApplicationServices, request:SubmissionIdentity) {
+    if(!services.acquireConversation)throw failure('TEXT_SESSION_UNAVAILABLE');
+    const lease=await services.acquireConversation(request.sessionId);
+    try {
+        const queue=await lease.commandBus.execute<SessionInstructionQueue>(SessionCommand.GetInstructionQueue);
+        const history=await services.sessionRepository.readHistoryChain?.(request.sessionId);
+        if(queue.items.some(row=>row.id===request.operationId)||history?.rounds.some(r=>r.submission?.id===request.operationId)) {
+            const read=(signal:AbortSignal)=>observe(services,request,signal,lease.commandBus);
+            return {read,dispose:()=>lease.dispose()};
+        }
+    } catch(error) {await lease.dispose();throw error;}
+    await lease.dispose();
+}
+
+function observe(services: LocalApplicationServices, request: SubmissionIdentity, signal: AbortSignal,
     commands: import('@nestos/llm-session/contracts').ICommandBus): Promise<string> {
     return new Promise((resolve, reject) => {new TextSessionObserver(services, request, signal, commands, resolve, reject).start();});
 }
@@ -53,7 +78,7 @@ class TextSessionObserver {
     private roundId?: string;
     private unsubscribe = () => {};
     private timer?: ReturnType<typeof setInterval>;
-    constructor(private services: LocalApplicationServices, private request: Request, private signal: AbortSignal,
+    constructor(private services: LocalApplicationServices, private request: SubmissionIdentity, private signal: AbortSignal,
         private commands: import('@nestos/llm-session/contracts').ICommandBus,
         private resolve: (content: string) => void, private reject: (error: unknown) => void) {}
     start(): void {
@@ -77,6 +102,10 @@ class TextSessionObserver {
         if (round) this.roundId = round.id;
         const queue = await this.commands.execute<SessionInstructionQueue>(SessionCommand.GetInstructionQueue);
         const queued = queue.items.find(item => item.id === operationId);
+        if (this.signal.aborted && this.signal.reason?.code==='WORKER_OBSERVATION_DRAINED') {
+            this.finish(this.signal.reason);
+            return;
+        }
         if (this.signal.aborted) {await this.cancel(queue, round); return;}
         if (queued?.state === 'failed' || queued?.state === 'uncertain') throw failure('TEXT_SESSION_FAILED');
         if (!round || !['completed', 'failed', 'cancelled'].includes(round.status)) return;

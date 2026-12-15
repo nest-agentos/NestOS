@@ -1,6 +1,7 @@
+import type {MailExecution} from './mail-execution';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {sha256HexSync} from '@nestos/common';
-import type {EffectExecutionContext} from '@nestos/durable-kernel';
+
 import {safeCode} from '@nestos/mail';
 import {MAIL_BODY_TOOL, type MailBodyRequest} from '@nestos/superadmin';
 import {FSError} from '@nestos/vfs-core';
@@ -11,18 +12,26 @@ const PREVIEW_BYTES = 2048;
 const PAGE_BYTES = 11 * 1024;
 
 export async function readArchivedMailBody(vfs: FileSystemsPort, actorId: string, request: MailBodyRequest,
-    signal: AbortSignal, execution: EffectExecutionContext) {
+    signal: AbortSignal, execution: MailExecution, delegated = false) {
+    if (request.ref.scope !== 'user:' + actorId) throw new FSError('EACCES', 'Mail reference is outside the current archive');
+    return budgetedMailBody(request, signal, execution, async () => {
+        const {ref, mode} = request;
+        const format = mode === 'source' ? 'source' : 'body';
+        return withMailArchive(vfs, archive => archive.readArchivedMessage(id => sha256HexSync(id) === ref.id, ref.revision, format))
+            .catch(error => {if ((error as {code?: string})?.code) throw error; throw failure(safeCode(error));});
+    }, delegated);
+}
+
+export async function budgetedMailBody(request: MailBodyRequest, signal: AbortSignal, execution: MailExecution,
+    fetchBody: () => Promise<{body: string; threadId: string; bodyFormat?: string}>, delegated = false) {
     const {ref, mode, cursor} = request;
-    if (ref.scope !== 'user:' + actorId) throw new FSError('EACCES', 'Mail reference is outside the current archive');
     const versionKey = sha256HexSync(JSON.stringify([ref.scope, ref.id, ref.revision, mode]));
     const offset = cursorOffset(cursor, versionKey);
-    const budget = bodyReadBudget(execution, {refId: ref.id, mode: mode === 'preview' ? 'preview' : 'full',
+    const budget = bodyReadBudget(execution, {delegated,refId: ref.id, mode: mode === 'preview' ? 'preview' : 'full',
         requestId: sha256HexSync(JSON.stringify([versionKey, offset]))});
     const available = await budget.remaining();
     signal.throwIfAborted();
-    const format = mode === 'source' ? 'source' : 'body';
-    const message = await withMailArchive(vfs, archive => archive.readArchivedMessage(id => sha256HexSync(id) === ref.id, ref.revision, format))
-        .catch(error => {if ((error as {code?: string})?.code) throw error; throw failure(safeCode(error));});
+    const message = await fetchBody();
     signal.throwIfAborted();
     const page = bodyPage(message.body, mode, offset, available, versionKey);
     await budget.commit(page.bytes);

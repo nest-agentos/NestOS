@@ -1,5 +1,5 @@
 import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_ACCOUNTS_ENDPOINT, AUTH_ACTIVITY_ENDPOINT, SERVER_CA_CERTIFICATE_ENDPOINT, USER_VMM_ENDPOINT, OWN_CELLS_PROJECTS_ENDPOINT, type CellsIdentityManagement} from '@nestos/app-contracts/user-permissions';
-import type {CellsIdentityOverview, ManagedCellsScope} from '@nestos/app-contracts/user-permissions';
+import {MCP_GRANTS_ENDPOINT, type CellsIdentityOverview, type ManagedCellsScope} from '@nestos/app-contracts/user-permissions';
 
 export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false, manageCells = manageAccounts): CellsIdentityManagement {
     const request = async <T>(url: string, options?: RequestInit): Promise<T> => {
@@ -15,6 +15,11 @@ export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false, m
         request(CELLS_PROJECT_ACCESS_ENDPOINT + '?' + new URLSearchParams({userId, serverId, view: 'assigned'}), {signal});
     const changeProject: NonNullable<CellsIdentityManagement['changeProject']> = change => request(CELLS_PROJECT_ACCESS_ENDPOINT, post(change));
     return {
+        mcpGrants: {
+            list: (operationId, signal) => request(MCP_GRANTS_ENDPOINT, {...post({action: 'list', operationId}), signal}),
+            issue: (input, signal) => request(MCP_GRANTS_ENDPOINT, {...post({...input, action: 'issue'}), signal}),
+            revoke: (id, operationId, signal) => request(MCP_GRANTS_ENDPOINT, {...post({action: 'revoke', id, operationId}), signal}),
+        },
         accounts: manageAccounts ? {
             overview: signal => request(USER_ACCOUNTS_ENDPOINT, {signal}),
             change: command => request(USER_ACCOUNTS_ENDPOINT, post(command)),

@@ -31,9 +31,10 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
     document.body.append(sidebar, container);
     const confirm = vi.fn((_message: string) => false); vi.stubGlobal('confirm', confirm);
     const factory = vi.fn(async (_host: HTMLElement, _options: {mountMoreMenu?(container: HTMLElement): () => void}) => ({destroy() {}}));
+    const mcpGrants = {list: vi.fn(), issue: vi.fn(), revoke: vi.fn()};
     const workbench = new SessionWorkbench({backend, repository: runtime.sessionRepository, files: runtime.sessionFiles,
         projects: runtime.projects, kernel: runtime.kernel.kernel, sidebar, container, factory: factory as never, fileFactory: factory as never,
-        management: {port, canOperate: false, isAdmin: false}, onSelect() {}});
+        management: {port, canOperate: false, isAdmin: false, mcpGrants}, onSelect() {}});
     const rows = () => [...sidebar.querySelectorAll<HTMLButtonElement>('.workbench-tag-row__main')];
     const managed = () => rows().filter(row => row.textContent?.includes('Managed delete'));
     try {
@@ -81,6 +82,8 @@ it('deletes selected management sessions from the Tags sidebar after one confirm
         expect(await port.listSessions()).toHaveLength(1);
         const menu = document.createElement('div');
         const release = factory.mock.lastCall?.[1].mountMoreMenu?.(menu);
+        expect(menu.querySelector('[data-action="open-mcp-grants"]')?.textContent).toBe(t('mcpGrants.title'));
+        expect(mcpGrants.list).not.toHaveBeenCalled();
         const chains = menu.querySelector<HTMLButtonElement>('[data-action="open-management-room-chains"]')!;
         expect(chains.textContent).toBe(t('room.chain.title'));
         chains.click();

@@ -874,6 +874,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         cleanupFns.push(async () => {await archivedNativeDeletion?.close();});
         projects.setFileChangeSink(async fact => {await events.journal.append('project-file-browser:' + fact.operationId, fact);});
         superadmin = new SuperadminService({
+            mailConnections: options.toolConnections,
+            googleToolEnabled: options.toolDependencies ? id => kernel.toolCatalog.getToolMeta(id)?.enabled === true : undefined,
             swarm: roomWorkflows && new SuperadminSwarmActions({agentService, projects, vfs}, roomWorkflows, requireWorkflowWrite, options.superadminHost?.actorId ?? 'admin'),
             sessionArchiveFiles: options.sessionArchiveFiles,
             systemFS,
@@ -1200,6 +1202,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 previewRoomReferences:rooms.previewRoomReferences.bind(rooms),readRoom:rooms.readRoom.bind(rooms),changeRoom:rooms.changeRoom.bind(rooms)};
         }
         runtimeServicesRef = {
+            roomBackend: runtime.roomBackend,
             events, diagnostics, serviceControl: options.serviceControl, vfs, llmDriver, agentService, configuration,
             sessionRepository, flowEngine, sessionFiles, directoryMounts, projects, projectSync, digitalTwin, kanban,
             kernel, sessionManager, commandBus, superadmin,

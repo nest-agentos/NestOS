@@ -1,10 +1,19 @@
-import {MAX_MAIL_PREVIEW, queryMaterialMailMessages, snapshotMailDeletion} from './mail-deletion';
+import {archiveActions} from './resource-archive';
+import {mailArchiveAction,prepareMailArchive} from './mail-archive-action';
+import {mailAnalysis} from './mail-analysis';
+import type {MailExecution} from './mail-execution';
+import type {ResourceDelegation} from '../resource-gateway/contracts';
+import {collectionTool, mailScope} from './mail-collections';
+import {gmailActions, prepareGoogle, freezeTrash} from './google-mail';
+import {coverage,load as loadCollection,mailDelete,sessionTools, proposal, googleStatus, validate, failure as mailFailure} from '@nestos/mail-tools';
+import {matchMailOperation, MAX_MAIL_PREVIEW, queryMaterialMailMessages, snapshotMailDeletion} from './mail-deletion';
 import type {MailMessageMatch} from '@nestos/mail/contracts';
 import {mailConfirmationMatch} from '@nestos/app-contracts/superadmin';
 import {sessionSubtreeIds} from '@nestos/app-contracts';
 import {folderSessionSummaries} from '../projects/session-family';
 import {materialStorage, readMaterialFile} from '../session/session-materials';
 import {mailLifecycle} from '../mail/lifecycle';
+import type {MailDeletion} from '../mail/state';
 import {saveLocalSessionArchive} from '../session/local-archive-yaml';
 import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { EffectExecutionContext, Kernel } from '@nestos/durable-kernel';
@@ -77,6 +86,8 @@ export { SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 const log = createModuleLogger('superadmin-sessions');
 
 export interface SuperadminServiceDeps {
+    googleToolEnabled?(id:string): boolean;
+    mailConnections?: import('@nestos/app-contracts/services').ToolConnectionAccess;
     systemFS: IFileSystem;
     notesFiles?: IFileSystem;
     projects: ProjectService;
@@ -114,6 +125,7 @@ export class SuperadminService implements SuperadminPort {
     private eventRevision = 0;
     private mailTimer?: ReturnType<typeof setInterval>;
     private mailMaintenance?: Promise<void>;
+    private readonly activeBatches=new Map<string,AbortController>();
     private readonly archivedSessions = new Map<string, number>();
     private openingComposer?: Promise<SuperadminSessionSummary>;
 
@@ -172,8 +184,22 @@ export class SuperadminService implements SuperadminPort {
             schedules: () => this.scheduler,
             actions: createSuperadminActionModules({actorId: this.hostPort.actorId, kanban: () => deps.localServices().kanban,
                 swarm: deps.swarm?.action(`user:${this.hostPort.actorId}`), events: deps.events, receipt: operationId => this.store.getReceipt(operationId),
-                mail: () => deps.localServices().vfs, authorizeMail: (id, batch) => this.authorizeMailDelete(id, batch)}),
+                archives: [...archiveActions(this,deps),mailArchiveAction({
+                    actor:this.hostPort.actorId, vfs:()=>deps.localServices().vfs, connections:this.googleConnections(),
+                    authorize: id => this.mailAuthority('mail_search',id),
+                    verifyDelegatedWrite: record => {
+                        deps.moduleAuthorization?.('tools.use',record.params.archived?'fs_archive':'fs_restore');
+                        return this.confirmation.verifyDelegatedWrite(record);
+                    },
+                    load: async (id,key) => (await (await deps.kernel.inspectSession(id)).getShared(key))?.value,
+                })],
+                gmail: gmailActions({actor:this.hostPort.actorId, connections:this.googleConnections(),
+                    authorize: (id,batch) => this.mailAuthority(batch ? mailDelete.id : proposal.id, id),
+                    verifyDelegatedWrite: record => this.confirmation.verifyDelegatedWrite(record),
+                    load: async (id,key) => (await (await deps.kernel.inspectSession(id)).getShared(key))?.value}),
+                mail: () => deps.localServices().vfs, authorizeMail: record => this.authorizeMailRecord(record)}),
             sessions: deps.sessionRepository,
+            checkSource: (id,branch)=>this.requireResourceSession(this.hostPort.actorId,id,branch,true),
             stopSession: deps.kernel ? sessionId => new SessionLifecycleService({
                 repository: deps.sessionRepository, kernel: deps.kernel!,
             }).closeSession(sessionId) : undefined,
@@ -215,7 +241,7 @@ export class SuperadminService implements SuperadminPort {
     private maintainMail(): void {
         if (this.mailMaintenance) return;
         this.mailMaintenance = this.confirmation.recover(true).then(() => mailLifecycle(this.deps.localServices().vfs))
-            .then(mail => mail.maintain(row => this.authorizeMailDelete(row.sessionId, row.batch),
+            .then(mail => mail.maintain(row => this.authorizeMailRecovery(row),
                 row => this.store.retireMailOperation(row.confirmationId, row.operationId)))
             .catch(error => log.warn('mail.lifecycle', {operation: 'mail.lifecycle', stage: 'maintenance', result: 'failure',
                 operationId: randomUUID(), code: auditErrorCode(error), durationMs: 0}))
@@ -335,6 +361,123 @@ export class SuperadminService implements SuperadminPort {
         return {ref, title, url, ...history};
     }
 
+    private googleConnections(): import('@nestos/mail-tools').Connections | undefined {
+        const access = this.deps.mailConnections;
+        if (!access) return;
+        const allowed = (type: string) => {
+            const id = type === 'google-mail' ? 'gmail.profile' : 'google.collect';
+            this.deps.moduleAuthorization?.('tools.use',id);
+            return this.deps.googleToolEnabled?.(id) ?? true;
+        };
+        const check = (type: string) => {if (!allowed(type)) throw mailFailure('GMAIL_TOOL_DISABLED');};
+        return {
+            snapshot: async () => ({connections:(await access.snapshot()).connections.filter(row => {
+                if (!['google-mail','google-workspace'].includes(row.type)) return false;
+                try {return allowed(row.type);} catch {return false;}
+            })}),
+            resolve: async (id,type) => {check(type);return access.resolve(id,type);},
+            accessToken: async (id,type) => {check(type);return access.accessToken!(id,type);},
+        };
+    }
+
+    private async mailAuthority(name: string, sessionId: string): Promise<string> {
+        const binding=await this.store.getSession(sessionId);
+        if(binding?.archivedAt!==undefined)throw mailFailure('COLLECTION_SCOPE_DENIED');
+        const tools = [name, 'superadmin_query_mail'];
+        if (['collection_read','collection_analyze','session_batch','session_results'].includes(name)) tools.push(MAIL_BODY_TOOL);
+        for (const id of tools) {
+            this.deps.moduleAuthorization?.('tools.use', id);
+            await this.authorizeToolRequest(id, sessionId);
+        }
+        return (await this.deps.sessionRepository.getManifest(sessionId)).currentBranch;
+    }
+
+    async requireResourceSession(actor: string, sessionId: string, branch: string, operate: boolean) {
+        const binding = await this.store.getSession(sessionId);
+        if (actor !== this.hostPort.actorId || binding?.ownerId !== actor || binding.analysisOnly || binding.archivedAt !== undefined)
+            throw new FSError('EACCES', 'Resource session is unavailable');
+        const manifest = await this.deps.sessionRepository.getManifest(sessionId);
+        if (!isSuperadminSessionFolder(manifest.folder) || manifest.currentBranch !== branch || manifest.archivedAt !== undefined)
+            throw new FSError('EACCES', 'Resource branch is unavailable');
+        await this.authorizer.require({capability: operate ? 'operate' : 'view', sessionId, operation:'mcp.session'});
+    }
+
+    async prepareResourceJournal(actor: string, sessionId: string, branch: string) {
+        await this.requireResourceSession(actor, sessionId, branch, false);
+        if (!this.deps.prepareSession) throw new FSError('EACCES', 'Session storage is unavailable');
+        await this.deps.prepareSession(sessionId);
+    }
+
+    async bindResourceChild(actor: string, parent: string, branch: string, child: string, title: string) {
+        await this.requireResourceSession(actor, parent, branch, true);
+        await this.bindMaterialChild(parent, child, title);
+    }
+
+    async mailTool(name: string, args: Record<string, unknown>, execution: MailExecution,
+        gateway?: {verify(): Promise<void>; delegation?: ResourceDelegation}) {
+        const {sessionId} = execution;
+        const tool=name==='mail_archive'?'mail_search':name;
+        const branch = await this.mailAuthority(tool,sessionId), revision = this.hostPort.authorizationRevision();
+        const host = {actor:this.hostPort.actorId, branch, vfs:this.deps.localServices().vfs, connections:this.googleConnections(),
+            authorize: async () => {
+                await gateway?.verify();
+                if (branch !== await this.mailAuthority(tool,sessionId) || revision !== this.hostPort.authorizationRevision())
+                    throw mailFailure('COLLECTION_SCOPE_DENIED');
+            }};
+        if (sessionTools.some(tool=>tool.id===name)) {
+            return mailAnalysis({...host,active:this.activeBatches,services:this.deps.localServices(),
+                bindChild:(id,title)=>this.bindMaterialChild(sessionId,id,title)},execution,name,args);
+        }
+        if (name==='mail_archive') return this.archiveCollection(mailScope(host,execution),args,gateway?.delegation);
+        if (name===mailDelete.id) return this.deleteCollection(mailScope(host,execution),args,gateway?.delegation);
+        if (name === googleStatus.id) {
+            validate(googleStatus,args);
+            const row = await this.getConfirmation(String(args.requestId));
+            if (row?.sessionId !== sessionId || row.action !== 'mail.google' || row.initiatorId !== host.actor)
+                throw mailFailure('GMAIL_SCOPE_INVALID');
+            const status = await this.confirmation.googleStatus(row,branch);
+            await host.authorize();
+            return status;
+        }
+        if (name === proposal.id) return prepareGoogle(mailScope(host,execution),host.connections,args,input => this.confirmation.propose(input));
+        return collectionTool(host,execution,name,args);
+    }
+
+    private async archiveCollection(scope:import('@nestos/mail-tools').Scope,args:Record<string,unknown>,delegation?:ResourceDelegation) {
+        if (delegation?.scope!=='mail.archive.propose' || typeof args.archived!=='boolean' || delegation.branch!==scope.branch)
+            throw mailFailure('COLLECTION_SCOPE_DENIED');
+        this.deps.moduleAuthorization?.('tools.use',args.archived?'fs_archive':'fs_restore');
+        const snapshot=await loadCollection(scope,String(args.collectionId));
+        if (!coverage(snapshot).selectionComplete || !snapshot.items.length || snapshot.items.length>50)
+            throw mailFailure('COLLECTION_INCOMPLETE');
+        const targets=await prepareMailArchive(scope,this.deps.localServices().vfs,this.googleConnections(),snapshot,args.archived);
+        await scope.authorize();
+        return this.confirmation.proposeArchive(scope.sessionId,'mail.archive',targets,args.archived,delegation);
+    }
+
+    private async deleteCollection(scope:import('@nestos/mail-tools').Scope,args:Record<string,unknown>,delegation?:ResourceDelegation) {
+        validate(mailDelete,args);
+        const snapshot=await loadCollection(scope,String(args.collectionId));
+        if (!coverage(snapshot).selectionComplete)throw mailFailure('COLLECTION_INCOMPLETE');
+        if (!snapshot.items.length||snapshot.items.length>50)throw mailFailure('MAIL_DELETE_LIMIT');
+        if(delegation && delegation.scope !== (snapshot.origin ? 'mail.trash.propose' : 'mail.delete.propose'))
+            throw mailFailure('COLLECTION_SCOPE_DENIED');
+        const {sessionId}=scope;
+        let record:PendingConfirmationRecord;
+        if(snapshot.origin) {
+            const targets=await freezeTrash(scope,this.googleConnections(),snapshot);
+            record=await this.confirmation.proposeGmailTrash(sessionId,targets,delegation);
+        } else {
+            await this.authorizeMailDelete(sessionId,true);
+            const targets=snapshot.items.map(item=>({target:{kind:'mail-message' as const,scope:'user:'+scope.actor,
+                id:item.id,revision:item.revision},revision:item.revision,title:[item.from,item.subject,item.sourceId].join(' · ')}));
+            await scope.authorize();
+            record=await this.confirmation.proposeMailSnapshot(sessionId,{},targets,scope.branch,delegation);
+        }
+        return {status:record.status,requestId:record.requestId,matched:record.items.length,confirmationRequired:record.status==='pending',
+            collectionId:snapshot.collectionId,operation:snapshot.origin?'gmail_trash':'local_delete'};
+    }
+
     async readMailArchive(request: MailArchiveRequest, signal: AbortSignal, sessionId: string) {
         if (request.materialId) return this.readMailMaterialSelection(request, sessionId, signal);
         return queryMailArchive(this.deps.localServices().vfs, request, signal, undefined, this.hostPort.actorId);
@@ -434,7 +577,25 @@ export class SuperadminService implements SuperadminPort {
         throw Object.assign(new FSError('EACCES', 'This management conversation contains project file content from an older tool. Start a new conversation to continue.'), {remoteCode: code, code});
     }
 
-    private async authorizeMailDelete(sessionId: string, batch: boolean): Promise<void> {
+    private async authorizeMailRecovery(row: MailDeletion) {
+        const record = await this.store.getConfirmation(row.confirmationId);
+        if (!record) throw new FSError('EACCES', 'Mail confirmation unavailable');
+        const item = matchMailOperation(record, row, this.hostPort.actorId);
+        if (record.params.mcpDelegation !== undefined && !item.dispatchStarted && item.status !== 'unknown')
+            throw new FSError('EACCES', 'Delegated mail operation has no dispatch authorization');
+        await this.authorizeMailRecord(record);
+    }
+
+    private async authorizeMailRecord(record: PendingConfirmationRecord) {
+        if (record.action !== 'mail.delete' || record.status !== 'confirmed' || !record.sessionId)
+            throw new FSError('EACCES', 'A confirmed mail operation is required');
+        await this.authorizeMailDelete(record.sessionId, record.isBatch, record.params.collectionBranch);
+        await this.confirmation.verifyDelegatedWrite(record);
+    }
+
+    private async authorizeMailDelete(sessionId: string, batch: boolean, branch?: unknown): Promise<void> {
+        if(branch!==undefined&&branch!==await this.mailAuthority(mailDelete.id,sessionId))
+            throw new FSError('EACCES', 'The selected mail belongs to another branch');
         await this.authorizer.require({capability: 'operate', sessionId, operation: 'mail.delete'});
         const binding = await this.store.getSession(sessionId);
         if (binding?.ownerId !== this.hostPort.actorId || binding.analysisOnly || binding.archivedAt !== undefined)
@@ -854,17 +1015,32 @@ export class SuperadminService implements SuperadminPort {
         return sessionSubtreeIds(ids, sessions.filter(row => ownerIds.has(row.id)));
     }
 
-    private async setSessionArchiveState(sessionId: string, archive: boolean, operation: string) {
+    /** A delegated approval covers a single target, never a recursively discovered family. */
+    async archiveResourceSession(sessionId: string, archived: boolean, guard: import('./resource-archive').ArchiveGuard) {
+        const row = await this.setSessionArchiveState(sessionId, archived, 'session.archive', guard);
+        this.emit('session', sessionId);
+        return row;
+    }
+
+    private async setSessionArchiveState(sessionId: string, archive: boolean, operation: string,
+        guard?: import('./resource-archive').ArchiveGuard) {
         await this.authorizer.require({capability: 'operate', sessionId, operation});
         const at = Date.now(), files = this.deps.sessionArchiveFiles;
         if (archive && files) {
             const binding = await this.store.getSession(sessionId);
             if (!binding || binding.ownerId !== this.hostPort.actorId) throw new FSError('ENOENT', 'Superadmin session not found');
-            await saveLocalSessionArchive(this.deps.sessionRepository, files, sessionId, at);
+            const target = guard ? {verify: files.verify.bind(files), write: async (id: readonly string[], yaml: string) => {
+                await guard.verify();
+                return files.write(id, yaml);
+            }} : files;
+            await saveLocalSessionArchive(this.deps.sessionRepository, target, sessionId, at);
         }
+        await guard?.verify();
         const row = await this.store.updateSession(sessionId, this.hostPort.actorId, current => {
+            guard?.check(current);
             if (archive === (current.archivedAt !== undefined)) return current;
-            return {...current, archivedAt: archive ? at : undefined,...(archive?{workflowEpoch:randomUUID()}:{})};
+            return {...current, archivedAt: archive ? at : undefined, archiveOperationId: guard?.operationId,
+                ...(archive ? {workflowEpoch: randomUUID()} : {})};
         });
         if (files && row.archivedAt !== undefined) this.archivedSessions.set(sessionId, row.archivedAt);
         else this.archivedSessions.delete(sessionId);

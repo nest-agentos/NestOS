@@ -15,8 +15,10 @@ test('Kanban consumes Session observations and execution mechanisms reject busin
         assert.match(inspect(core,text,file)[0],/Session execution observations/);
     assert.equal(inspect(core,"import type {IndependentCallExecutionReader} from '@nestos/llm-session'",file).length,0);
     for(const source of ['durable-kernel','kernel-adapters','llm-session','llm-flow','llm-tasks'])
-        for(const target of ['kanban','kanban-ui','git-delivery','superadmin','digital-twin','digital-twin-ui'])
+        for(const target of ['kanban','kanban-ui','git-delivery','superadmin','mail-tools','digital-twin','digital-twin-ui'])
             assert.match(dependencyError('@nestos/'+source,'@nestos/'+target),/execution mechanisms/);
+    assert.equal(dependencyError('@nestos/app-core','@nestos/mail-tools'),undefined);
+    assert.match(dependencyError('@nestos/app-shell','@nestos/mail-tools'),/user-scoped/);
     assert.equal(dependencyError('@nestos/kanban','@nestos/vfs-core'),undefined);
 });
 
