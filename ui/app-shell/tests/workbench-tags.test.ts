@@ -911,6 +911,7 @@ describe('ResourceTagStore and tag workbench index', () => {
             if (type === 'directory') fsTree[created] = [];
             return created;
         });
+        const upload = vi.fn(async (_path: string, files: File[]) => files.length);
         const openDirectoryTab = vi.fn(async () => {});
         const open = vi.fn(async () => {});
         const chooseProject = vi.fn(async () => {});
@@ -918,7 +919,7 @@ describe('ResourceTagStore and tag workbench index', () => {
             store, projects: async () => [alpha, beta], showDream: false, open, chooseProject,
             files: {
                 readDirectory: readDirectory as never,
-                createEntry,
+                createEntry, upload,
                 openDirectoryTab,
                 isProjectOffline: id => id === 'beta',
             },
@@ -960,6 +961,37 @@ describe('ResourceTagStore and tag workbench index', () => {
             await vi.waitFor(() => expect(createEntry).toHaveBeenCalledWith(`${alphaRoot}/src`, 'directory'));
             await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-files__entry-row')).toHaveLength(3));
 
+            const button = drawer.element.querySelector<HTMLButtonElement>('[data-action="upload-file"]')!;
+            const files = [new File(['a'], 'a.txt'), new File(['b'], 'b.png')];
+            const picker = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementationOnce(function (this: HTMLInputElement) {
+                expect(this.multiple).toBe(true);
+                Object.defineProperty(this, 'files', {value: files});
+                this.dispatchEvent(new Event('change'));
+            });
+            button.click();
+            picker.mockRestore();
+            await vi.waitFor(() => expect(upload).toHaveBeenCalledWith(alphaRoot + '/src', files));
+            await vi.waitFor(() => expect(button.disabled).toBe(false));
+            const paste = (selection = files) => {
+                const event = new Event('paste', {bubbles: true, cancelable: true});
+                Object.defineProperty(event, 'clipboardData', {value: {files: selection, items: []}});
+                button.dispatchEvent(event);
+                expect(event.defaultPrevented).toBe(true);
+            };
+            paste([new File(['pixels'], 'image.png', {type: 'image/png'})]);
+            expect(document.querySelector('.settings-modal')?.textContent).toContain('.jpg');
+            expect(document.querySelector('.settings-modal')?.textContent).toContain('/src');
+            document.querySelector<HTMLButtonElement>('.settings-modal-cancel')!.click();
+            await vi.waitFor(() => expect(button.disabled).toBe(false));
+            expect(upload).toHaveBeenCalledTimes(1);
+            paste();
+            expect(document.querySelector('.settings-modal')?.textContent).toContain('a.txt, b.png');
+            expect(upload).toHaveBeenCalledTimes(1);
+            document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();
+            await vi.waitFor(() => expect(upload).toHaveBeenCalledTimes(2));
+            expect(upload).toHaveBeenLastCalledWith(alphaRoot + '/src', files);
+            expect(openDirectoryTab).not.toHaveBeenCalled();
+
             // Search input filters current directory entries without leaving folder view
             const search = drawer.element.querySelector<HTMLInputElement>('input[type="search"]')!;
             search.value = 'notes';
@@ -987,6 +1019,7 @@ describe('ResourceTagStore and tag workbench index', () => {
 
             // Offline project disables file/directory creation buttons
             await drawer.browseProjectFiles(beta);
+            expect(button.disabled).toBe(true);
             expect(drawer.element.querySelector<HTMLButtonElement>('[data-action="create-file"]')!.disabled).toBe(true);
             expect(drawer.element.querySelector<HTMLButtonElement>('[data-action="create-directory"]')!.disabled).toBe(true);
         } finally { drawer.destroy(); }

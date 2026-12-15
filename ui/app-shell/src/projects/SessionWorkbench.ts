@@ -93,6 +93,7 @@ import { SubscriptionScope } from '../lifecycle/subscription-scope';
 import { archiveTarget } from './archive-targets';
 import { chooseArchive, downloadArchive } from '../files/archive-transfer';
 import { SessionFamilyActions } from './SessionFamilyActions';
+import {pickProjectFiles, uploadBatch} from './project-upload';
 import { buildRenamedFilename, createModuleLogger, formatDefaultFileTitle, randomUUID, t, traceBoot } from '@nestos/common';
 import { type SessionSkillControls } from '@nestos/tools/contracts';
 import { ProjectNavigation, type ProjectFileView, type ProjectNavigationOptions } from './ProjectNavigation';
@@ -505,6 +506,7 @@ export class SessionWorkbench implements WorkspaceController {
                         return this.browser.readFileDirectory(path, {signal});
                     },
                     createEntry: (path, type) => this.createDirectoryEntryPath(path, type, {openDirectory: false}),
+                    upload: (path, files) => this.writeProjectFiles(path, files),
                     openDirectoryTab: path => this.openResource(path, {directory: true, fromSidebar: true}),
                     isProjectOffline: projectId => !!this.projects?.remoteMounts?.projectOffline(projectId),
                 },
@@ -2330,16 +2332,22 @@ export class SessionWorkbench implements WorkspaceController {
                 || String(node.metadata.navigationDescription ?? node.metadata.harnessLabel ?? '')};
     }
     private uploadProjectFiles(path: string): void {
-        const input = document.createElement('input'); input.type = 'file'; input.multiple = true;
-        input.onchange = () => { void (async () => {
-            for (const file of Array.from(input.files ?? [])) {
-                await this.navigationFiles!.driver.createFile({parentPath: path, name: file.name, content: await file.arrayBuffer()});
-            }
-            await this.sidebarUI?.refresh();
-            await this.openResource(path, {reload: true});
-        })().catch(error => this.report(error)); };
-        input.click();
+        pickProjectFiles(files => {
+            void this.writeProjectFiles(path, files).then(async count => {
+                if (!count || this.closed) return;
+                await this.sidebarUI?.refresh();
+                await this.openResource(path, {reload: true});
+            }).catch(error => this.report(error));
+        });
     }
+
+    private async writeProjectFiles(parentPath: string, files: File[]): Promise<number> {
+        if (this.closed) return 0;
+        const driver = this.navigationFiles!.driver;
+        const signal = this.dialogs.signal;
+        return uploadBatch(files, (name, content) => driver.createFile({parentPath, name, content, overwrite: false, signal}));
+    }
+
     private async downloadProjectFile(path: string): Promise<void> {
         const content = await this.navigationFiles!.driver.readContent(path, {encoding: 'binary'});
         const url = URL.createObjectURL(new Blob([content]));

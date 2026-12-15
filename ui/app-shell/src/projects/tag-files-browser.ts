@@ -1,4 +1,6 @@
-import {FILE_BROWSER_ICONS, FILE_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
+import {confirmProjectPaste} from './project-paste';
+import {pickProjectFiles} from './project-upload';
+import {PROJECT_ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {folderBrowserPath, parentBrowserPath} from '@nestos/app-contracts';
 import type {ProjectFolder} from '@nestos/app-contracts/services';
 import type {FSNode} from '@nestos/vfs-core';
@@ -20,6 +22,7 @@ export interface TagFileDirectorySnapshot {
 export interface TagFileBrowserPort {
     readDirectory(path: string, signal?: AbortSignal): Promise<TagFileDirectorySnapshot>;
     createEntry(directoryPath: string, type: 'file' | 'directory'): Promise<string | undefined>;
+    upload?(path: string, files: File[]): Promise<number>;
     openDirectoryTab?(path: string): Promise<void>;
     isProjectOffline?(projectId: string): boolean;
 }
@@ -48,6 +51,7 @@ export class TagFilesBrowser {
     private readonly openTabBtn = document.createElement('button');
     private readonly refreshBtn = document.createElement('button');
     private readonly newFileBtn = document.createElement('button');
+    private readonly uploadBtn = document.createElement('button');
     private readonly newDirBtn = document.createElement('button');
     private readonly statusEl = document.createElement('p');
     private readonly listEl = document.createElement('div');
@@ -67,6 +71,10 @@ export class TagFilesBrowser {
 
     constructor(private readonly options: TagFilesBrowserOptions) {
         this.element.className = 'workbench-tag-files';
+        if (options.port.upload) {
+            this.element.tabIndex = 0;
+            this.element.addEventListener('paste', event => this.paste(event), {signal: this.abort.signal});
+        }
         this.element.hidden = true;
         this.projectList.className = 'workbench-tag-files__projects';
         this.projectList.hidden = true;
@@ -98,6 +106,7 @@ export class TagFilesBrowser {
             this.snapshots.set(this.activePath, snapshot);
         }
         this.options.onStateChange();
+        if (this.options.port.upload) this.element.focus({preventScroll: true});
         await this.reload();
     }
 
@@ -246,17 +255,28 @@ export class TagFilesBrowser {
         this.configureCreateButton(this.newDirBtn, 'create-directory', FILE_BROWSER_ICONS.addFolder,
             t('workbench.action.newDirectory'), t('project.createFolder'), 'directory');
         bar.append(this.newFileBtn, this.newDirBtn);
+        if (this.options.port.upload) {
+            this.configureCreateButton(this.uploadBtn, 'upload-file', PROJECT_ACTION_ICONS.upload,
+                t('workbench.action.addUpload'), t('project.uploadFile'), 'upload');
+            bar.append(this.uploadBtn);
+        }
         return bar;
     }
 
-    private configureCreateButton(btn: HTMLButtonElement, action: string, icon: string, label: string, title: string, type: 'file' | 'directory'): void {
+    private configureCreateButton(btn: HTMLButtonElement, action: string, icon: string, label: string, title: string, type: 'file' | 'directory' | 'upload'): void {
         btn.type = 'button';
         btn.className = 'workbench-tag-files__create-btn';
         btn.dataset.action = action;
         decorateButton(btn, icon, label);
         btn.title = title;
         btn.setAttribute('aria-label', title);
-        btn.addEventListener('click', () => { void this.createEntry(type); }, {signal: this.abort.signal});
+        btn.addEventListener('click', () => {
+            if (type !== 'upload') return void this.createEntry(type);
+            const path = this.activePath;
+            pickProjectFiles(files => {
+                if (path === this.activePath && !this.abort.signal.aborted) void this.upload(Promise.resolve(files));
+            });
+        }, {signal: this.abort.signal});
     }
 
     private navigateUp(): void {
@@ -265,6 +285,36 @@ export class TagFilesBrowser {
         if (this.activePath === root) { this.exitProject(); return; }
         const parent = parentBrowserPath(this.activePath);
         void this.enterProject(this.activeProject, parent.startsWith(root) ? parent : root);
+    }
+
+    private paste(event: ClipboardEvent): void {
+        if (event.defaultPrevented || !event.clipboardData?.files.length || this.uploadBtn.disabled) return;
+        if ((event.target as Element).closest('input, textarea, [contenteditable]')) return;
+        event.preventDefault();
+        const project = this.activeProject!;
+        const target = (project.displayName ?? project.name) + ' /' + this.activePath!.slice(filesRoot(project).length).replace(/^\//, '');
+        void this.upload(confirmProjectPaste(event.clipboardData, target));
+    }
+
+    private async upload(selection: Promise<File[]>): Promise<void> {
+        const path = this.activePath, upload = this.options.port.upload;
+        if (!path || !upload || this.creating || !this.visible) return;
+        this.creating = true;
+        this.renderChrome();
+        try {
+            const files = await selection;
+            if (!files.length || this.activePath !== path || !this.visible || this.unwritableReason()) return;
+            const count = await upload(path, files);
+            if (count) this.snapshots.delete(path);
+            if (count && this.activePath === path) await this.reload();
+        } catch (error) {
+            this.options.report(error);
+        } finally {
+            this.creating = false;
+            this.renderChrome();
+            if (this.visible && this.activePath === path && document.activeElement === document.body)
+                this.element.focus({preventScroll: true});
+        }
     }
 
     private async createEntry(type: 'file' | 'directory'): Promise<void> {
@@ -314,6 +364,8 @@ export class TagFilesBrowser {
         const disabled = this.loading || this.creating || Boolean(reason);
         this.newFileBtn.disabled = disabled;
         this.newDirBtn.disabled = disabled;
+        this.uploadBtn.disabled = disabled;
+        this.uploadBtn.title = reason ?? t('project.uploadFile');
         this.newFileBtn.title = reason ?? t('project.createFile');
         this.newDirBtn.title = reason ?? t('project.createFolder');
     }
