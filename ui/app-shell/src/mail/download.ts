@@ -1,4 +1,4 @@
-import {createModuleLogger, t} from '@nestos/common';
+import {createModuleLogger, sha256HexSync, t} from '@nestos/common';
 import type {TwinCollectionExecutor} from '@nestos/app-contracts';
 import type {ApplicationClient} from '@nestos/app-contracts/services';
 import type {MailUIOptions} from '@nestos/mail/ui';
@@ -46,7 +46,7 @@ export function mailDownloader(getTwin: () => Twin | Promise<Twin>): Download {
             const runId = await submit(twin, url, operationId);
             log.info('mail.download', {operationId, runId, stage: 'queue', result: 'success',
                 durationMs: Math.round(performance.now() - started)});
-            return {state: 'queued', runId};
+            return {state: 'queued', runId, wait: () => twin.waitScanRun(runId)};
         } catch (error) {
             const code = error instanceof Error && /^[A-Z][A-Z0-9_]+$/.test(error.message) ? error.message : 'MAIL_DOWNLOAD_QUEUE_FAILED';
             log.warn('mail.download', {operationId, stage: 'queue', result: 'failure', code,
@@ -54,4 +54,16 @@ export function mailDownloader(getTwin: () => Twin | Promise<Twin>): Download {
             throw error;
         }
     };
+}
+
+// Keep the identity in sync with the Reddit and web archive writers.
+export function mailDownloadId(link: string): string {
+    const url = new URL(link);
+    if (reddit.has(url.hostname)) return '/reddit/' + url.pathname.split('/')[4]!.toLowerCase() + '.email';
+    const site = url.hostname.replace(/^www\./, '');
+    url.hash = '';
+    for (const key of [...url.searchParams.keys()]) {
+        if (/^(utm_.*|fbclid|gclid|mc_cid|mc_eid)$/i.test(key)) url.searchParams.delete(key);
+    }
+    return '/web/' + site + '/' + sha256HexSync(url.href) + '.email';
 }

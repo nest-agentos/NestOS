@@ -86,9 +86,16 @@ export class MailState {
         });
     }
 
-    async archived(key: string, restore = false): Promise<void> {
+    async replacement(path: string): Promise<{previous: string; next: string} | undefined> {
+        if (!await this.storage.driver.exists(file)) return;
+        const value = await this.seq().getEntry(file, 'replacement/' + hash(path));
+        return value ? JSON.parse(value) : undefined;
+    }
+
+    async archived(key: string, restore = false, replacement?: {path: string; previous: string; next: string}): Promise<void> {
         await (this.creating ??= this.create().catch(error => {this.creating = undefined; throw error;}));
         await this.transaction(async tx => {
+            if (replacement) await tx.setEntry(file, 'replacement/' + hash(replacement.path), JSON.stringify(replacement));
             if (restore) await tx.deleteEntry(file, key);
             if (restore || !await tx.getEntry(file, key)) await tx.setEntry(file, archivedKey(key), '1');
         });

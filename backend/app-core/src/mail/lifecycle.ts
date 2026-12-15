@@ -1,7 +1,7 @@
 import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 import {workspaceRoot} from '@nestos/app-contracts';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
-import {matchesStamp, safeCode} from '@nestos/mail';
+import {mailStamp, matchesStamp, safeCode} from '@nestos/mail';
 import type {MailBatchResult, MailSelectedMessage} from '@nestos/mail/contracts';
 import {FSError, pathUtils, type IFileSystem} from '@nestos/vfs-core';
 import {MailState, type MailAdmissionGroup, type MailDeletion, type MailRefresh} from './state';
@@ -73,14 +73,37 @@ export class MailLifecycle {
         });
     }
 
+    private readonly publishing = new Map<string, Promise<void>>();
+
+    async isReplacement(path: string, previous: string, next: string): Promise<boolean> {
+        await this.publishing.get(path)?.catch(() => undefined);
+        const receipt = await this.state.replacement(path);
+        return receipt?.previous === previous && receipt.next === next;
+    }
+
+    private async versionAt(path: string) {
+        const node = await this.files.driver.getNode(path);
+        return node?.type === 'file' ? mailStamp(node) : undefined;
+    }
+
     private async finishPublish(path: string, source: string | undefined, write: () => Promise<void>, options: MailPublishOptions, restore: boolean) {
         if (restore && (await this.state.hidden([path])).has(path)) throw new FSError('ECONFLICT', 'Mail deletion is still pending');
-        await write();
-        await this.state.archived(suppressionKey(source ?? (await this.sourceId(path, true))!, path), restore);
+        const previous = options.replaceExisting && !restore ? await this.versionAt(path) : undefined;
+        const publishing = this.publishVersion(path, source, write, restore, previous);
+        if (previous) this.publishing.set(path, publishing);
+        try {await publishing;}
+        finally {this.publishing.delete(path);}
         if (options.replaceExisting) {
             const pending = (await this.state.refreshes([path])).get(path);
             if (pending) await this.state.saveRefresh(pending);
         }
+    }
+
+    private async publishVersion(path: string, source: string | undefined, write: () => Promise<void>, restore: boolean, previous?: string) {
+        await write();
+        const next = previous && await this.versionAt(path);
+        const replacement = previous && next && previous !== next ? {path, previous, next} : undefined;
+        await this.state.archived(suppressionKey(source ?? (await this.sourceId(path, true))!, path), restore, replacement);
     }
 
     async requestRefresh(input: Pick<MailRefresh, 'path' | 'version' | 'operationId'>, inspect: () => Promise<void>): Promise<void> {

@@ -1,3 +1,4 @@
+import {mailDownloadId} from './download';
 import {MailWorkbench} from '@nestos/mail/ui';
 import type {MailClient, MailPage, MailThreadPage} from '@nestos/mail/contracts';
 import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, getLocale, randomUUID, t} from '@nestos/common';
@@ -93,7 +94,7 @@ export function mailStartupClient(open: () => Promise<MailClient>, first?: MailP
     };
 }
 export function createMailModule(options: Options) {
-    const workbench = new MailWorkbench({...options, createThreadList: createMailThreadList, createPager: createPagination,
+    const workbench = new MailWorkbench({...options, downloadId: mailDownloadId, createThreadList: createMailThreadList, createPager: createPagination,
         createFilterPanel: label => new NavigationFilters(label, {iconOnly: true}),
         mountSidebar: (container, parts) => {
             const sidebar = new Sidebar({container, title: parts.title, presentation: nestOSVFSPresentation,

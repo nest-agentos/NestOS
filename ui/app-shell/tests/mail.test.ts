@@ -108,3 +108,55 @@ it('tracks actual selection mode and resolves inline mail actions against the la
         expect(activated).not.toHaveBeenCalled();
     } finally {list.destroy(); host.remove();}
 });
+
+it('focuses the archived download in the shared sidebar and respects later navigation', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli'});
+    cleanup.push(() => runtime.dispose());
+    const files = await runtime.vfs.openFileSystem('/home/admin/emails');
+    for (const name of ['target', 'newer', 'inbox']) {
+        await files.driver.createFile({parentPath: '/reddit', name: name + '.email', recursive: true,
+            content: 'Subject: ' + name + '\nDate: Fri, 1 Jan ' + (name === 'target' ? 2021 : 2022) + ' 00:00:00 GMT\n\nBody'});
+    }
+    const bus = await startTestAppBus(runtime);
+    cleanup.push(() => bus.close());
+    const client = appBusMailClient(bus.client);
+    const first = await client.queryMail(), target = first.threads.find(thread => thread.subject === 'target')!;
+    const threads = first.threads.filter(thread => thread.subject !== 'inbox').map(({id}) => ({id}));
+    await client.setThreadsArchived!({threads, archived: true, operationId: 'archive-test'});
+    let finish!: () => void;
+    const wait = new Promise<void>(resolve => {finish = resolve;});
+    const sidebar = document.createElement('aside'), editor = document.createElement('main');
+    document.body.append(sidebar, editor);
+    const module = createMailModule({client, sidebar, editor, selected: vi.fn(), scanners: async () => {},
+        downloadFromUrl: async () => ({state: 'queued', runId: 'one', wait: () => wait})});
+    cleanup.push(() => module.dispose());
+    await module.workbench.start();
+    await checkDownloadFocus(sidebar, target.id, bus.requests, finish);
+});
+
+async function checkDownloadFocus(sidebar: HTMLElement, id: string, requests: unknown[], finish: () => void) {
+    const rows = () => [...sidebar.querySelectorAll<HTMLElement>('.vfs-node-item[data-item-id]')];
+    const body = () => sidebar.querySelector<HTMLElement>('.vfs-node-list__body')!;
+    const view = () => sidebar.querySelector<HTMLElement>('.mail__view-tab[aria-selected=true]')?.dataset.view;
+    body().scrollTop = 300;
+    sidebar.querySelector<HTMLButtonElement>('[data-action=download-mail]')!.click();
+    const form = document.querySelector<HTMLFormElement>('.mail__download-form')!;
+    const input = form.querySelector('textarea')!;
+    input.value = 'https://old.reddit.com/r/example/comments/TARGET/post/';
+    input.dispatchEvent(new Event('input'));
+    const before = requests.length, started = performance.now();
+    form.requestSubmit();
+    await vi.waitFor(() => expect(rows()[0]?.dataset.itemId).toBe(id));
+    expect(view()).toBe('archived');
+    expect(body().scrollTop).toBe(0);
+    expect(rows()).toHaveLength(2);
+    console.info(JSON.stringify({operation: 'mail.download.focus', dataSize: 3, temperature: 'warm',
+        durationMs: Math.round(performance.now() - started), http: requests.length - before}));
+    expect(requests.length - before).toBe(1);
+    sidebar.querySelector<HTMLButtonElement>('[data-view=inbox]')!.click();
+    await vi.waitFor(() => expect(view()).toBe('inbox'));
+    const previous = requests.length;
+    finish();
+    await vi.waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(previous + 2));
+    expect(view()).toBe('inbox');
+}

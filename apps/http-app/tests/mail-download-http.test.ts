@@ -68,18 +68,29 @@ async function verifyReceipt(view: HttpViewClient, mail: ReturnType<typeof appBu
     const viewModel = await twin.readView!({page: 'runs', runId});
     expect(viewModel.scans.runs[0]?.data).toMatchObject({state: 'succeeded', collectionProgress: {batchCount: 1}});
     await mail.refreshMail();
-    expect((await mail.queryMail()).threads).toMatchObject([{subject: 'Captured link', from: 'r/example', count: 1}]);
+    const query = {downloadIds: ['/reddit/capture.email'], followDownload: true};
+    const first = await mail.queryMail(query);
+    expect(first.downloadView).toBe('inbox');
+    expect(first.threads).toMatchObject([{subject: 'Captured link', from: 'r/example', count: 1}]);
     const ms = Math.round(performance.now() - start);
     console.info(JSON.stringify({operation: 'mail.download.https', temperature: 'cold', dataSize: 1, durationMs: ms, logical: 6, http: http() - before}));
     expect(await twin.collectOnce!(input)).toBe(runId);
+    const threads = [{id: first.threads[0]!.id}];
+    await mail.setThreadsArchived!({threads, archived: true, operationId: 'archive-download'});
+    const warm = performance.now(), baseline = http();
+    expect((await mail.queryMail(query)).downloadView).toBe('archived');
     const update = await twin.collectOnce!({...input, operationId: 'replace-download-via-https',
         collection: {...input.collection, values: {...input.collection.values, revision: 2}}});
     await twin.waitScanRun(update);
     await mail.refreshMail();
-    const result = await mail.queryMail();
+    const result = await mail.queryMail(query);
+    expect(result.downloadView).toBe('archived');
+    console.info(JSON.stringify({operation: 'mail.download.https', temperature: 'warm', dataSize: 1,
+        durationMs: Math.round(performance.now() - warm), logical: 5, http: http() - baseline}));
     expect(result.threads).toHaveLength(1);
     const thread = await mail.readThread({id: result.threads[0]!.id});
     expect(thread.messages[0]!.body).toContain('Revision 2');
+    await mail.setThreadsArchived!({threads, archived: false, operationId: 'unarchive-download'});
     await verifyRedownload(twin, mail, input);
 }
 

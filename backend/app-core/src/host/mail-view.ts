@@ -4,16 +4,31 @@ import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import {workspaceRoot} from '@nestos/app-contracts';
 import {mailLifecycle, type MailLifecycle} from '../mail/lifecycle';
-import {FSError} from '@nestos/vfs-core';
+import {FSError, type IFileSystem} from '@nestos/vfs-core';
 
 const log = createModuleLogger('mail');
 interface Shared {refs: number; archive: Promise<{archive: MailArchive; dispose(): Promise<void>}>}
 const archives = new WeakMap<FileSystemsPort, Shared>();
 
+async function resolveDownloadId(files: IFileSystem, id: string) {
+    const match = /^\/web\/([a-z0-9][a-z0-9.-]{0,251}[a-z0-9])\/([a-f0-9]{64})\.email$/.exec(id);
+    if (!match) return id;
+    const directory = '/web/' + match[1];
+    try {
+        const alias = await files.driver.readContent(directory + '/.aliases/' + match[2], {encoding: 'utf-8', length: 128});
+        return /^[a-f0-9]{64}$/.test(alias) ? directory + '/' + alias + '.email' : id;
+    } catch (error) {
+        if ((error as {code?: string}).code === 'ENOENT') return id;
+        throw error;
+    }
+}
+
 async function openArchive(vfs: FileSystemsPort) {
     const [files, storage, lifecycle] = await Promise.all([vfs.openFileSystem(workspaceRoot('emails')),
         vfs.openFileSystem('/var/lib'), mailLifecycle(vfs)]);
     const archive = new MailArchive({files, storage, indexPath: '/mail/archive.seq', createOperationId: randomUUID,
+        resolveDownloadId: id => resolveDownloadId(files, id),
+        isReplacement: (id, before, after) => lifecycle.isReplacement(id, before, after),
         hiddenMessages: paths => lifecycle.hidden(paths),
         isHiddenMessageCleanup: path => lifecycle.isHiddenMessageCleanup(path),
         diagnostic: record => {if (record.result === 'failure') log.warn(record.operation, record); else log.info(record.operation, record);}});

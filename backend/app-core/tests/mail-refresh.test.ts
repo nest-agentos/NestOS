@@ -141,3 +141,36 @@ it('exports a stable archive while management cleanup removes already hidden mes
         } finally {spy.mockRestore(); stop();}
     } finally {await f.mail.dispose(); await f.manager.dispose();}
 });
+
+it('keeps an archived download read across replacement, while a new reply returns it to the inbox', async () => {
+    const f = await fixture();
+    try {
+        const query = {downloadIds: [path], followDownload: true};
+        const thread = (await f.mail.queryMail()).threads[0]!;
+        const threads = [{id: thread.id}];
+        await f.mail.setThreadsRead!({threads, read: true});
+        await f.mail.setThreadsArchived!({threads, archived: true});
+        expect((await f.mail.queryMail(query)).downloadView).toBe('archived');
+        await f.queue.publish(path, async () => {await f.files.driver.writeContent(path, message('Updated article'));},
+            {replaceExisting: true, restoreOperationId: randomUUID()});
+        await f.mail.refreshMail();
+        expect(await f.mail.queryMail(query)).toMatchObject({downloadView: 'archived', threads: [{id: thread.id, archived: true, unread: false}]});
+        await f.files.driver.createFile({parentPath: '/reddit', name: 'reply.email', content: message('New reply')});
+        await f.mail.refreshMail();
+        expect(await f.mail.queryMail(query)).toMatchObject({downloadView: 'inbox', threads: [{count: 2, archived: false, unread: true}]});
+    } finally {await f.mail.dispose(); await f.manager.dispose();}
+});
+
+it('resolves a web redirect alias inside the authorized mail archive', async () => {
+    const f = await fixture();
+    const requested = 'a'.repeat(64), actual = 'b'.repeat(64), dir = '/web/example.org';
+    try {
+        await f.files.driver.createFile({parentPath: dir + '/.aliases', name: requested, recursive: true, content: actual});
+        await f.files.driver.createFile({parentPath: dir, name: actual + '.email', content: 'Subject: Article\n\nBody'});
+        await f.mail.refreshMail();
+        const query = {downloadIds: [dir + '/' + requested + '.email'], followDownload: true};
+        const result = await f.mail.queryMail(query);
+        expect(result.threads[0]?.subject).toBe('Article');
+        expect(result.downloadThreads).toEqual([result.threads[0]?.id]);
+    } finally {await f.mail.dispose(); await f.manager.dispose();}
+});
