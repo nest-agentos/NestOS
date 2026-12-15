@@ -186,4 +186,4 @@ ToolConnectionView.verification 是按有效凭据 revision 绑定的最近检�
 
 邮箱手动下载 Reddit 链接会继续获取公开页面中同帖的折叠回复，按评论链接去重后一次发布。可见的续链不可读取或超过归档限制时，操作报告失败并保留原邮件。定时采集仍提取初始页面的讨论。
 
-`reddit.collect` 的最新帖模式可通过个人 Reddit Data API 工具连接按发帖年龄及评论总数筛选。采集包负责分页、筛选和报告覆盖，入选后复用 Sharp Search 正文抓取及原邮件发布端口。配置示例见 [SP Search 定时采集](../../mcp/sp-search/README.md#定时采集)。
+`reddit.collect` 的最新帖模式可通过个人 Reddit Data API 工具连接按发帖年龄及评论总数筛选。采集包负责分页、筛选和报告覆盖，入选后复用 Sharp Search 正文抓取及原邮件发布端口。网页抓取、列表筛选和代理配置见 [SP Search Rust 服务](../../mcp/sp-searchc/README.md)。

@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { releaseDirectory, releasesRoot, verifyRelease } from './httpd-runtime.mjs';
 import { artifact } from '../tools/cells-deployment/artifact.mjs';
+import {acquireBuildLock} from './httpd-build-cache.mjs';
+import {publishedDeb, recordDebChecksum} from './build-retention.mjs';
+import {assertTagAvailable, canRebuild, recordBuildTag} from './build-tags.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const repo = path.join(root, 'tools/fc-server');
@@ -55,8 +58,8 @@ function stageRuntime(stage, destination, build) {
     ].join('\n'), {mode: 0o755});
 }
 
-async function stageRelease(kind, id, destination) {
-    const source = await verify(kind, root, id);
+async function stageRelease(kind, id, destination, staging) {
+    const source = await verify(kind, staging ?? root, id, Boolean(staging));
     const bundled = path.join(destination, 'release', kind, id);
     mkdirSync(path.dirname(bundled), {recursive: true});
     const options = {recursive: true, verbatimSymlinks: true};
@@ -78,7 +81,31 @@ function control(stage, name, version, nodeMajor) {
     ].join('\n'));
 }
 
-async function pack(kind, input, version) {
+function publishPackage(output, temporary, file, kind, version, revision) {
+    const name = 'nestos-' + kind, target = 'deb-' + kind;
+    const unlock = acquireBuildLock(output);
+    try {
+        revision?.check();
+        const tagged = assertTagAvailable(root, target, version, revision?.commit);
+        if (!revision && lstatSync(file,{throwIfNoEntry:false})) throw new Error('DEB_EXISTING_PACKAGE_CONFLICT');
+        const existing = revision && publishedDeb(root,target,version,canRebuild.bind(null,root));
+        if (existing) {
+            console.log(JSON.stringify({operation:'deb.pack', result:'success', package:name, version, file,
+                sha256:existing, reused:true}));
+            return existing;
+        }
+        if (tagged && !canRebuild(root,target,version,hash(temporary)))
+            throw new Error('DEB_VERSION_RETIRED_USE_BUILD_FROM_TAG');
+        renameSync(temporary, file);
+        const sha256 = recordDebChecksum(root,target,version);
+        if (revision) recordBuildTag(root,revision,target,version,{sha256});
+        console.log(JSON.stringify({operation:'deb.pack', result:'success', package:name, version, file, sha256}));
+        return sha256;
+    } finally {unlock();}
+}
+
+export async function pack(kind, input, version, revision, staging) {
+    if (!['httpd','cells','vmm'].includes(kind)) throw new Error('DEB_PACKAGE_TARGET_INVALID');
     if (!/^\d[0-9A-Za-z.+~]*$/.test(version ?? '')) throw new Error('DEB_PACKAGE_VERSION_INVALID');
     if (process.arch !== 'x64') throw new Error('DEB_PACKAGE_ARCH_UNSUPPORTED');
     const name = 'nestos-' + kind;
@@ -91,11 +118,11 @@ async function pack(kind, input, version) {
     try {
         const destination = path.join(stage, installedRoot, name);
         if (kind === 'vmm') stageRuntime(stage, destination, input);
-        else await stageRelease(kind, input, destination);
+        else await stageRelease(kind, input, destination, staging);
         control(stage, name, version, process.versions.node.split('.')[0]);
         execute('dpkg-deb', ['--root-owner-group', '-Zzstd', '--build', stage, temporary]);
-        renameSync(temporary, file);
-        console.log(JSON.stringify({operation: 'deb.pack', result: 'success', package: name, version, file}));
+        execute('dpkg-deb', ['--contents', temporary], {stdio:'ignore'});
+        return publishPackage(output, temporary, file, kind, version, revision);
     } finally {
         rmSync(temporary, {force: true});
         rmSync(stage, {recursive: true, force: true});
@@ -125,12 +152,14 @@ async function importRelease(kind, packageRoot) {
     console.log(JSON.stringify({operation: 'deb.import', result: 'success', kind, id}));
 }
 
-const [action, kind, input, version] = process.argv.slice(2);
-try {
-    if (action === 'pack' && ['httpd', 'cells', 'vmm'].includes(kind) && input) await pack(kind, input, version);
-    else if (action === 'import' && ['httpd', 'cells'].includes(kind)) await importRelease(kind, input);
-    else throw new Error('Usage: deb-release.mjs pack <httpd|cells|vmm> <release-id|vmm-build-directory> <deb-version> | import <httpd|cells> [package-root]');
-} catch (error) {
-    console.error(JSON.stringify({operation: 'deb.' + action, result: 'failed', code: error.code ?? error.message}));
-    process.exitCode = 1;
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+    const [action, kind, input, version] = process.argv.slice(2);
+    try {
+        if (action === 'pack' && ['httpd', 'cells', 'vmm'].includes(kind) && input) await pack(kind, input, version);
+        else if (action === 'import' && ['httpd', 'cells'].includes(kind)) await importRelease(kind, input);
+        else throw new Error('Usage: deb-release.mjs pack <httpd|cells|vmm> <release-id|vmm-build-directory> <deb-version> | import <httpd|cells> [package-root]');
+    } catch (error) {
+        console.error(JSON.stringify({operation: 'deb.' + action, result: 'failed', code: error.code ?? error.message}));
+        process.exitCode = 1;
+    }
 }

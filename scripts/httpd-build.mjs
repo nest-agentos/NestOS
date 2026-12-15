@@ -11,6 +11,9 @@ import state from './local-library-state.mjs';
 import {acquireLibraryLock} from './local-library-lock.mjs';
 import { preparedSnapshot } from './local-library-plan.mjs';
 import {retainUiAssets} from './httpd-ui-assets.mjs';
+import {captureBuildRevision} from './build-source-revision.mjs';
+import {recordBuildTag} from './build-tags.mjs';
+import {pruneBuildBackups} from './build-retention.mjs';
 
 const run = (command, args, cwd, env = process.env) => execFileSync(command, args, {cwd, env, stdio: 'inherit'});
 /** Run a command asynchronously while preserving inherited stdio and exit code errors. */
@@ -233,15 +236,48 @@ function packageChannel(source, staging) {
     for (const file of ['host.mjs', 'build.json']) copyFileSync(path.join(source, 'channel/dist', file), path.join(directory, file));
 }
 
+async function publishRelease(context, id, activate) {
+    const {root, releases, revision, dependencyKey} = context;
+    context.sourceGuard.check();
+    recordBuildTag(root, revision, 'httpd', id, {librarySnapshot:context.snapshot.id});
+    if (activate) activate(id);
+    else markPendingRelease(releases, id);
+    await pruneBuildBackups(root, {target:'httpd', releases, keep:[dependencyKey]});
+    return id;
+}
+
+async function assembleRelease(context, source, staging, id) {
+    const {releases, snapshot, stage, key, commit, dirty, operationId} = context;
+    await Promise.all([
+        deployment(context, source, staging),
+        compile(context, source, staging + '.ui', 'ui'),
+        compile(context, source, staging + '.server', 'server'),
+        compileChannel(context, source),
+    ]);
+    if (context.channel) stage('package-channel', () => packageChannel(source, staging));
+    renameSync(staging + '.ui', path.join(staging, 'dist'));
+    renameSync(staging + '.server', path.join(staging, 'server'));
+    stage('stamp-ui-release', () => stampUiRelease(staging, id));
+    const retained = stage('retain-ui-assets', () => retainUiAssets(releases, staging));
+    console.log(`[HTTPBuild] operationId=${operationId} stage=retain-ui-assets result=retained count=${retained.retained} generations=${retained.generations}`);
+    stage('validate', () => {
+        assertDependencies(path.join(staging, 'node_modules'), staging);
+        run(process.execPath, [path.join(staging, 'server/main.js'), '--help'], staging);
+        context.sourceGuard.check();
+    });
+    const files = ['server', 'dist', ...(context.channel ? ['channel'] : [])].flatMap(folder => treeRecords(staging, folder));
+    writeFileSync(path.join(staging, 'release.json'), JSON.stringify({id, commit, dirty, channelRevision: context.channel, builtAt: new Date().toISOString(),
+        httpAuthProtocol: requiredHttpAuth, buildKey: key, librarySnapshot: snapshot.id, nodeMajor: Number(process.versions.node.split('.')[0]), uiAssets: retained.uiAssets, previousUiAssets: retained.previousUiAssets, files}, null, 2) + '\n');
+    verifyRelease(staging);
+}
+
 async function buildRelease(context, activate) {
-    const {root, releases, snapshot, stage, fingerprint, key, commit, dirty, cache, operationId} = context;
+    const {root, releases, stage, key, commit, dirty, cache, operationId} = context;
     const reused = cache && reuseRelease(releases, key, root, operationId);
     if (reused) {
         stage('validate-reuse', () => run(process.execPath, [path.join(releases, reused, 'server/main.js'), '--help'], path.join(releases, reused)));
-        context.sourceGuard.check();
-        if (activate) activate(reused);
-        else markPendingRelease(releases, reused);
-        console.log(`[HTTPBuild] operationId=${operationId} stage=release cache=hit id=${reused}`); return reused;
+        console.log(`[HTTPBuild] operationId=${operationId} stage=release cache=hit id=${reused}`);
+        return publishRelease(context, reused, activate);
     }
     const id = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '') + '-' + commit.slice(0, 8) + (dirty ? '-dirty' : '');
     const staging = path.join(releases, '.building-' + operationId);
@@ -249,29 +285,9 @@ async function buildRelease(context, activate) {
     let captured;
     try {
         captured = workspace(context);
-        await Promise.all([
-            deployment(context, captured.source, staging),
-            compile(context, captured.source, uiStaging, 'ui'),
-            compile(context, captured.source, serverStaging, 'server'),
-            compileChannel(context, captured.source),
-        ]);
-        if (context.channel) stage('package-channel', () => packageChannel(captured.source, staging));
-        renameSync(uiStaging, path.join(staging, 'dist'));
-        renameSync(serverStaging, path.join(staging, 'server'));
-        stage('stamp-ui-release', () => stampUiRelease(staging, id));
-        const retained = stage('retain-ui-assets', () => retainUiAssets(releases, staging));
-        console.log(`[HTTPBuild] operationId=${operationId} stage=retain-ui-assets result=retained count=${retained.retained} generations=${retained.generations}`);
-        stage('validate', () => {
-            assertDependencies(path.join(staging, 'node_modules'), staging);
-            run(process.execPath, [path.join(staging, 'server/main.js'), '--help'], staging);
-            context.sourceGuard.check();
-        });
-        const files = ['server', 'dist', ...(context.channel ? ['channel'] : [])].flatMap(folder => treeRecords(staging, folder));
-        writeFileSync(path.join(staging, 'release.json'), JSON.stringify({id, commit, dirty, channelRevision: context.channel, builtAt: new Date().toISOString(),
-            httpAuthProtocol: requiredHttpAuth, buildKey: key, librarySnapshot: snapshot.id, nodeMajor: Number(process.versions.node.split('.')[0]), uiAssets: retained.uiAssets, previousUiAssets: retained.previousUiAssets, files}, null, 2) + '\n');
-        verifyRelease(staging);
+        await assembleRelease(context, captured.source, staging, id);
         renameSync(staging, path.join(releases, id));
-        if (activate) activate(id); else markPendingRelease(releases, id);
+        await publishRelease(context, id, activate);
         writeFileSync(path.join(context.cacheDirectory, 'last-release.json'), JSON.stringify({id}));
         return id;
     } finally {
@@ -287,7 +303,8 @@ function stampUiRelease(staging, id) {
     if (!html.includes('</head>')) throw new Error('HTTPD_UI_RELEASE_STAMP_MISSING_HEAD');
     writeFileSync(entry, html.replace('</head>', `<meta name="nestos-http-release" content="${id}">\n</head>`));
 }
-export async function buildHttpRelease(root, {cache = true, activate, releases = path.join(root, 'release/httpd')} = {}) {
+export async function buildHttpRelease(root, {cache = true, activate, revision = captureBuildRevision(root),
+    releases = path.join(root, 'release/httpd')} = {}) {
     const cacheDirectory = path.join(releases, '.build-cache');
     const unlock = acquireBuildLock(cacheDirectory), operationId = randomUUID(), stage = reporter(operationId);
     let unlockLibraries;
@@ -299,15 +316,14 @@ export async function buildHttpRelease(root, {cache = true, activate, releases =
         if (!snapshot) throw new Error('LOCAL_LIBRARIES_SNAPSHOT_REQUIRED: run pnpm lib:build first');
         console.log(`HTTP build libraries: ${snapshot.id}`);
         const inputs = inputsAt(root), sourceGuard = captureSourceGuard(root, inputs), fingerprint = sourceGuard.fingerprint, environment = buildEnvironment();
-        const commit = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: root, encoding: 'utf8'}).trim();
-        const dirty = !!execFileSync('git', ['status', '--porcelain', '--ignore-submodules=none'], {cwd: root, encoding: 'utf8'}).trim();
+        const {head:commit, dirty} = revision;
         const pnpm = execFileSync('pnpm', ['--version'], {cwd: root, encoding: 'utf8'}).trim();
         const dependencyKey = digest(JSON.stringify({format: 2, snapshot: snapshot.id, node: process.version, abi: process.versions.modules,
             platform: process.platform, arch: process.arch, pnpm,
             inputs: sourceFingerprint(root, dependencyInputs(inputs))}));
         const channel = channelRevision(root, inputs);
-        const key = digest(JSON.stringify({fingerprint, dependencyKey, environment, commit, dirty, channel}));
-        return await buildRelease({root, releases, cacheDirectory, snapshot, inputs, fingerprint, environment, dependencyKey, key, channel,
+        const key = digest(JSON.stringify({fingerprint, dependencyKey, environment, commit, dirty, channel, source:revision.commit}));
+        return await buildRelease({root, releases, cacheDirectory, snapshot, inputs, fingerprint, environment, dependencyKey, key, channel, revision,
             cache, stage, sourceGuard, operationId, commit, dirty, env: {...process.env, NESTOS_LIBRARY_DEPLOYMENT: '1'}}, activate);
     }); } finally { try {unlockLibraries?.();} finally {unlock();} }
 }

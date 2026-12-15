@@ -29,12 +29,14 @@ function mainCheckout(directory) {
     return path.resolve(shared) === path.resolve(directory) ? null : shared;
 }
 async function build(args) {
+    const {captureBuildRevision} = await import('./build-source-revision.mjs');
+    const revision = captureBuildRevision(root);
     const shared = args.includes('--share-main') ? mainCheckout(root) : null;
     const directory = shared ? path.join(shared, 'release/httpd') : releases;
     console.log(`[HTTPBuild] stage=plan source=${root} releases=${directory}${shared ? ' shared=main' : ''}`);
     run(process.execPath, [path.join(root, 'scripts/local-libraries.mjs'), 'build'], root,
         shared ? { ...process.env, NESTOS_LIBRARY_SEED_ROOT: shared } : process.env);
-    const id = await buildHttpRelease(root, { cache: !args.includes('--no-cache'), releases: directory,
+    const id = await buildHttpRelease(root, { revision, cache: !args.includes('--no-cache'), releases: directory,
         activate: args.includes('--no-activate') ? undefined : value => activate(value, directory) });
     console.log(`HTTP release ready: ${id}\nStart: ${shared ? `NESTOS_HTTPD_RELEASE_ROOT=${directory} pnpm httpd` : 'pnpm httpd'}\nDevelopment: pnpm httpd:dev`);
     return id;

@@ -29,7 +29,8 @@ process.exit(args.includes(process.env.MATRIX_FAIL) ? 7 : 0);
 test('runs every stage from the repository and isolates CLI crashes', t => {
     const { result, calls } = execute(t);
     assert.equal(result.status, 0, result.stderr);
-    assert.equal(calls.length, 4);
+    assert.equal(calls.length, 5);
+    assert.deepEqual(calls.shift().args, ['test:swarm-benchmark']);
     assert.ok(calls.every(call => call.cwd === root.replace(/\/$/, '')));
     assert.ok(calls[0].args.includes('--workspace-concurrency=1'));
     assert.ok(calls[0].args.includes('!@nestos/cli'));
@@ -44,7 +45,9 @@ test('runs every stage from the repository and isolates CLI crashes', t => {
 test('preserves failing exit status and never starts later stages', t => {
     const { result, calls } = execute(t, '--exclude');
     assert.equal(result.status, 7);
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls[0].args, ['test:swarm-benchmark']);
+    assert.ok(calls[2].args.includes('--exclude'));
     assert.doesNotMatch(result.stdout, /matrix passed/);
 });
 

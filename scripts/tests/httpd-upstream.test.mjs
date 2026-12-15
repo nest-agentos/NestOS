@@ -16,6 +16,7 @@ function fixture(libraryExitCode) {
     writeFileSync(path.join(root, 'scripts/httpd-diagnostics.mjs'), readFileSync(new URL('../httpd-diagnostics.mjs', import.meta.url)));
     writeFileSync(path.join(root, 'scripts/httpd-native-runtime.mjs'), 'export function ensureNativeRuntime() {}');
     writeFileSync(path.join(root, 'scripts/httpd.mjs'), readFileSync(new URL('../httpd.mjs', import.meta.url)));
+    writeFileSync(path.join(root, 'scripts/build-source-revision.mjs'), 'export const captureBuildRevision = () => ({commit:"fixture"});');
     writeFileSync(path.join(root, 'scripts/httpd-runtime.mjs'), `
         export const hostArguments = () => [], hostEnvironment = () => ({}), runtimePaths = () => ({}), runtimeLog = () => ({});
         export const releaseDirectory = (root, id) => root + '/' + id, verifyRelease = () => {}, releasesRoot = root => root + '/release/httpd';
@@ -28,6 +29,7 @@ function fixture(libraryExitCode) {
     writeFileSync(path.join(root, 'scripts/httpd-build.mjs'), `
         import assert from 'node:assert/strict'; import {appendFileSync, readFileSync} from 'node:fs';
         export function buildHttpRelease(root, options) {
+            assert.equal(options.revision.commit, 'fixture');
             assert.equal(readFileSync(root + '/order.txt', 'utf8'), 'libraries\\n');
             appendFileSync(root + '/order.txt', 'http\\n'); options.activate?.('next'); return 'next';
         }

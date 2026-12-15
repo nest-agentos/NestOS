@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 源码联调 | `pnpm dev`、`pnpm cli`、`pnpm httpd:dev` | 验证当前源码。查阅[源码联调与库快照](#源码联调与库快照) |
 | 构建与制品 | `pnpm lib:build [库名]`、`pnpm httpd:build` | 准备独立库和 HTTP 制品。查阅[HTTP 宿主](http-app.md#在-worktree-中验证) |
+| 构建标签与重建 | `pnpm deb:all`、`pnpm build:from-tag <标签> [--verify-only]` | 查看[按标签重建](deb-releases.md#按标签重建)和[构建后清理](deb-releases.md#构建后清理) |
 | 实例与版本 | `pnpm httpd:status`、`pnpm httpd:switch` | 核对运行版本或切换已验证的 release。查阅 [HTTP 宿主](http-app.md) 的 `httpd:switch` 和 `/api/health` |
 | 代码与性能验收 | `pnpm typecheck`、`pnpm docs:check`、`pnpm test:performance [core\|transport\|ui]` | 选取受影响的校验。查阅[性能回归门槛](#性能回归门槛) |
 | 临时进程 | `pnpm temp:run --scope <operation-id> -- <command>` | 在同一有界作用域运行预览与验收。查阅[临时验收进程](#临时验收进程) |

@@ -46,8 +46,8 @@ function snapshotAt(root, value = 'snapshot') {
             ...(item.directory === 'parent' && { dependencies: { '@nestos/core': '1.0.0' }, peerDependencies: { '@nestos/core': '^1.0.0' } }) });
         write(join(staging, 'dist/index.cjs'), item.directory === 'core' ? `module.exports = {value:${JSON.stringify(value)}};` : 'module.exports = require("@nestos/core");');
         write(join(staging, 'dist/style.css'), 'body {}');
-        execFileSync('npm', ['pack', '--ignore-scripts', '--pack-destination', output], { cwd: staging, stdio: 'pipe' });
-        const tarball = readFileSync(join(output, `itookit-${item.directory}-1.0.0.tgz`));
+        const receipt = execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', output], { cwd: staging, stdio: 'pipe' });
+        const tarball = readFileSync(join(output, Object.values(JSON.parse(receipt))[0].filename));
         const sha256 = createHash('sha256').update(tarball).digest('hex'), file = `packages/${item.directory}.tgz`;
         return { ...item, file, sha256, tarball };
     });

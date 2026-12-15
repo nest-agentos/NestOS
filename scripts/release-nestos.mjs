@@ -6,6 +6,8 @@ import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 import {buildHttpRelease} from './httpd-build.mjs';
 import {artifactHash} from './library-artifacts.mjs';
+import {captureBuildRevision} from './build-source-revision.mjs';
+import {recordBuildTag} from './build-tags.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url)), output = path.join(root, 'release/npm-nestos');
 const read = file => JSON.parse(readFileSync(file, 'utf8'));
@@ -25,8 +27,9 @@ function dependencyVersions(release) {
     return result;
 }
 async function prepare() {
+    const revision = captureBuildRevision(root);
     execFileSync('pnpm', ['lib:build'], {cwd: root, stdio: 'inherit'});
-    const id = await buildHttpRelease(root), release = path.join(root, 'release/httpd', id), staging = path.join(output, 'package');
+    const id = await buildHttpRelease(root,{revision}), release = path.join(root, 'release/httpd', id), staging = path.join(output, 'package');
     const template = path.join(root, 'apps/http-app/npm'), manifest = read(path.join(template, 'package.json'));
     manifest.dependencies = dependencyVersions(release);
     rmSync(staging, {recursive: true, force: true}); mkdirSync(staging, {recursive: true});
@@ -37,7 +40,9 @@ async function prepare() {
     chmodSync(path.join(staging, 'bin/nestos.mjs'), 0o755);
     execFileSync('npm', ['pack', '--ignore-scripts', '--pack-destination', output], {cwd: staging, stdio: 'inherit'});
     const tarball = path.join(output, `${manifest.name.replace('@', '').replace('/', '-')}-${manifest.version}.tgz`);
-    writeFileSync(path.join(output, 'artifact.json'), JSON.stringify({name: manifest.name, version: manifest.version, tarball, sha256: artifactHash(tarball), releaseId: id}, null, 2) + '\n');
+    const sha256 = artifactHash(tarball);
+    recordBuildTag(root,revision,'npm',manifest.version + '-' + revision.commit.slice(0,12),{sha256, releaseId:id});
+    writeFileSync(path.join(output, 'artifact.json'), JSON.stringify({name: manifest.name, version: manifest.version, tarball, sha256, releaseId: id}, null, 2) + '\n');
     console.log(`Prepared ${manifest.name}@${manifest.version}: ${tarball}`);
 }
 function publish() {
