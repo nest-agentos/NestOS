@@ -51,6 +51,9 @@ function withQuotaValue(budget: ConversationBudget, snapshot: ConversationSnapsh
 export function conversationBudget(snapshot: ConversationSnapshot): ConversationBudget {
     const quota = snapshot.metrics?.quota && quotaBudget(snapshot.metrics.quota);
     if (quota) return withQuotaValue(quota, snapshot);
+    if (snapshot.supportsMetrics && (!snapshot.metrics || snapshot.metrics.errors?.quota)) {
+        return {kind: 'unknown', label: t('harness.budgetQuota'), value: '—', detail: t('harness.budgetUnknown')};
+    }
     const native = snapshot.metrics?.cost?.amountUsd;
     const host = snapshot.usageUnavailable ? undefined : snapshot.usageEstimate?.estimatedCostUsd;
     const amount = native ?? host;

@@ -40,3 +40,11 @@ it('keeps the official quota and labels per-window USD estimates as session samp
     expect(budget.detail).toContain('72.00');
     expect(budget.detail).toContain('当前会话');
 });
+
+it('does not fall back to USD cost estimates before native metrics load or when quota observation fails', () => {
+    const pending = conversationBudget({...base, supportsMetrics: true, usageEstimate: {currency: 'USD', estimatedCostUsd: 12, complete: true}});
+    expect(pending).toMatchObject({kind: 'unknown', value: '—'});
+    const failed = conversationBudget({...base, supportsMetrics: true, usageEstimate: {currency: 'USD', estimatedCostUsd: 12, complete: true},
+        metrics: {observedAt: 1, errors: {quota: 'QUOTA_UNAVAILABLE'}}});
+    expect(failed).toMatchObject({kind: 'unknown', value: '—'});
+});

@@ -34,7 +34,7 @@ it('shares indicator and dialog requests and reuses cached metrics on subsequent
 it('projects two compact indicators with an exclusive budget and accessible failure details', () => {
     const indicators = nativeComposerIndicators({...base, metrics: {observedAt: 1, contextWindow: {usedTokens: 190000, limitTokens: 200000},
         cost: {amountUsd: 12, kind: 'native-estimate'}, quota: {windows: [{id: 'primary', usedPercent: 95}]}}});
-    expect(indicators).toHaveLength(2); expect(indicators[0].tone).toBe('warning'); expect(indicators[1].label).toBe('额度');
+    expect(indicators).toHaveLength(2); expect(indicators[0].tone).toBe('warning'); expect(indicators[0].compactValue).toBeTruthy(); expect(indicators[1].label).toBe('额度');
     expect(indicators[1].detail).not.toContain('$'); expect(indicators[1].value).toBe('5%');
     const unknown = nativeComposerIndicators({...base, metricsError: {code: 'ETIMEDOUT'}});
     expect(unknown[1].value).toBe('—'); expect(unknown[1].detail).toContain('ETIMEDOUT');
