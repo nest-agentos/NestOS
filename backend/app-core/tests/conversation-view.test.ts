@@ -104,3 +104,24 @@ it('publishes queue admission and restored availability before a slow history re
  Object.assign(state,{canSend:true,active:false});emit();expect(view.snapshot().canSend).toBe(true);
  finish(state);await refreshing;stop();
 });
+
+it('updates observedAt silently on unchanged periodic refreshes without broadcasting to listeners', async () => {
+    const {source, view, state} = setup(), changed = vi.fn();
+    Object.assign(state, {observation: {execution: 'running', observedAt: 1000, stale: false, source: 'history'}});
+    await view.read();
+    const stop = view.subscribe(changed);
+    source.refresh.mockImplementationOnce(async () => {
+        Object.assign(state, {observation: {execution: 'running', observedAt: 16_000, stale: false, source: 'history'}});
+        return state;
+    });
+    await view.refresh();
+    expect(view.snapshot().observation?.observedAt).toBe(16_000);
+    expect(changed).not.toHaveBeenCalled();
+    source.refresh.mockImplementationOnce(async () => {
+        Object.assign(state, {observation: {execution: 'running', observedAt: 31_000, stale: true, source: 'history'}});
+        return state;
+    });
+    await view.refresh();
+    expect(changed).toHaveBeenCalledOnce();
+    stop();
+});

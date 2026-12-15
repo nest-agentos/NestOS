@@ -129,10 +129,12 @@ class ConversationView {
         this.tail = work.catch(() => {}); return work;
     }
     private update(): void {
-        const next = immutableData(this.current, this.project(this.source.snapshot()));
-        if (next === this.current) return;
-        const activityChanged = this.isActive(this.current) !== this.isActive(next);
+        const previous = this.current;
+        const next = immutableData(previous, this.project(this.source.snapshot()));
+        if (next === previous) return;
         this.current = next;
+        if (onlyObservedAtChanged(previous, next)) return;
+        const activityChanged = this.isActive(previous) !== this.isActive(next);
         ++this.diagnosticRevision;
         if (activityChanged) this.activityChanged?.();
         if (activityChanged) {clearTimeout(this.timer); this.timer = undefined;}
@@ -183,4 +185,13 @@ function immutableData<T>(previous: T | undefined, next: T): T {
     for (const [key, value] of Object.entries(next)) result[key] = immutableData(before[key], value);
     return (previous && typeof previous === 'object' && !Array.isArray(previous) && Object.keys(before).length === Object.keys(result).length && Object.keys(result).every(key => Object.hasOwn(before, key) && before[key] === result[key])
         ? previous : Object.freeze(result)) as T;
+}
+function sameExcept<T extends object>(previous: T, next: T, ignored: keyof T): boolean {
+    const keys = Object.keys(next) as (keyof T)[];
+    if (keys.length !== Object.keys(previous).length) return false;
+    return keys.every(key => key === ignored || Object.hasOwn(previous, key) && previous[key] === next[key]);
+}
+function onlyObservedAtChanged(previous: ProjectConversationSnapshot, next: ProjectConversationSnapshot): boolean {
+    if (!previous.observation || !next.observation || previous.observation === next.observation) return false;
+    return sameExcept(previous, next, 'observation') && sameExcept(previous.observation, next.observation, 'observedAt');
 }
