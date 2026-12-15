@@ -12,8 +12,10 @@ export async function folderSessionSummaries(repository: ISessionRepository, fol
     return items;
 }
 
-export function sessionFamilies(sessions: SessionSummary[]) {
-    const roots = sessionFamilyRoots(sessions), groups = new Map<string, SessionSummary[]>();
+type FamilyMember = {id: string; folder?: string | null; parentSessionId?: string | null};
+
+export function sessionFamilies<T extends FamilyMember>(sessions: T[]) {
+    const roots = sessionFamilyRoots(sessions), groups = new Map<string, T[]>();
     for (const session of sessions) {
         const id = roots.get(session.id)!;
         const group = groups.get(id) ?? [];
@@ -23,7 +25,7 @@ export function sessionFamilies(sessions: SessionSummary[]) {
 }
 
 /** A damaged relation remains reachable as a root instead of disappearing from navigation. */
-export function sessionFamilyRoots(sessions: SessionSummary[]): Map<string, string> {
+export function sessionFamilyRoots(sessions: FamilyMember[]): Map<string, string> {
     const byId = new Map(sessions.map(item => [item.id, item]));
     const roots = new Map<string, string>();
     for (const session of sessions) {

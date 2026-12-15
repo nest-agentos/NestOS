@@ -92,7 +92,7 @@ import { ViewLoad, ViewLoadCancelled, LatestViewLoad } from '../lifecycle/view-l
 import { SubscriptionScope } from '../lifecycle/subscription-scope';
 import { archiveTarget } from './archive-targets';
 import { chooseArchive, downloadArchive } from '../files/archive-transfer';
-import { SessionFamilyActions } from './SessionFamilyActions';
+import { SessionFamilyActions, sessionDisplayPath } from './SessionFamilyActions';
 import {bindDirectoryPaste} from './directory-paste';
 import {pickProjectFiles, uploadBatch} from './project-upload';
 import { buildRenamedFilename, createModuleLogger, formatDefaultFileTitle, randomUUID, t, traceBoot } from '@nestos/common';
@@ -269,7 +269,7 @@ interface RetainedEditor {
     active: string | null; branch?: string; cancel?: () => void; lease?: EditorLease;
     skills?: { sessionId: string; path: string };
     draftPath?: string;
-    draft?: {id: string; projectId: string; remote?: import('@nestos/llm-ui-adapter/contracts').ConversationControls};
+    draft?: {id: string; projectId: string; remote?: import('@nestos/app-contracts/services').ProjectConversationPort};
 }
 
 /** vfs-ui owns the sidebar; this host owns business views and their file leases. */
@@ -444,7 +444,10 @@ export class SessionWorkbench implements WorkspaceController {
         if (!options.factory && !options.createFactory) throw new Error('Session workspace requires an editor factory');
         if (options.factory) this.factory = options.factory;
         this.createFactory = options.createFactory;
-        this.onSelect = options.onSelect;
+        this.onSelect = (resource, mode) => {
+            this.tagDrawer?.setActiveSession(this.tabs.current?.failed ? undefined : initialSessionId(resource));
+            options.onSelect(resource, mode);
+        };
         this.onBeforeNavigate = options.onBeforeNavigate;
         this.hostContext = options.hostContext; this.digitalTwin = options.digitalTwin;
         this.kernel = options.kernel;
@@ -1750,6 +1753,7 @@ export class SessionWorkbench implements WorkspaceController {
                     const connectionName = prepared ? prepared.connection?.name : connectionId && mounts.connectionName(connectionId);
                     const serverName = connectionName ?? project.displayName ?? project.name;
                     remoteEditor = await this.factory(mount, {conversation: controls, conversationInitial: prepared, signal: load.signal,
+                        conversationPath: id => sessionDisplayPath(remoteSessionPath(target.folder, target.profileId, id, target.archived), project.project.id),
                         onConversationTitle: title => {if (this.tabs.get(tabId) === tab && !load.signal.aborted) this.tabs.title(tabId, title);},
                         mountMoreMenu: target.nativeSessionId ? container => this.mountNativeSessionMenu(container, tab, target, project) : undefined,
                         conversationSource: {kind: controls.kind, label: harnessPresentation(controls.kind, target.profileId).label},
@@ -1781,7 +1785,7 @@ export class SessionWorkbench implements WorkspaceController {
                             ...(connectionId && {agentId: 'remote:' + JSON.stringify([connectionId, target.profileId])})}});
                     load.check(); this.editor = remoteEditor;
                 } catch (error) { if (remoteEditor) await remoteEditor.destroy(); else await controls.close(); throw error; }
-                this.tabs.setIcon(tabId, ENTITY_ICONS.remoteSession);
+                this.tabs.setIcon(tabId, harnessPresentation(controls.kind, target.profileId).icon);
                 this.remoteStatus.attach(tabId, project.project.id);
                 this.tabs.title(tabId, target.draft ? t('harness.create') : harnessSessionDisplayTitle(controls.snapshot()));
                 this.active = path; this.activeBranch = undefined; this.onSelect(path);
@@ -2205,7 +2209,7 @@ export class SessionWorkbench implements WorkspaceController {
             breadcrumbs, openDirectory,
             entries: this.directoryRows(nodes, project, rooms),
             compactActivity: conversationList ? {icon: ACTION_ICONS.clock} : undefined,
-            collapseGroups: conversationList,
+            collapseGroups: conversationList || target.kind === 'remote' || target.kind === 'folder',
             compactToolbar: target.kind === 'project-conversations',
             pageSize: target.kind === 'project-conversations' || target.kind === 'remote' ? false : undefined,
             filterControls: conversationList && project ? this.archiveListControls(project, archiveSelected, scopes?.element) : scopes?.element,
@@ -2658,7 +2662,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private revealSessionFamily(id: string, rows: readonly VFSNodeUI[]): void {
         const parents = visibleSessionParents(rows.map(row => ({id: row.id, custom: row.metadata.custom})));
-        const first = [...parents.values()].includes(id) ? id : parents.get(id);
+        const first = parents.get(id);
         for (let parent = first; parent; parent = parents.get(parent)) {
             this.sidebarUI?.setProjectedExpanded(parent);
         }
@@ -3607,7 +3611,7 @@ export class SessionWorkbench implements WorkspaceController {
         const closeCards=api && mountSessionRunCards(tab.panel,api,{sessionId,branch},
             (run,id)=>void this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID,run,id)).catch(e=>this.report(e)),active);
         const dock=mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error),
-            {isActive:active});
+            {isActive:active,branch});
         return ()=>{closeCards?.();dock.close();};
     }
 
@@ -3962,9 +3966,12 @@ export class SessionWorkbench implements WorkspaceController {
         let displayedTitle = manifest.title;
         if (root) await this.refreshRootAccess();
         return {signal, filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
-            mountMoreMenu: root && (this.management?.mcpGrants || this.management?.canOperate && this.backend.roomChains && this.backend.changeRoomChain)
-                ? container => this.mountManagementMenu(container, id, branch ?? manifest.currentBranch ?? 'main', displayedTitle)
-                : !root && this.familyActions ? container => this.familyActions!.mount(container, manifest) : undefined,
+            mountMoreMenu: container => {
+                const releaseInfo = this.familyActions?.mount(container, manifest, project?.project.id, root);
+                const releaseManagement = root && this.management
+                    ? this.mountManagementMenu(container, id, branch ?? manifest.currentBranch ?? 'main', displayedTitle) : undefined;
+                return () => { releaseInfo?.(); releaseManagement?.(); };
+            },
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
             onConversationTitle: title => {
                 for (const tab of this.tabs.values()) if (tab.conversationId === id) this.tabs.title(tab.id, title);
@@ -4029,6 +4036,7 @@ export class SessionWorkbench implements WorkspaceController {
         let editor: IEditor | undefined;
         try {
             editor = await (request.createEditor ?? this.factory)(request.container, {signal, conversation: controls,
+                conversationPath: id => sessionDisplayPath(remoteSessionPath(project.path, profileId, id), project.project.id),
                 conversationSource: {kind: controls.kind, label: harnessPresentation(controls.kind, profileId).label},
                 title: `${remote.connectionName(connectionId!) ?? project.displayName ?? project.name} · ${controls.kind} · ${profileId}`, initialInputState: {agentId: request.agentId},
                 onStartConversationDraft: input => this.startSessionDraft(folderBrowserPath(project.path), input),
@@ -4061,8 +4069,8 @@ export class SessionWorkbench implements WorkspaceController {
     private applyDraftPromotion(tab: WorkbenchTab<RetainedEditor>, project: ProjectFolder | undefined, event: ProjectDraftPromotion, path: string, title: string) {
         const value = tab.value!, finish = this.presentationState?.begin?.() ?? this.uiPersistence?.begin?.();
         try {
-            this.tabs.rename(tab.id, path, title); this.tabs.setIcon(path, event.remote ? ENTITY_ICONS.remoteSession : ENTITY_ICONS.chat);
-            value.active = path; value.branch = event.remote ? undefined : 'main'; value.draft = undefined;
+            this.tabs.rename(tab.id, path, title); this.tabs.setIcon(path, event.remote ? harnessPresentation(value.draft?.remote?.kind ?? event.remote.profileId).icon : ENTITY_ICONS.chat);
+            value.active = path; value.branch = event.remote ? undefined : 'main'; value.draft = undefined; value.draftPath = undefined;
             const mount = tab.panel.querySelector<HTMLElement>('.session-editor-mount')!;
             const confirming = value.editor?.commands.confirmDraft?.((createEditor?: EditorFactory) => event.remote
                 ? this.prepareRemoteDraft(tab, project!, event.draftId, {container: mount, createEditor,

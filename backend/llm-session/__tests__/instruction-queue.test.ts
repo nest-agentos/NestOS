@@ -23,7 +23,7 @@ it('assigns Invocation identity in the durable claim and preserves it during rec
     expect((await f.queues.view('s')).items[0].invocation).toBeUndefined();
     f.ports.submit = vi.fn(async (_id, item) => {
         expect(item.invocation?.invocationId).toMatch(/^[0-9A-HJKMNP-TV-Z]{26}$/);
-        expect((await f.store.read('s')).items[0]).toMatchObject({state: 'dispatching', invocation: item.invocation});
+        expect((await f.store.read('s')).items[0]).toMatchObject({state: 'dispatching', dispatchedAt: expect.any(Number), invocation: item.invocation});
         return 'run';
     });
     f.setReady(true); f.queues.wake('s'); await vi.waitFor(() => expect(f.ports.submit).toHaveBeenCalledOnce());
@@ -316,7 +316,7 @@ it('checks an active original request without resubmission and preserves pending
     queue = await f.queues.edit('s', {action: 'stop', id: 'original', expectedRevision: queue.revision});
     expect(queue.items[0].observation?.stopping).toBe(true); expect(queue.items).toHaveLength(2);
     await expect(f.queues.edit('s', {action: 'check', id: 'original', expectedRevision: queue.revision - 1})).rejects.toMatchObject({code: 'QUEUE_CONFLICT'});
-    f.ports.recover = vi.fn(async () => 'failed');
+    f.ports.recover = vi.fn(async () => 'cancelled' as const);
     queue = await f.queues.edit('s', {action: 'check', id: 'original', expectedRevision: queue.revision});
     expect(queue.items.map(item => item.id)).toEqual(['later']); expect(queue.paused).toBe(true); expect(f.submit).toHaveBeenCalledOnce();
     f.setReady(true); await f.queues.edit('s', {action: 'resume', expectedRevision: queue.revision});
@@ -369,7 +369,7 @@ it('ignores stale failure and completion signals for unclaimed instructions', as
     expect(await f.store.read('s')).toMatchObject({revision: 1, paused: false, items: [{id: 'pending', state: 'pending'}]});
 });
 
-it.each(['completed', 'uncertain'] as const)('reconciles the original claim after a failed settlement read (%s)', async outcome => {
+it.each(['completed', 'failed', 'uncertain'] as const)('reconciles the original claim after a failed settlement read (%s)', async outcome => {
     const f = await fixture(); f.setReady(true);
     await f.queues.enqueue('s', input('original'));
     await f.queues.enqueue('s', input('next'));
@@ -385,7 +385,7 @@ it.each(['completed', 'uncertain'] as const)('reconciles the original claim afte
     expect(f.ports.recover).toHaveBeenCalledOnce();
     expect(f.ports.recover).toHaveBeenCalledWith('s', expect.objectContaining({id: 'original', invocation}));
     const queue = await f.store.read('s');
-    if (outcome === 'completed') {
+    if (outcome !== 'uncertain') {
         expect(f.submit).toHaveBeenCalledTimes(2);
         expect(f.submit).toHaveBeenLastCalledWith('s', expect.objectContaining({id: 'next'}));
         expect(queue.items).toMatchObject([{id: 'next', state: 'dispatching'}]);
@@ -416,4 +416,27 @@ it('keeps the durable acceptance when another owner pauses before the claim', as
     await f.queues.whenIdle();
     expect(await f.store.read('s')).toMatchObject({revision: 2, paused: true, items: [{id: 'pause-race', state: 'pending'}]});
     expect(f.submit).not.toHaveBeenCalled();
+});
+
+it.each([true, false])('continues after a confirmed tool failure unless manually paused (%s)', async paused => {
+    const f = await fixture(); f.setReady(true);
+    await f.queues.enqueue('s', input('mail'));
+    await f.queues.enqueue('s', input('next'));
+    if (paused) await f.queues.edit('s', {action: 'pause', expectedRevision: (await f.queues.view('s')).revision});
+    f.ports.recover = async () => 'failed';
+    f.setReady(true); f.queues.settled('s', 'failed', 'mail'); await f.queues.whenIdle();
+    expect(await f.queues.view('s')).toMatchObject({paused, items: [{id: 'next', state: paused ? 'pending' : 'dispatching'}]});
+    await f.queues.enqueue('s', input('later'));
+    expect(f.submit.mock.calls.map(([, item]) => (item as {id: string}).id)).toEqual(paused ? ['mail'] : ['mail', 'next']);
+});
+
+it('resumes a legacy failure pause on a new message, never on a duplicate', async () => {
+    const f = await fixture(); await f.queues.enqueue('s', input('waiting'));
+    await f.store.write({...await f.store.read('s'), paused: true, reason: 'failed'});
+    f.setReady(true); await f.queues.enqueue('s', input('waiting'));
+    expect(f.submit).not.toHaveBeenCalled();
+    await f.queues.enqueue('s', input('new'));
+    expect(await f.queues.view('s')).toMatchObject({paused: false, items: [
+        {id: 'waiting', state: 'dispatching'}, {id: 'new', state: 'pending'}]});
+    expect(f.submit).toHaveBeenCalledOnce();
 });

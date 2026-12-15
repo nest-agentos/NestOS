@@ -25,7 +25,8 @@ export async function readRecentNativeProjectSessions(projects: LocalApplication
         return {
             sessions: page.nodes.map(row => ({path: row.path, title: String(row.metadata.title ?? row.name), projectId: project.project.id,
                 createdAt: row.createdAt > 0 ? row.createdAt : undefined,
-                ...rowPhase(row, 'remote'), harnessLabel: typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined})),
+                ...rowPhase(row, 'remote'), ...(typeof row.metadata.harnessKind === 'string' && {harnessKind: row.metadata.harnessKind}),
+                harnessLabel: typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined})),
             failures: page.errors.map(({error}) => ({projectId: project.project.id,
                 code: signal.aborted ? 'ETIMEDOUT' : recentSessionErrorCode(error)})),
             hasMore: page.hasMore,
@@ -111,6 +112,7 @@ async function readProject(services: LocalApplicationServices, fs: IFileSystem, 
             const harnessLabel = target.kind === 'remote' && typeof row.metadata.harnessLabel === 'string' ? row.metadata.harnessLabel : undefined;
             return [{path, title: String(row.metadata.title ?? row.name), projectId, activityAt,
                 ...(row.createdAt > 0 ? {createdAt: row.createdAt} : {}),
+                ...(target.kind === 'remote' && typeof row.metadata.harnessKind === 'string' && {harnessKind: row.metadata.harnessKind}),
                 ...(phase ? {phase} : {}), ...(harnessLabel ? {harnessLabel} : {})}];
         });
         const partial = rows.some(row => row.metadata._disabled);

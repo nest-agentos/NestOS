@@ -30,3 +30,8 @@ it('recovers a committed submission from its exact terminal task without resendi
     expect(execute).not.toHaveBeenCalled();
     expect(logger).toHaveBeenCalledWith(expect.objectContaining({operationId:'r',stage:'terminal-submission',result:'success'}));
 });
+
+it('distinguishes settled cancellation from execution failure', async () => {
+    const f = fixture(); f.task.exit = {status: 'cancelled'} as never;
+    expect(await f.run()).toBe('cancelled');
+});

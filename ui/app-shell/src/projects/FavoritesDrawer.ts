@@ -1,4 +1,4 @@
-import {ACTION_ICONS, ENTITY_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, ENTITY_ICONS, createModuleLogger, harnessPresentation, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {folderBrowserPath} from '@nestos/app-contracts';
 import type {ProjectFavorite, ProjectNavigationFavorites, ProjectService} from '@nestos/app-contracts/services';
 import {FavoritesSection, type FavoriteRow, type FavoriteShortcut} from '@nestos/vfs-ui';
@@ -88,7 +88,7 @@ export class FavoritesDrawer {
     private entry(project: ProjectNavigationFavorites, favorite: ProjectFavorite): FavoriteShortcut {
         const target = favorite.target;
         const iconHTML = target.kind === 'file' ? fileTypeIcon(target.path, target.nodeType === 'directory')
-            : target.kind === 'remote-session' ? ENTITY_ICONS.remoteSession : ENTITY_ICONS.chat;
+            : target.kind === 'remote-session' ? harnessPresentation(target.profileId).icon : ENTITY_ICONS.chat;
         const fullPath = target.kind === 'file' ? displayRelativePath(target.path) : '';
         return {
             title: favorite.title, context: project.projectName, iconHTML,

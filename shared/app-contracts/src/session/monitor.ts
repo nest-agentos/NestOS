@@ -42,6 +42,7 @@ export interface SessionMonitorPage {
 export type SessionMonitorResult = {sessionId: string} & ({page: SessionMonitorPage} | {code: string});
 
 export interface RecentProjectSession {
+    harnessKind?: string;
     path: string;
     title: string;
     projectId: string;

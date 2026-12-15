@@ -70,6 +70,7 @@ function validateQueue(value: StoredInstructionQueue & {schemaVersion?: number},
         if (!item || typeof item.id !== 'string' || !/^[\w-]{1,128}$/.test(item.id) || ids.has(item.id)
             || !['pending', 'dispatching', 'failed', 'uncertain'].includes(item.state) || typeof item.text !== 'string'
             || typeof item.branch !== 'string' || typeof item.agentId !== 'string' || !Number.isFinite(item.createdAt)
+            || item.dispatchedAt !== undefined && !Number.isFinite(item.dispatchedAt)
             || item.submissionDigest !== undefined && !/^[a-f0-9]{64}$/.test(item.submissionDigest)
             || !Array.isArray(item.files) || item.files.some(file => !file || typeof file.name !== 'string' || typeof file.type !== 'string'
                 || file.content !== undefined && !isAttachmentContentIdentity(file.content))) invalid();

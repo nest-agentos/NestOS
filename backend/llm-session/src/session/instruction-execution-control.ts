@@ -9,7 +9,7 @@ export async function inspectQueuedExecution(kernel: Kernel, repository: ISessio
     let task = await originalTask(kernel, repository, sessionId, item);
     if (!task) {
         if (stop) throw Object.assign(new Error('QUEUE_HISTORY_INCOMPLETE'), {code: 'QUEUE_HISTORY_INCOMPLETE'});
-        return {lastProgressAt: item.createdAt};
+        return {lastProgressAt: item.dispatchedAt ?? item.createdAt};
     }
     let receipt: Awaited<ReturnType<typeof stopReceipt>>;
     try {receipt = await stopReceipt(kernel, sessionId, task, item.id, stop);}
@@ -18,7 +18,8 @@ export async function inspectQueuedExecution(kernel: Kernel, repository: ISessio
     const activity = await kernel.sessionActivity(sessionId);
     const effect = Object.values(task.effects).find(effect => effect.status === 'indeterminate');
     const code = effect ? effect.error?.code ?? 'QUEUE_EXECUTION_INDETERMINATE' : task.status === 'blocked' ? 'QUEUE_EXECUTION_BLOCKED' : undefined;
-    return {lastProgressAt: activity.lastActivityAt ?? item.createdAt, ...(code ? {code} : {}),
+    const lastProgressAt = Math.max(item.dispatchedAt ?? item.createdAt, task.updatedAt ?? 0, activity.lastActivityAt ?? 0);
+    return {lastProgressAt, ...(code ? {code} : {}),
         ...(receipt && (!taskStat(task).settled || (await kernel.listSessionTasks(sessionId))
             .some(row => row.rootTaskId === task.rootTaskId && !taskStat(row).settled)) ? {stopping: true} : {})};
 }

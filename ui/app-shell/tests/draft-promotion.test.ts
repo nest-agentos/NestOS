@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import {afterEach, expect, it, vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {createApplicationRuntime} from '@nestos/app-core';
@@ -35,7 +36,9 @@ async function setup(observed = false) {
     const factory = createLLMFactory(services.agentService, {sessionRepository: services.sessionRepository, sessionManager: services.sessionManager, commandBus: services.commandBus});
     const openDraft = observed ? vi.spyOn(backend, 'openProjectDraft') : undefined;
     const workbench = new SessionWorkbench({sidebar, container: main, backend, opening: startup?.opening, repository: services.sessionRepository,
-        files: services.sessionFiles, projects: services.projects, kernel: services.kernel.kernel, factory, fileFactory: factory, onSelect() {}});
+        files: services.sessionFiles, projects: services.projects, kernel: services.kernel.kernel, factory, fileFactory: factory, onSelect(resource, mode) {
+            if (mode === 'replace') history.replaceState(null, '', workbenchHash(workbench.resourceRoute(resource) ?? resource, workbench.projectIdForResource(resource)));
+        }});
     cleanup.push(() => workbench.destroy()); await workbench.start();
     projection?.finishHydration();
     if (observed) {
@@ -76,6 +79,8 @@ it('promotes a local UUID in place and leaves later typing, focus and sibling ta
     wrapper.setText('Next message');
     textarea.focus(); textarea.setSelectionRange(3, 3); finish(); await sending;
     await vi.waitFor(() => expect(f.workbench.getActiveResourceId()).toContain(composer.id));
+    expect(location.hash).toBe(`#/workbench/${f.project.project.id}/session/${composer.id}?branch=main`);
+    expect(f.workbench.resourceRoute(composer.id!)).toBeUndefined();
     expect(shell.editor).toBe(wrapper); expect(shell.tabs.current).toBe(tab); expect(tab.panel.querySelector('.session-editor-mount')).toBe(mount);
     expect(mount.querySelector('.llm-chat__input')).toBe(textarea); expect(mount.querySelector('.llm-chat__history')).toBe(history);
     expect(textarea.value).toBe('Next message'); expect(document.activeElement).toBe(textarea); expect(textarea.selectionStart).toBe(3);
@@ -370,3 +375,45 @@ it('preserves unsaved draft input in the recovery checkpoint without retrying a 
     await expect(f.workbench.destroy()).resolves.toBeUndefined();
     expect(save).toHaveBeenCalledOnce();
 });
+
+function holdFirstReply() {
+    let release!: () => void, calls = 0;
+    const hold = new Promise<void>(resolve => {release = resolve;});
+    vi.stubGlobal('fetch', async () => {
+        const index = ++calls;
+        if (index === 1) await hold;
+        return new Response('data: ' + JSON.stringify({id: 'reply-' + index, model: 'test-model',
+            choices: [{index: 0, delta: {role: 'assistant', content: 'Answer number ' + index}, finish_reason: 'stop'}]})
+            + '\n\ndata: [DONE]\n\n', {headers: {'content-type': 'text/event-stream'}});
+    });
+    return {release, calls: () => calls};
+}
+
+it('shows a queued prompt while the previous answer is running and delivers both replies without reload', async () => {
+    const f = await setup(true), panel = (f.workbench as any).tabs.current.panel as HTMLElement;
+    const {release, calls} = holdFirstReply();
+    const send = async (text: string) => {
+        const input = panel.querySelector<HTMLTextAreaElement>('.llm-chat__input')!;
+        input.value = text; input.dispatchEvent(new Event('input', {bubbles: true}));
+        const button = panel.querySelector<HTMLButtonElement>('.llm-chat__composer button[type=submit]')!;
+        await vi.waitFor(() => expect(button.disabled).toBe(false));
+        button.click();
+    };
+    try {
+        await send('First prompt');
+        await vi.waitFor(() => expect(calls()).toBe(1), {timeout: 5000});
+        await vi.waitFor(() => expect(location.hash).toContain('/session/'));
+        await send('Queued question');
+        await vi.waitFor(() => expect(panel.querySelectorAll('li[data-instruction]')).toHaveLength(2), {timeout: 4000});
+        const progress = panel.querySelector<HTMLElement>('.session-queue-progress')!;
+        expect(progress.hidden).toBe(false);
+        expect(progress.textContent).toBe('正在执行 1 条，另有 1 条排队');
+        panel.querySelector<HTMLButtonElement>('.llm-instruction-queue__toggle')!.click();
+        expect(panel.querySelector('.llm-instruction-queue__body')?.hasAttribute('hidden')).toBe(false);
+        expect(panel.querySelector('[data-state=pending][data-instruction]')?.textContent).toContain('Queued question');
+        expect(calls()).toBe(1);
+    } finally {release();}
+    await vi.waitFor(() => expect(panel.querySelector('.llm-chat__history')?.textContent).toContain('Answer number 2'), {timeout: 8000});
+    expect(calls()).toBe(2);
+    expect(panel.querySelector('.session-queue-progress')?.hasAttribute('hidden')).toBe(true);
+}, 20000);

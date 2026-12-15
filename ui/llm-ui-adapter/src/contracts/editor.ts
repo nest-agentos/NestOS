@@ -10,6 +10,7 @@ export interface ChatEditorOptions<TSubmission = unknown, TInitial = unknown> ex
     /** Whether the host delegates execution-mode selection to this editor. */
     allowExecutionModeSelection?: boolean;
     conversation?: ConversationControls;
+    conversationPath?(sessionId: string): string;
     conversationInitial?: Pick<import('@nestos/app-contracts/services').PreparedConversation, 'draft' | 'models' | 'commands' | 'issues' | 'deferredMetadata'>;
     remoteAgents?: RemoteAgentControls;
     /** A project draft remains separate from history until its first accepted submission. */

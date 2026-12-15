@@ -9,10 +9,11 @@ import type { ProjectService } from '@nestos/app-contracts/services';
 import { reportRemoteFailure } from '../projects/remote-diagnostics';
 import { remoteSessionPath, resolveBrowserTarget, type BrowserTarget } from './browser-routes';
 import type { ProjectRemoteMount } from '../projects/remote-mounts';
-import type { ConversationSource } from '../projects/conversation-page';
+import {sessionFamilies} from '../projects/session-family';
+import {compareConversations, type ConversationSource} from '../projects/conversation-page';
 import {nativeSessionDeletion} from './native-session-delete-policy';
 type Target = Extract<BrowserTarget, {kind: 'remote'}>;
-interface TimelineOptions {includeControls?: boolean; signal?: AbortSignal; archived?: boolean; hidden?: ReadonlySet<string>}
+interface TimelineOptions {groupFamilies?: boolean; includeControls?: boolean; signal?: AbortSignal; archived?: boolean; hidden?: ReadonlySet<string>}
 
 /** Only a complete project root binding can expose native conversation profiles. */
 export function remoteSessionRootPath(project: SessionFolder, mounts: readonly ProjectRemoteMount[]): string | undefined {
@@ -84,13 +85,14 @@ export class RemoteSessionProjection {
     }
     private async timelinePage(client: HarnessClient, project: SessionFolder & {project: {id: string}},
         root: ProjectRemoteMount, profile: HarnessProfile, cursor: string | undefined,
-        {limit, includeControls = true, signal, archived = false, hidden}: TimelineOptions & {limit: number}) {
+        {limit, includeControls = true, signal, archived = false, hidden, groupFamilies}: TimelineOptions & {limit: number}) {
         try {
             const page = await client.list(profile.id, {cursor, limit, ...(archived ? {archived: true} : {})}, {timeoutMs: 3000, signal});
             const visible = page.sessions.filter(session => !hidden?.has(archivedSessionDeletionKey(profile.id, session.id)));
-            return {nodes: visible.map(session => this.sourced(this.sessionNode(remoteSessionPath(project.path, profile.id, session.id, archived), session,
+            const nodes = visible.map(session => this.sourced(this.sessionNode(remoteSessionPath(project.path, profile.id, session.id, archived), session,
                 includeControls && this.favorite(project.project.id, root, profile.id, session.id),
-                includeControls ? this.management(profile, root, session, archived) : undefined), profile)), nextCursor: page.nextCursor ?? undefined};
+                includeControls ? this.management(profile, root, session, archived) : undefined), profile));
+            return {nodes: groupFamilies ? groupNativePage(visible, nodes) : nodes, nextCursor: page.nextCursor ?? undefined};
         } catch (error) {reportRemoteFailure(error, {stage: 'session-list', projectId: project.project.id, profileId: profile.id}); throw error;}
     }
     async list(path: string, target: Target): Promise<FSNode[]> {
@@ -149,4 +151,18 @@ export class RemoteSessionProjection {
         return !!root.serverId && !!root.connectionId && !!root.serverProjectId && !!this.projects?.favorites.has(projectId,
             {kind: 'remote-session', connectionId: root.connectionId, serverId: root.serverId, serverProjectId: root.serverProjectId, profileId, sessionId});
     }
+}
+
+
+/** Keep one authorized profile page together before merging it with other sources. */
+function groupNativePage(sessions: HarnessSession[], nodes: FSNode[]): FSNode[] {
+    const members = sessions.map((session, index) => ({id: session.id, node: nodes[index]!,
+        parentSessionId: session.subagent?.parentSessionId || session.parentSessionId}));
+    return [...sessionFamilies(members)].map(([id, family]) => {
+        const root = family.find(member => member.id === id)!.node;
+        if (family.length === 1) return root;
+        const familyChildren = family.filter(member => member.id !== id).map(member => member.node);
+        const modifiedAt = Math.max(root.modifiedAt, ...familyChildren.map(child => child.modifiedAt));
+        return {...root, modifiedAt, metadata: {...root.metadata, familyChildren}};
+    }).sort(compareConversations);
 }

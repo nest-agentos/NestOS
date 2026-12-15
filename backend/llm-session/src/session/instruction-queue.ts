@@ -1,3 +1,4 @@
+import type { InstructionOutcome } from './instruction-round-recovery';
 import { KernelError, KernelErrorCode } from '@nestos/durable-kernel';
 import {attachmentMetadata} from '../contracts/chat';
 import {identifyRuntimeAttachments} from './attachment-integrity';
@@ -16,7 +17,7 @@ export interface InstructionQueuePorts {
     branch(sessionId: string): Promise<string>;
     ready(sessionId: string): Promise<boolean>;
     submit(sessionId: string, item: SessionInstruction): Promise<string>;
-    recover(sessionId: string, item: SessionInstruction): Promise<'running' | 'completed' | 'failed' | 'uncertain'>;
+    recover(sessionId: string, item: SessionInstruction): Promise<InstructionOutcome>;
     inspect?(sessionId: string, item: SessionInstruction, stop: boolean): Promise<SessionInstruction['observation']>;
     mark?(sessionId: string): Promise<void>;
     unmark?(sessionId: string): Promise<void>;
@@ -106,8 +107,12 @@ export class SessionInstructionQueues {
         item = await this.ports.capture?.(sessionId, item, snapshot) ?? item;
         assertPreparedInstruction(item);
         item = { ...item, submissionDigest: digest }; assertInstructionSize(item);
+        const resume = queue.paused && queue.reason === 'failed' && item.sendIntent?.submission?.source.kind === 'conversation'
+            && (item.origin ?? 'user') === 'user'
+            && queue.items.every(entry => entry.state === 'pending' && entry.branch === item.branch);
+        if (resume) { queue.paused = false; queue.reason = undefined; }
         queue.items.push(item);
-        const saved = await this.admit(queue, 'enqueue', item.id, digest);
+        const saved = await this.admit(queue, resume ? 'enqueue-resume' : 'enqueue', item.id, digest);
         if (saved) await this.dispatchAdmitted(saved, item.id);
     }
 
@@ -157,11 +162,9 @@ export class SessionInstructionQueues {
             throw queueError('QUEUE_EXECUTION_UNSETTLED', 'The original execution is unavailable for this action');
         item.observation = await this.ports.inspect(queue.sessionId, item, edit.action === 'stop');
         const outcome = await this.ports.recover(queue.sessionId, item);
-        if (outcome === 'completed' || outcome === 'failed') {
+        if (outcome !== 'running' && outcome !== 'uncertain') {
             this.active.delete(queue.sessionId);
-            queue.items.shift();
-            queue.paused = outcome === 'failed' && queue.items.length > 0;
-            queue.reason = queue.paused ? 'recovery' : undefined;
+            this.finishHead(queue, outcome, edit.action === 'stop' || item.observation?.stopping === true);
         }
         return this.save(queue, edit.action, item.id);
     }
@@ -221,9 +224,10 @@ export class SessionInstructionQueues {
                 throw error;
             });
             if (id && !await this.completeInstruction(queue, id, status)) return;
-            if (status !== 'completed' && queue.items.length) { queue.paused = true; queue.reason = status === 'aborted' ? 'aborted' : 'failed'; }
-            if (!queue.items.length) { queue.paused = false; queue.reason = undefined; }
-            if (!id && status === 'completed') return;
+            if (!id) {
+                if (status !== 'aborted' || !queue.items.length) return;
+                queue.paused = true; queue.reason = 'aborted';
+            }
             await this.save(queue, 'settle', id);
         }, 'settle', instructionId).then(() => this.wake(sessionId)).catch(() => {});
     }
@@ -252,7 +256,7 @@ export class SessionInstructionQueues {
             queue.paused = true; queue.reason = 'branch-changed';
             await this.save(queue, 'branch-check', item.id); return;
         }
-        item.state = 'dispatching';
+        item.state = 'dispatching'; item.dispatchedAt = Date.now();
         item.invocation ??= {invocationId: ulid()};
         queue = await this.save(queue, 'claim', item.id);
         this.active.set(sessionId, item.id);
@@ -263,24 +267,30 @@ export class SessionInstructionQueues {
     private async completeInstruction(queue: SessionInstructionQueue, id: string, status: SessionStatus): Promise<boolean> {
         const item = queue.items[0];
         if (item?.id !== id || !['dispatching', 'uncertain'].includes(item.state)) return false;
-        const confirmed = status === 'completed' || ['completed', 'failed'].includes(await this.ports.recover(queue.sessionId, item));
-        if (confirmed) queue.items.shift();
-        else {
-            item.state = 'uncertain';
-            item.error = 'Execution ended without a confirmed history record; inspect the previous request before removing this instruction';
-        }
+        const outcome = status === 'completed' ? 'completed' : await this.ports.recover(queue.sessionId, item);
+        this.finishHead(queue, outcome, status === 'aborted');
         return true;
+    }
+
+    private finishHead(queue: SessionInstructionQueue, outcome: InstructionOutcome, stopped = false): void {
+        if (outcome === 'running' || outcome === 'uncertain') {
+            queue.items[0].state = 'uncertain';
+            queue.items[0].error = 'Execution ended without a confirmed history record; inspect the previous request before removing this instruction';
+            if (stopped) { queue.paused = true; queue.reason = 'aborted'; }
+            else if (!queue.paused) { queue.paused = true; queue.reason = 'recovery'; }
+            return;
+        }
+        queue.items.shift();
+        if (!queue.items.length) { queue.paused = false; queue.reason = undefined; }
+        else if (stopped || outcome === 'cancelled') { queue.paused = true; queue.reason = 'aborted'; }
+        else if (queue.reason === 'recovery') { queue.paused = false; queue.reason = undefined; }
     }
 
     private async reconcile(queue: SessionInstructionQueue, item: SessionInstruction): Promise<void> {
         const outcome = await this.ports.recover(queue.sessionId, item);
         if (outcome === 'running') return;
-        if (outcome === 'uncertain') {
-            if(item.state==='uncertain'&&queue.reason==='recovery')return;
-            item.state = 'uncertain'; item.error = 'Interrupted dispatch has no confirmed completion; inspect history before removing this instruction';
-        } else queue.items = queue.items.filter(entry => entry.id !== item.id);
-        queue.paused = outcome !== 'completed' && queue.items.length > 0;
-        queue.reason = queue.paused ? 'recovery' : undefined;
+        if (outcome === 'uncertain' && item.state === 'uncertain' && queue.reason === 'recovery') return;
+        this.finishHead(queue, outcome);
         await this.save(queue, 'recover', item.id);
         if (!queue.paused) this.wake(queue.sessionId);
     }
@@ -289,7 +299,7 @@ export class SessionInstructionQueues {
         this.active.delete(queue.sessionId);
         const current = queue.items.find(entry => entry.id === item.id)!;
         if ((error as {code?: string})?.code === 'SESSION_BUSY') {
-            current.state = 'pending';
+            current.state = 'pending'; delete current.dispatchedAt;
             await this.save(queue, 'defer', item.id); return;
         }
         current.state = 'failed'; current.error = error instanceof Error ? error.message : 'Instruction admission failed';

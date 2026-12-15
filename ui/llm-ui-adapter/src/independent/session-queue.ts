@@ -20,6 +20,19 @@ function showInterruption(notice: HTMLElement, snapshot: ConversationSnapshot): 
     if (notice.textContent !== text) notice.textContent = text;
 }
 
+function queueProgress(queue: SessionInstructionQueue | undefined, snapshot: ConversationSnapshot): string {
+    const head = queue?.items[0];
+    if (!queue || !head || snapshot.execution === 'unknown') return '';
+    if (head.state === 'failed') return t('session.instructions.failed');
+    if (head.state === 'uncertain') return t('session.instructions.uncertain');
+    if (queue.paused) return t('session.instructions.paused');
+    const count = queue.items.filter(item => item.state === 'pending').length;
+    if (!count) return '';
+    if (snapshot.execution === 'waiting-input') return t('session.instructions.reason.interaction');
+    const running = head.state === 'dispatching' && snapshot.execution === 'running';
+    return t(running ? 'session.instructions.runningWithQueue' : 'session.instructions.waitingCount', {count});
+}
+
 /** Queue storage and dispatch remain with the Session host. */
 export function sessionQueueToolbar(queue: SessionQueuePort | undefined, options: ImageChatOptions) {
     let active = true;
@@ -38,9 +51,17 @@ export function sessionQueueToolbar(queue: SessionQueuePort | undefined, options
         const borrowed = options.mountToolbar?.(root, context);
         const notice = document.createElement('div');
         notice.className = 'session-execution-warning'; notice.setAttribute('role', 'status');
-        root.append(notice); showInterruption(notice, context.snapshot);
-        return {update: state => {borrowed?.update?.(state); showInterruption(notice, state.snapshot);},
-            destroy: async () => {notice.remove(); await borrowed?.destroy();}};
+        const progress = document.createElement('div');
+        progress.className = 'session-queue-progress'; progress.setAttribute('role', 'status');
+        const update = (snapshot: ConversationSnapshot) => {
+            showInterruption(notice, snapshot);
+            const text = queueProgress(queue.snapshot(), snapshot);
+            progress.hidden = !text;
+            if (progress.textContent !== text) progress.textContent = text;
+        };
+        root.append(notice, progress); update(context.snapshot);
+        return {update: state => {borrowed?.update?.(state); update(state.snapshot);},
+            destroy: async () => {notice.remove(); progress.remove(); await borrowed?.destroy();}};
     } : options.mountToolbar;
     return {mount, mountHeader, setActive(value: boolean) {active = value; for (const update of updates) update();}};
 }

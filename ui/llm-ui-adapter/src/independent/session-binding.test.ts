@@ -342,3 +342,18 @@ it('shows structural batch progress even before the assistant message and remove
     expect(JSON.stringify(binding.source.getSnapshot().messages)).not.toContain('child-001');
     binding.dispose();
 });
+
+it('keeps a failed authorization visible when the next prompt starts', () => {
+    const host = fixture();
+    host.options.session.getSessions = () => [
+        {id: 'failed', role: 'assistant', timestamp: 1, executionRoot: {id: 'mail', status: 'failed',
+            data: {error: 'TOOL_AUTH_REAUTHORIZE_REQUIRED'}}},
+        {id: 'next', role: 'user', timestamp: 2, content: 'next'},
+    ] as SessionGroup[];
+    const binding = createSessionChatBinding(host.options);
+    try {
+        expect(binding.source.getSnapshot().messages[0].parts).toContainEqual(expect.objectContaining({
+            kind: 'markdown', text: expect.stringMatching(/.+\(TOOL_AUTH_REAUTHORIZE_REQUIRED\)/),
+        }));
+    } finally {binding.dispose();}
+});

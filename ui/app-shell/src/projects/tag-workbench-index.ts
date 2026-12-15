@@ -10,6 +10,7 @@ export type AttentionLevel = ReturnType<typeof tagAttention>;
 export type TagKindFilter = 'all' | 'session' | 'swarm' | 'dream' | 'file';
 
 export interface TaggedWorkbenchEntry {
+    harnessKind?: string;
     key: string;
     path: string;
     kind: TaggedResourceKind;
@@ -68,7 +69,7 @@ export function buildTaggedEntries(input: {
             ? local.attention : phaseAttention;
         const statusText = local?.statusText ?? (session.phase && phaseAttention !== 'idle' ? monitorPhaseLabel(session.phase) : undefined);
         entries.push({
-            key: ref.key, path: session.path, kind: 'session', title: session.title,
+            key: ref.key, path: session.path, kind: 'session', title: session.title, harnessKind: session.harnessKind,
             projectId: session.projectId, projectName,
             systemTagId: projectTagId(session.projectId), systemTagLabel: `#${projectName}`,
             userTags: input.store.getTags(ref.key), attention, statusText, createdAt: session.createdAt, activityAt: session.activityAt || 0,

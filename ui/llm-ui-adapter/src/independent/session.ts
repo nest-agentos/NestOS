@@ -686,7 +686,11 @@ function projectNode(node?: ExecutionNode): MessagePart[] {
     else {
         if (node.data.thought) parts.push({ id: `${node.id}-thought`, kind: 'reasoning', text: node.data.thought });
         if (node.data.output) parts.push({ id: node.id, kind: 'markdown', text: node.data.output });
-        if (node.data.error) parts.push({id: `${node.id}-error`, kind: 'markdown', text: node.data.error});
+        if (node.data.error) {
+            const text = node.data.error === 'TOOL_AUTH_REAUTHORIZE_REQUIRED'
+                ? t('toolbox.connections.verificationReauthorize') + ' (' + node.data.error + ')' : node.data.error;
+            parts.push({id: `${node.id}-error`, kind: 'markdown', text});
+        }
     }
     return [...parts, ...(node.children ?? []).flatMap(projectNode)];
 }

@@ -62,7 +62,7 @@ export class ConversationWorkspaceView {
         this.indicator = new StatusIndicatorView(new DOMCache(container), () => false, () => {});
         this.configureTitle(options); this.events = this.configureToolbar(options, actions);
         const toolbar = container.querySelector<HTMLElement>('.llm-workspace-titlebar__menu-actions')!;
-        this.information = new ConversationInformation(toolbar, actions.refreshMetrics);
+        this.information = new ConversationInformation(toolbar, actions.refreshMetrics, options.conversationPath);
         this.renameButton = this.button(t('project.renameSession'), () => this.rename(actions), toolbar); this.renameButton.hidden = true;
         this.progress.className = 'remote-conversation__history-progress'; this.progress.hidden = true;
         this.progress.append(this.progressText);

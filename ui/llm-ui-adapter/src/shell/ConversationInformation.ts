@@ -16,7 +16,8 @@ export class ConversationInformation {
     private readonly current = () => this.snapshot;
     private status = '';
     private tooltip = '';
-    constructor(parent: HTMLElement, private readonly readMetrics?: (options?: {readonly fresh?: boolean}) => Promise<ConversationSnapshot>) {
+    constructor(parent: HTMLElement, private readonly readMetrics?: (options?: {readonly fresh?: boolean}) => Promise<ConversationSnapshot>,
+        private readonly conversationPath?: (sessionId: string) => string) {
         this.button.type = 'button'; this.button.className = 'llm-chat__menu-action';
         this.button.innerHTML = ACTION_ICONS.info; this.button.title = t('project.sessionInfo');
         const label = document.createElement('span'); label.textContent = this.button.title; this.button.append(label);
@@ -81,8 +82,20 @@ export class ConversationInformation {
             this.setSnapshot({...this.snapshot, metricsError: {code: code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'HARNESS_METRICS_UNAVAILABLE'}});
         } finally {if (this.dialog === dialog) button.disabled = !this.readMetrics || !this.snapshot?.supportsMetrics;}
     }
+    private refreshPath(dialog: HTMLDialogElement): void {
+        const list = dialog.querySelector('.remote-conversation-info__times')!;
+        const path = this.snapshot?.sessionId && this.conversationPath?.(this.snapshot.sessionId);
+        const current = list.querySelector('dd[data-session-path]');
+        if (!path) { list.querySelectorAll('[data-session-path]').forEach(node => node.remove()); return; }
+        if (current) { current.textContent = path; return; }
+        const term = document.createElement('dt'), value = document.createElement('dd');
+        term.dataset.sessionPath = value.dataset.sessionPath = '';
+        term.textContent = t('project.sessionPath'); value.textContent = path; value.dir = 'ltr';
+        list.prepend(term, value);
+    }
     private refresh(): void {
         const dialog = this.dialog; if (!dialog) return;
+        this.refreshPath(dialog);
         for (const element of dialog.querySelectorAll<HTMLTimeElement>('time[data-session-time]')) {
             const field = element.dataset.sessionTime as 'createdAt' | 'updatedAt';
             setTimePresentation(element, this.snapshot?.[field], t('project.timeUnknown'));

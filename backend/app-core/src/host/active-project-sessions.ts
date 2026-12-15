@@ -66,7 +66,7 @@ async function localSessions(ctx: Context, projectId: string, folder: string) {
 
 function nativeRow(ctx: Context, projectId: string, row: FSNode): RecentProjectSession | undefined {
     const target = resolveBrowserTarget(row.path), meta = row.metadata;
-    if (ctx.recentOverview && meta.remoteParentSessionId) return;
+    if (ctx.recentOverview && (meta.remoteParentSessionId || (meta.remoteSubagent as {parentSessionId?: string} | undefined)?.parentSessionId)) return;
     if (target.kind !== 'remote' || !target.nativeSessionId || !target.profileId || target.archived) return;
     const observation = ctx.services.projects.remoteMounts?.sessionStatus?.get(projectId, target.profileId, target.nativeSessionId);
     const {phase, activityAt} = mergeNativeMonitorState({
@@ -74,6 +74,7 @@ function nativeRow(ctx: Context, projectId: string, row: FSNode): RecentProjectS
         statusDetails: meta.remoteStatusDetails as {activeFlags?: string[]} | undefined, updatedAt: row.modifiedAt,
     }, observation);
     return {projectId, path: row.path, title: String(meta.title ?? row.name), phase, activityAt: activityAt ?? row.modifiedAt,
+        ...(typeof meta.harnessKind === 'string' && {harnessKind: meta.harnessKind}),
         ...(typeof meta.harnessLabel === 'string' && {harnessLabel: meta.harnessLabel})};
 }
 

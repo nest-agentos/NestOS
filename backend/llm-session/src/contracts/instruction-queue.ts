@@ -52,6 +52,7 @@ export interface SessionInstruction extends SessionInstructionInput {
     id: string;
     branch: string;
     createdAt: number;
+    dispatchedAt?: number;
     state: 'pending' | 'dispatching' | 'failed' | 'uncertain';
     error?: string;
     /** Read-only execution evidence; observation never admits another request. */

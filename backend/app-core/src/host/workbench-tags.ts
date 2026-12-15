@@ -73,7 +73,8 @@ async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectS
 }
 
 function presentRows(nodes: Candidate[], services: LocalApplicationServices, failures: Failure[]): Promise<WorkbenchTagRow[]> {
-    return mapConcurrent(nodes, 8, async ({orderKey, sessionId, after, children, ...row}) => {
+    return mapConcurrent(nodes, 8, async node => {
+        const {sessionId} = node, row = publicRow(node);
         if (!row.phase && sessionId) {
             try {row.phase = await localPhase(services, sessionId);}
             catch (error) {
@@ -81,11 +82,12 @@ function presentRows(nodes: Candidate[], services: LocalApplicationServices, fai
                 if (!failures.some(item => item.projectId === detail.projectId && item.code === detail.code)) failures.push(detail);
             }
         }
-        return {...row, ...(children?.length && {hasChildren: true})};
+        return row;
     });
 }
 function publicRow({orderKey, sessionId, after, children, ...row}: Candidate): WorkbenchTagRow {
-    return {...row, ...(children?.length && {hasChildren: true})};
+    return {...row, ...(children?.length && {hasChildren: true}),
+        ...(children?.length && row.key.startsWith('remote:') && {children: children.map(publicRow)})};
 }
 
 async function readFamilyChildren(services: LocalApplicationServices, repository: ISessionRepository,
@@ -238,7 +240,7 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
         const unfiltered = idle && !wantArchived && !context.tokens.length && !selection.userTags.length && !selection.untagged;
         result.sources.push(...groups.map(folder => unfiltered && repository.listChildSummaries && !isManagementFolder(folder)
             ? localRootSource(repository, project, folder) : localSource(repository, project, folder)));
-        const timeline = await new RemoteSessionProjection(services.projects, undefined, services.archivedNativeDeletion?.pending).timeline(project, undefined, batchSize, {includeControls: false, archived: wantArchived});
+        const timeline = await new RemoteSessionProjection(services.projects, undefined, services.archivedNativeDeletion?.pending).timeline(project, undefined, batchSize, {includeControls: false, archived: wantArchived, groupFamilies: true});
         result.close = () => timeline.close();
         result.sources.push(...timeline.sources.map(source => remoteSource(project, source, wantArchived)));
     }
@@ -352,14 +354,30 @@ function localRow(project: ProjectFolder, item: SessionSummary): Candidate {
 function remoteSource(project: ProjectFolder, source: OrderedSource<FSNode>, archived = false): Source {
     return {id: sourceId(project, source.id), async read(cursor) {
         const page = await source.read(cursor);
-        return {nodes: page.nodes.map(item => {
-            const meta = item.metadata;
-            const phase = phaseFromNativeSession({status: meta.remoteStatus as string | undefined,
-                lastTurnResult: meta.remoteLastResult as string | undefined, statusDetails: meta.remoteStatusDetails as {activeFlags?: string[]} | undefined});
-            return {...row(project, {kind: 'session', key: 'remote:' + item.path, path: item.path,
-                title: String(meta.title ?? item.name), activityAt: item.modifiedAt}), createdAt: item.createdAt, phase, ...(archived && {archived: true})};
-        }), nextCursor: page.nextCursor};
+        return {nodes: page.nodes.map(item => remoteTree(project, item, archived)).sort(compare), nextCursor: page.nextCursor};
     }};
+}
+
+function remoteTree(project: ProjectFolder, root: FSNode, archived: boolean): Candidate {
+    const nodes = [root, ...(root.metadata.familyChildren as FSNode[] | undefined ?? [])];
+    const byId = new Map<string, Candidate>();
+    const rows = nodes.map(item => {
+        const meta = item.metadata, target = resolveBrowserTarget(item.path);
+        const phase = phaseFromNativeSession({status: meta.remoteStatus as string | undefined,
+            lastTurnResult: meta.remoteLastResult as string | undefined, statusDetails: meta.remoteStatusDetails as {activeFlags?: string[]} | undefined});
+        const candidate = {...row(project, {kind: 'session', key: 'remote:' + item.path, path: item.path,
+            title: String(meta.title ?? item.name), activityAt: item.modifiedAt}), createdAt: item.createdAt, phase,
+            ...(typeof meta.harnessKind === 'string' && {harnessKind: meta.harnessKind}), ...(archived && {archived: true})};
+        if (target.kind === 'remote' && target.nativeSessionId) byId.set(target.nativeSessionId, candidate);
+        return candidate;
+    });
+    for (let index = 1; index < nodes.length; index++) {
+        const meta = nodes[index]!.metadata;
+        const parent = (meta.remoteSubagent as {parentSessionId?: string} | undefined)?.parentSessionId || meta.remoteParentSessionId;
+        const owner = typeof parent === 'string' && byId.get(parent) || rows[0]!;
+        (owner.children ??= []).push(rows[index]!);
+    }
+    return rows[0]!;
 }
 
 function fileSource(project: ProjectFolder, reader: TagReader): Source {

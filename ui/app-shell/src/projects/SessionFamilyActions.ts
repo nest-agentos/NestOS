@@ -1,8 +1,13 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import { showNameDialog } from '../files/project-dialog';
 import { t } from '@nestos/common';
 import { setTimePresentation } from '@nestos/ui-common-adapter';
 import type { ProjectSessions } from '@nestos/app-contracts/services';
 import type { ConversationManifest, SessionSummary } from '@nestos/llm-session/contracts';
+
+export function sessionDisplayPath(resource: string, projectId?: string): string {
+    return workbenchHash(resource, projectId).slice('#/workbench/'.length);
+}
 
 interface Actions {
     open(id: string): Promise<void>; child(id: string): Promise<unknown>; remove(id: string): Promise<void>;
@@ -16,15 +21,18 @@ export class SessionFamilyActions {
     private readonly controllers = new Map<HTMLElement, AbortController>();
     constructor(private readonly sessions: ProjectSessions,
         private readonly signal: AbortSignal, private readonly actions: Actions) { signal.addEventListener('abort', () => { for (const controller of this.controllers.values()) controller.abort(); this.controllers.clear(); }, { once: true }); }
-    mount(container: HTMLElement, manifest: ConversationManifest): () => void {
+    mount(container: HTMLElement, manifest: ConversationManifest, projectId?: string, infoOnly = false): () => void {
         const section = document.createElement('div'); section.className = 'session-family__section';
         section.dataset.sessionId = manifest.id; this.currentHeader = section;
         const events = new AbortController(); this.controllers.set(section, events);
         const heading = document.createElement('strong'); heading.textContent = t('project.sessionActions');
         const hint = document.createElement('small'); hint.textContent = t(manifest.initialContext ? 'project.childInitialMaterial' : 'project.relatedSessionHint');
-        const metadata = this.information();
-        section.append(heading, metadata, hint);
-        for (const action of this.headerActions(manifest)) section.append(this.button(action.label, action.run));
+        const metadata = this.information(sessionDisplayPath(manifest.id, projectId));
+        if (infoOnly) section.append(metadata);
+        else {
+            section.append(heading, metadata, hint);
+            for (const action of this.headerActions(manifest)) section.append(this.button(action.label, action.run));
+        }
         container.prepend(section); this.updateMetadata(manifest);
         this.bindMetadataRefresh(section, metadata, manifest.id, events.signal);
         return () => { this.release(section); section.remove(); };
@@ -60,8 +68,11 @@ export class SessionFamilyActions {
         if (this.actions.childWithMaterial) actions.splice(manifest.parentSessionId ? 3 : 2, 0, {label: t('project.createChildWithMaterial'), run: () => this.actions.childWithMaterial!(manifest.id)});
         return actions;
     }
-    private information(): HTMLDetailsElement {
+    private information(path: string): HTMLDetailsElement {
         const info = document.createElement('dl'); info.className = 'session-family__information';
+        const term = document.createElement('dt'), pathValue = document.createElement('dd');
+        term.textContent = t('project.sessionPath'); pathValue.textContent = path; pathValue.dir = 'ltr';
+        info.append(term, pathValue);
         for (const field of ['createdAt', 'updatedAt'] as const) {
             const label = document.createElement('dt'); label.textContent = t(field === 'createdAt' ? 'project.createdAt' : 'project.lastActivity');
             const value = document.createElement('dd'), time = document.createElement('time'); time.dataset.sessionTime = field;

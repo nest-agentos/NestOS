@@ -19,6 +19,7 @@ export interface WorkbenchTagQuery {
 }
 
 export interface WorkbenchTagRow {
+    harnessKind?: string;
     key: string;
     path: string;
     kind: ProjectTaggedResourceKind;

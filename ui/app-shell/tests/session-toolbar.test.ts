@@ -58,7 +58,7 @@ it('places conversation metadata and organization inside the shared More menu an
     const actions = { child: vi.fn(async () => {}), open: vi.fn(), remove: vi.fn(), changed: vi.fn(), showFamily: vi.fn(), report: vi.fn() };
     const abort = new AbortController(), family = new SessionFamilyActions(sessions as never, abort.signal, actions);
     const header = document.createElement('div'); header.innerHTML = LayoutTemplates.renderWorkspace('One'); document.body.append(header);
-    const binder = new EventBinder(header, {mountMoreMenu: container => family.mount(container, manifest as never)}); binder.bindTitleBarEvents();
+    const binder = new EventBinder(header, {mountMoreMenu: container => family.mount(container, manifest as never, 'x1')}); binder.bindTitleBarEvents();
     try {
         const time = (name: string) => header.querySelector<HTMLTimeElement>(`[data-session-time="${name}"]`)!.dateTime;
         expect(time('createdAt')).toBe(new Date(1000).toISOString());
@@ -67,6 +67,7 @@ it('places conversation metadata and organization inside the shared More menu an
         manifest = { ...manifest, updatedAt: 4000 }; menu.dispatchEvent(new Event('toggle'));
         expect(sessions.get).not.toHaveBeenCalled();
         const metadata = header.querySelector<HTMLDetailsElement>('.session-family__metadata')!;
+        expect(metadata.querySelector('dd')?.textContent).toBe('x1/session/one');
         metadata.open = true;
         await vi.waitFor(() => expect(time('updatedAt')).toBe(new Date(4000).toISOString()));
         [...menu.querySelectorAll('button')].find(button => button.textContent === t('project.newChild'))!.click();

@@ -29,6 +29,7 @@ type Binding = Awaited<ReturnType<typeof createNativeChatBinding>>;
 /** Product shell owns navigation/storage; the shared ChatView owns the conversation DOM. */
 export class IndependentConversationEditor extends BaseSettingsEditor<ConversationControls> {
     private readonly prepared: EditorOptions['conversationInitial'];
+    private readonly projectOptions: EditorOptions;
     private readonly savedPrompts: EditorOptions['savedPrompts'];
     private view?: ChatView;
     private binding?: Binding;
@@ -49,7 +50,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
     private historyBranches?: RemoteHistoryBranches;
     private readonly events = new Map<EditorEvent, Set<(payload: unknown) => void>>();
     constructor(container: HTMLElement, controls: ConversationControls, options: EditorOptions, private store: NativeChatStore, private handoff?: RetainedWorkspaceHandoff, private ocrControls?: import('@nestos/app-contracts/services').OcrControls) {
-        super(container, controls, options); this.prepared = options.conversationInitial; this.savedPrompts = options.savedPrompts; this.owned = !handoff; this.operations = store.ledger();
+        super(container, controls, options); this.prepared = options.conversationInitial; this.projectOptions = options; this.savedPrompts = options.savedPrompts; this.owned = !handoff; this.operations = store.ledger();
     }
     async init(container: HTMLElement): Promise<void> {this.container = container; await this.render();}
     async render(): Promise<void> {
@@ -189,7 +190,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
     }
     private mountMenu(root: HTMLElement, cleanups: (() => void)[], menuHost?: HTMLElement): ConversationInformation {
         const menu = menuHost?.parentElement as HTMLDetailsElement ?? document.createElement('details'), body = menuHost ?? document.createElement('div');
-        const information = new ConversationInformation(body, this.service.refreshMetrics ? this.binding?.readMetrics : undefined);
+        const information = new ConversationInformation(body, this.service.refreshMetrics ? this.binding?.readMetrics : undefined, this.projectOptions.conversationPath);
         const loadCatalogs = () => {if (menu.open) this.binding?.startMetadata();};
         menu.addEventListener('toggle', loadCatalogs);
         cleanups.push(() => {menu.removeEventListener('toggle', loadCatalogs); information.destroy();});

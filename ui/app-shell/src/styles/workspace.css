@@ -269,7 +269,7 @@
 .session-family__metadata > summary:focus-visible { outline: 2px solid var(--primary-color, #6366f1); outline-offset: 2px; }
 .session-family__information { margin: 0 0 8px; display: grid; gap: 3px; }
 .session-family__information dt, .session-family__metadata small { color: var(--text-secondary, #64748b); font-size: 11px; line-height: 1.5; }
-.session-family__information dd { margin: 0 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.session-family__information dd { overflow-wrap: anywhere; margin: 0 0 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
 .session-family__metadata-status { margin: 8px 0 0; font-size: 12px; overflow-wrap: anywhere; color: var(--error-color, #dc2626); }
 .remote-directory { margin: -8px 0 14px; padding: 10px; border: 1px solid var(--mm-border-color, #cbd5e1); border-radius: 8px; }
 .remote-directory__header { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }

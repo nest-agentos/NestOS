@@ -48,7 +48,7 @@ export class InstructionQueuePanel {
     private project(queue: Projection): InstructionQueueSnapshot {
         if (queue.sessionId === this.sessionId && (!this.queue || queue.revision >= this.queue.revision)) this.queue = queue;
         return {ownerId: queue.sessionId, revision: queue.revision, paused: queue.paused, reason: queue.reason,
-            items: queue.items.map(item => ({id: item.id, text: item.text, state: item.state, agentId: item.agentId, createdAt: item.createdAt,
+            items: queue.items.map(item => ({id: item.id, text: item.text, state: item.state, agentId: item.agentId, createdAt: item.createdAt, dispatchedAt: item.dispatchedAt,
             observation: item.observation, error: item.error, files: item.files.map(file => ({name: file.name})),
             ...(item.target ? {targetLabel: `${item.target.kind === 'flow' ? 'Flow' : 'Agent'} · ${item.flowBinding?.agent?.name ?? item.flowBinding?.definition.name ?? item.target.id}`} : {}),
             ...(item.source && item.flowBinding ? {input: item.source.kind === 'arguments' ? item.source.value : item.source.values,

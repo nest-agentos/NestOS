@@ -78,3 +78,14 @@ it('projects open sessions into costs without reading, billing missing data or r
         expect(details.textContent).toContain(t('settings.cost.harnessEmpty'));
     } finally {information.destroy(); await editor.destroy();}
 });
+
+it('updates the displayed workbench path when the remote draft receives its native identity', () => {
+    mockDialog();
+    const info = new ConversationInformation(document.body, undefined, id => 'x1/session/harness/agy/' + id);
+    info.setSnapshot(state);
+    document.querySelector<HTMLButtonElement>('[data-action=conversation-information]')!.click();
+    expect(document.querySelector('[data-session-path]')).toBeNull();
+    info.setSnapshot({...state, sessionId: 'native'});
+    expect(document.querySelector('dd[data-session-path]')?.textContent).toBe('x1/session/harness/agy/native');
+    info.destroy();
+});

@@ -89,7 +89,7 @@ it('appends tag pages and ignores a continuation superseded by a new search', as
     } finally {drawer.destroy();}
 });
 
-it('loads each family level only when expanded and keeps the root count', async () => {
+it('expands only the opened session and its ancestors while keeping the root count', async () => {
     const row = (id: string, hasChildren = false) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
         title: id, tags: [], createdAt: Date.UTC(2026, 0, 1), activityAt: Date.UTC(2026, 0, 2), projectId: 'p', projectName: 'Project', hasChildren});
     const readPage = vi.fn(async (query: WorkbenchTagQuery) => ({
@@ -109,14 +109,26 @@ it('loads each family level only when expanded and keeps the root count', async 
         expect(drawer.element.querySelectorAll('.workbench-tag-row time')).toHaveLength(2);
         expect(toggles()[0]!.getAttribute('aria-expanded')).toBe('false');
         toggles()[0]!.click();
+        expect(open).toHaveBeenCalledWith('/parent');
+        expect(readPage).toHaveBeenCalledTimes(1);
+        drawer.setVisible(false);
+        drawer.setActiveSession('parent');
+        expect(readPage).toHaveBeenCalledTimes(1);
+        drawer.setVisible(true);
         await vi.waitFor(() => expect(toggles()).toHaveLength(2));
         expect(toggles()[0]!.getAttribute('aria-expanded')).toBe('true');
         expect(toggles()[1]!.previousElementSibling?.textContent).toBe('child');
-        expect(open).not.toHaveBeenCalled();
         expect(drawer.element.textContent).not.toContain('grandchild');
-        toggles()[1]!.click();
+        drawer.setActiveSession('child');
+        expect(toggles()[0]!.getAttribute('aria-expanded')).toBe('true');
         await vi.waitFor(() => expect(drawer.element.textContent).toContain('grandchild'));
         expect(drawer.element.textContent).toContain('已显示全部 1 项');
+        drawer.setActiveSession('parent');
+        expect(toggles()[1]!.getAttribute('aria-expanded')).toBe('false');
+        drawer.setActiveSession('other');
+        expect(toggles()[0]!.getAttribute('aria-expanded')).toBe('false');
+        drawer.setActiveSession('child');
+        expect(Array.from(toggles(), button => button.getAttribute('aria-expanded'))).toEqual(['true', 'true']);
         expect(readPage.mock.calls.map(([query]) => query.familyParent?.path)).toEqual([undefined, '/parent', '/child']);
     } finally {drawer.destroy();}
 });
@@ -1025,4 +1037,26 @@ describe('ResourceTagStore and tag workbench index', () => {
         } finally { drawer.destroy(); }
     });
 
+});
+
+it('expands native families in place without navigating or requesting local children', async () => {
+    const native = (id: string) => ({key: 'remote:' + id, path: '/@harness/codex/' + id, title: id, kind: 'session' as const,
+        harnessKind: id === 'main' ? 'codex' : 'agy', tags: [], activityAt: 10, projectId: 'p', projectName: 'Project'});
+    const readPage = vi.fn(async () => ({rows: [{...native('main'), children: [native('worker')]}], failures: []}));
+    const open = vi.fn(async () => {});
+    const drawer = new TagDrawer({store: new ResourceTagStore(createMemoryBackend()), projects: async () => [], showDream: false,
+        open, report: error => {throw error;}, readPage});
+    document.body.append(drawer.element);
+    try {
+        drawer.setVisible(true); drawer.setExpanded(true);
+        const toggle = () => drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-family__toggle')!;
+        await vi.waitFor(() => expect(toggle()?.getAttribute('aria-expanded')).toBe('false'));
+        expect(drawer.element.textContent).not.toContain('worker');
+        toggle().click();
+        expect(drawer.element.textContent).toContain('worker');
+        expect(drawer.element.querySelector('svg[aria-label="Codex"]')).not.toBeNull();
+        expect(drawer.element.querySelector('svg[aria-label="Antigravity"]')).not.toBeNull();
+        expect(open).not.toHaveBeenCalled();
+        expect(readPage).toHaveBeenCalledOnce();
+    } finally {drawer.destroy();}
 });

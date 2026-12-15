@@ -358,3 +358,33 @@ it('restores a bookmark inside an unreachable remote project without aborting bo
         document.body.replaceChildren(); vi.unstubAllGlobals();
     }
 });
+
+it('follows the active editor when showing child sessions in Tags', async () => {
+    const runtime = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', startupMode: 'interactive', digitalTwinAutoStart: false});
+    const backend = bindApplicationBackend(bindLocalApplicationServices(runtime));
+    const port = backend.superadmin!;
+    await port.workbenchProject!();
+    const parent = await port.createSessionDraft({title: 'Family parent'});
+    const child = await port.createSessionDraft({title: 'Family child'});
+    const other = await port.createSessionDraft({title: 'Other session'});
+    await runtime.sessionRepository.updateManifest(child.sessionId, {parentSessionId: parent.sessionId});
+    const sidebar = document.createElement('div'), container = document.createElement('div');
+    document.body.append(sidebar, container);
+    const factory = async () => ({destroy() {}});
+    const workbench = new SessionWorkbench({backend, repository: runtime.sessionRepository, files: runtime.sessionFiles,
+        projects: runtime.projects, kernel: runtime.kernel.kernel, sidebar, container, factory: factory as never,
+        management: {port, canOperate: false, isAdmin: false}, onSelect() {}});
+    const expanded = () => sidebar.querySelector('.workbench-tag-family__toggle')?.getAttribute('aria-expanded');
+    try {
+        await workbench.start();
+        sidebar.querySelector<HTMLButtonElement>('[data-sidebar-view="tags"]')!.click();
+        await vi.waitFor(() => expect(expanded()).toBe('false'));
+        await workbench.openResource(parent.sessionId);
+        await vi.waitFor(() => expect(sidebar.textContent).toContain('Family child'));
+        expect(expanded()).toBe('true');
+        await workbench.openResource(other.sessionId);
+        expect(expanded()).toBe('false');
+        await workbench.openResource(parent.sessionId);
+        expect(expanded()).toBe('true');
+    } finally {await workbench.destroy(); await runtime.dispose(); sidebar.remove(); container.remove();}
+});

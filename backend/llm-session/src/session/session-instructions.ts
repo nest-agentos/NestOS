@@ -1,5 +1,5 @@
 import {inspectQueuedExecution} from './instruction-execution-control';
-import {recoverInstructionRound} from './instruction-round-recovery';
+import {recoverInstructionRound, type InstructionOutcome} from './instruction-round-recovery';
 import {taskStat, type Kernel} from '@nestos/durable-kernel';
 import {attachmentMetadata} from '../contracts/chat';
 import {freezeAttachments} from './attachment-integrity';
@@ -149,7 +149,7 @@ export class SessionInstructions {
         return queued;
     }
 
-    private async recover(id: string, item: SessionInstruction): Promise<'running' | 'completed' | 'failed' | 'uncertain'> {
+    private async recover(id: string, item: SessionInstruction): Promise<InstructionOutcome> {
         const raw = await this.registry.engine.readDocument(id, `round-${item.id}.json`);
         if (!raw) return 'uncertain';
         const round = JSON.parse(raw) as PersistedRound;

@@ -65,6 +65,7 @@ it('keeps native matches from later pages and prioritizes attention over a full 
 
 it('ranks blocked roots before recent replies and excludes children before truncation', async () => {
     const list = async () => ({sessions: [
+        {id: 'spawn', subagent: {parentSessionId: 'done'}, title: 'Spawn', updatedAt: 1000, statusDetails: {activeFlags: ['blocked']}},
         {id: 'child', parentSessionId: 'done', title: 'Child', updatedAt: 999, statusDetails: {activeFlags: ['blocked']}},
         {id: 'root', title: 'Blocked', updatedAt: 1, statusDetails: {activeFlags: ['blocked']}},
         {id: 'done', title: 'Reply', updatedAt: 100, lastTurnResult: 'completed'},
@@ -89,5 +90,6 @@ it('ranks blocked roots before recent replies and excludes children before trunc
     expect(result.failures).toEqual([]);
     expect(listSummaryPage).toHaveBeenCalledWith('/p', expect.objectContaining({rootsOnly: true}));
     expect(result.sessions).toHaveLength(25);
+    expect(result.sessions[0].harnessKind).toBe('codex');
     expect(result.sessions.slice(0, 4).map(row => row.title)).toEqual(['Blocked', 'Reply', 'Local', 'Running']);
 });

@@ -102,7 +102,7 @@ function resume(queue: SessionInstructionQueue): SessionInstructionQueue {
 function retry(queue: SessionInstructionQueue, id: string): SessionInstructionQueue {
     const [item] = editable(queue, [id], true);
     if (item.state !== 'failed') throw queueError('QUEUE_INVALID', 'Only an instruction rejected before execution may be retried');
-    item.state = 'pending'; item.error = undefined; queue.paused = false; queue.reason = undefined;
+    item.state = 'pending'; delete item.dispatchedAt; item.error = undefined; queue.paused = false; queue.reason = undefined;
     return queue;
 }
 

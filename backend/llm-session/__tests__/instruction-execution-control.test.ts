@@ -17,7 +17,7 @@ function fixture() {
         cancel: vi.fn(async () => {receipt = {requestId: 'queue-stop-original'};}),
     };
     const repository = {readDocument: vi.fn(async () => JSON.stringify(round))};
-    return {task, kernel, run: (stop = false) => inspectQueuedExecution(kernel as never, repository as never, 's', item as never, stop)};
+    return {item, task, kernel, run: (stop = false) => inspectQueuedExecution(kernel as never, repository as never, 's', item as never, stop)};
 }
 it('reports exact blocked evidence without submitting, cancelling, or altering history', async () => {
     const f = fixture(); expect(await f.run()).toEqual({lastProgressAt: 20, code: 'CONTEXT_OPERATION_CONFLICT'});
@@ -50,4 +50,12 @@ it('surfaces the safe specific cause instead of a generic task-tree cancellation
         new AggregateError([Object.assign(new Error('Private cleanup details'), {code: 'CLEANUP_BINDING_OWNER_MISMATCH'})], 'Effects failed'),
     ], 'Failed to cancel task tree'));
     await expect(f.run(true)).rejects.toMatchObject({code: 'CLEANUP_BINDING_OWNER_MISMATCH', message: 'Execution cleanup not confirmed: CLEANUP_BINDING_OWNER_MISMATCH'});
+});
+
+it('excludes time spent queued from the execution stall timer', async () => {
+    const f = fixture();
+    Object.assign(f.item, {dispatchedAt: 4000});
+    expect(await f.run()).toMatchObject({lastProgressAt: 4000});
+    Object.assign(f.task, {updatedAt: 5000});
+    expect(await f.run()).toMatchObject({lastProgressAt: 5000});
 });

@@ -1,3 +1,4 @@
+import {workbenchHash} from '@nestos/app-contracts/routing';
 import { SessionWorkbench } from '../src/projects/SessionWorkbench';
 import {WorkbenchSources} from '../src/projects/workbench-sources';
 import { bindApplicationBackend } from '@nestos/app-core/host';
@@ -142,7 +143,9 @@ it.each([
         sessionManager: runtime.sessionManager, commandBus: runtime.commandBus}));
     const backend = bindApplicationBackend(runtime);
     const workbench=new SessionWorkbench({ backend, sidebar,
-        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}},container:main,repository:runtime.sessionRepository,files:runtime.sessionFiles,projects:runtime.projects,kernel:runtime.kernel.kernel,factory,onSelect() {},hostContext:undefined,fileFactory:factory});
+        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}},container:main,repository:runtime.sessionRepository,files:runtime.sessionFiles,projects:runtime.projects,kernel:runtime.kernel.kernel,factory,onSelect(resource, mode) {
+            if (mode === 'replace') history.replaceState(null, '', workbenchHash(workbench.resourceRoute(resource) ?? resource, workbench.projectIdForResource(resource)));
+        },hostContext:undefined,fileFactory:factory});
     try {
         const remote=runtime.projects.remoteMounts!,connection=await remote.saveConnection({name:'Server',endpoint:'https://files.test',username:'u'},'secret');
         const project=await runtime.projects.createRemote('Notes',null,connection,'/docs/project','rw');
@@ -316,6 +319,12 @@ it.each([
         if (mode === 'tree') {
             const parentSessionPath = remoteSessionPath(project.path, 'codex', 'native');
             const spawnedPath = remoteSessionPath(project.path, 'codex', 'spawned');
+            const tags = await backend.readWorkbenchTags!({kind: 'session', selectedTagId: '@all', query: '', attentionOnly: 'all'});
+            expect(tags.rows.some(row => row.path === spawnedPath)).toBe(false);
+            expect(tags.rows.find(row => row.path === parentSessionPath)).toMatchObject({
+                harnessKind: 'codex', children: [{harnessKind: 'codex'}],
+            });
+            expect(tags.rows.find(row => row.path === parentSessionPath)?.children?.map(row => row.path)).toEqual([spawnedPath]);
             const sidebarParent = () => sidebar.querySelector(`[data-item-id="${preview(parentSessionPath)}"]`)!;
             const sidebarToggle = sidebarParent().querySelector<HTMLButtonElement>('.vfs-node-item__children-toggle')!;
             expect(sidebarToggle.getAttribute('aria-expanded')).toBe('false');
@@ -509,11 +518,14 @@ it.each([
             await vi.waitFor(() => expect(peer.turn).toHaveBeenCalledOnce());
             expect(mount.querySelector('.llm-draft-submitting')).toBeNull();
             expect(workbench.getActiveResourceId()).toBe('draft:' + project.project.id);
+            expect(location.hash).toBe(workbenchHash(folderBrowserPath(project.path) + '/@new'));
             textarea.value = 'Next remote message'; textarea.dispatchEvent(new Event('input', {bubbles: true}));
             textarea.focus(); textarea.setSelectionRange(4, 4);
         } finally {open(); accept();}
         const promoted = remoteSessionPath(project.path, 'codex', 'new-native');
         await vi.waitFor(() => expect(workbench.getActiveResourceId()).toBe(promoted));
+        expect(location.hash).toBe('#/workbench/' + project.project.id + '/session/harness/codex/new-native');
+        expect(workbench.resourceRoute(promoted)).toBeUndefined();
         expect(shell.tabs.current).toBe(draftTab); expect(shell.editor).toBe(draftEditor);
         expect(mount.querySelector('.llm-chat__input')).toBe(textarea); expect(mount.querySelector('.llm-chat__history')).toBe(history);
         expect(textarea.value).toBe('Next remote message'); expect(textarea.selectionStart).toBe(4);

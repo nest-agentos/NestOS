@@ -104,6 +104,13 @@
 .llm-chat__rename-title > button { cursor: pointer; }
 .llm-chat__rename-title > input { width: 100%; }
 
+.llm-chat .session-queue-progress {
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--llm-text-secondary);
+    overflow-wrap: anywhere;
+}
+
 .llm-chat .session-execution-warning {
     flex: 1 0 100%;
     box-sizing: border-box;

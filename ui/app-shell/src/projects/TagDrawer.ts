@@ -1,9 +1,9 @@
-import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, PROJECT_ACTION_ICONS, TOOLBOX_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, ENTITY_ICONS, FILE_BROWSER_ICONS, PROJECT_ACTION_ICONS, TOOLBOX_ICONS, createModuleLogger, harnessPresentation, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {decorateButton, PagedListViewport, SegmentedControl, TagChipBar, TriStateSelectButton, type TagChipItem} from '@nestos/ui-common';
 import {createNavigationRow, createSelectionLead, formatDisplayLabel, navigationTimeDetails, visibleSelectionRange} from '@nestos/vfs-ui';
 import {archiveButton} from '../workbench/archive-button';
 import type {ProjectFolder, RecentProjectSession, RoomSummary, WorkbenchTagPage, WorkbenchTagQuery, WorkbenchTagRow} from '@nestos/app-contracts/services';
-import {roomRoute, tagAttention} from '@nestos/app-contracts';
+import {resolveBrowserTarget, roomRoute, tagAttention} from '@nestos/app-contracts';
 import {workbenchTimestamp} from '../workbench/directory-presentation';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import {showNameDialog} from '../files/project-dialog';
@@ -57,6 +57,16 @@ export interface TagDrawerOptions {
 }
 
 export type TagProjectAction = 'create-session' | 'create-swarm' | 'open-project' | 'browse-files';
+
+function conversationIcon(entry: TaggedWorkbenchEntry): string {
+    if (entry.kind === 'swarm') return ACTION_ICONS.room;
+    if (entry.harnessKind) return harnessPresentation(entry.harnessKind).icon;
+    if (entry.key.startsWith('remote:')) {
+        const target = resolveBrowserTarget(entry.path);
+        if (target.kind === 'remote' && target.profileId) return harnessPresentation(target.profileId).icon;
+    }
+    return ENTITY_ICONS.chat;
+}
 
 function tagFamilyRows(entry: TaggedWorkbenchEntry): TaggedWorkbenchEntry[] {
     return [entry, ...entry.children?.flatMap(tagFamilyRows) ?? []];
@@ -200,6 +210,7 @@ export class TagDrawer {
         this.syncFilesVisibility();
         if (!visible) this.actionMenu.open = false;
         if (this.isVisible() && this.dirty) void this.refresh();
+        else if (this.isVisible()) this.syncSessionFamilies();
     }
 
     setExpanded(expanded: boolean): void {
@@ -207,6 +218,7 @@ export class TagDrawer {
         this.syncFilesVisibility();
         if (!expanded) this.actionMenu.open = false;
         if (this.isVisible() && this.dirty) void this.refresh();
+        else if (this.isVisible()) this.syncSessionFamilies();
     }
 
     invalidate(): 'refreshing' | 'pending' | 'hidden' {
@@ -955,6 +967,32 @@ export class TagDrawer {
     }
 
     private readonly expandedFamilies = new Set<string>();
+    private readonly sessionToggles = new WeakMap<Element, () => void>();
+    private activeSessionKey?: string;
+    private sessionPath = new Set<string>();
+
+    setActiveSession(id?: string): void {
+        const key = id && 'session:' + id;
+        if (this.activeSessionKey === key) return;
+        this.activeSessionKey = key;
+        this.sessionPath = new Set(key ? [key] : []);
+        if (key) this.includeSessionParents(this.entries, key);
+        if (this.isVisible()) this.syncSessionFamilies();
+    }
+
+    private includeSessionParents(rows: readonly TaggedWorkbenchEntry[], key: string): boolean {
+        return rows.some(row => {
+            if (row.key === key) return true;
+            if (!row.children || !this.includeSessionParents(row.children, key)) return false;
+            this.sessionPath.add(row.key);
+            return true;
+        });
+    }
+
+    private syncSessionFamilies(): void {
+        for (const toggle of this.list.querySelectorAll('.workbench-tag-family__toggle'))
+            this.sessionToggles.get(toggle)?.();
+    }
 
     private createFamily(entry: TaggedWorkbenchEntry): HTMLElement {
         if (!entry.hasChildren && !entry.children?.length) return this.createRow(entry);
@@ -969,13 +1007,26 @@ export class TagDrawer {
             children.hidden = !open;
             if (open && !children.firstChild) this.showFamilyChildren(entry, children);
         };
-        toggle.onclick = () => {
-            const open = !this.expandedFamilies.has(entry.key);
-            if (open) this.expandedFamilies.add(entry.key); else this.expandedFamilies.delete(entry.key);
-            show(open);
-        };
-        family.append(this.createRow(entry, toggle), children); show(this.expandedFamilies.has(entry.key));
+        family.append(this.createRow(entry, toggle), children);
+        this.bindFamilyToggle(entry, toggle, show);
         return family;
+    }
+
+    private bindFamilyToggle(entry: TaggedWorkbenchEntry, toggle: HTMLButtonElement, show: (open: boolean) => void): void {
+        const session = entry.kind === 'session' && entry.key.startsWith('session:');
+        const expanded = () => session ? this.sessionPath : this.expandedFamilies;
+        const sync = () => show(expanded().has(entry.key) && (!session || this.isVisible()));
+        if (session) this.sessionToggles.set(toggle, sync);
+        toggle.onclick = () => {
+            const keys = expanded();
+            if (!keys.has(entry.key) && session && entry.key !== this.activeSessionKey) {
+                void this.options.open(entry.path).catch(this.options.report);
+                return;
+            }
+            if (keys.has(entry.key)) keys.delete(entry.key); else keys.add(entry.key);
+            sync();
+        };
+        sync();
     }
 
     private showFamilyChildren(entry: TaggedWorkbenchEntry, host: HTMLElement): void {
@@ -1070,7 +1121,7 @@ export class TagDrawer {
         const details = navigationTimeDetails({createdAt: entry.createdAt, modifiedAt: entry.activityAt}, nestOSVFSPresentation,
             {missingText: '—', modifiedLabel: t('project.lastActivity')});
         const kind = entry.attention === 'attention' ? 'blocked' : entry.attention === 'idle' ? undefined : entry.attention;
-        const iconHtml = entry.kind === 'swarm' ? ACTION_ICONS.room : ENTITY_ICONS.chat;
+        const iconHtml = conversationIcon(entry);
         const {row, content, details: metadata} = createNavigationRow(title, {
             icon: iconHtml, selected, leading: roomBranch ? undefined : this.createLeadCheckbox(entry, iconHtml, selected),
             details, modifiedAt: entry.activityAt, locale: nestOSVFSPresentation.locale,
