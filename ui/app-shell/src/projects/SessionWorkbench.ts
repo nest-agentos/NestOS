@@ -93,6 +93,7 @@ import { SubscriptionScope } from '../lifecycle/subscription-scope';
 import { archiveTarget } from './archive-targets';
 import { chooseArchive, downloadArchive } from '../files/archive-transfer';
 import { SessionFamilyActions } from './SessionFamilyActions';
+import {bindDirectoryPaste} from './directory-paste';
 import {pickProjectFiles, uploadBatch} from './project-upload';
 import { buildRenamedFilename, createModuleLogger, formatDefaultFileTitle, randomUUID, t, traceBoot } from '@nestos/common';
 import { type SessionSkillControls } from '@nestos/tools/contracts';
@@ -2223,6 +2224,11 @@ export class SessionWorkbench implements WorkspaceController {
             selectionActions: files ? undefined : this.remoteDirectoryActions(),
             favorite: favorites, search, actions });
         const list = view.element;
+        if (files && directoryNode?.type === 'directory') {
+            const label = breadcrumbs.map(item => item.label).join(' / ');
+            const readOnly = directoryNode.metadata._readOnly === true || directoryNode.metadata._disabled === true;
+            owner.subscriptions.push(this.bindFilePaste(list, owner, path, label, readOnly));
+        }
         list.dataset.compactPath = 'true';
         owner.subscriptions.push(view.destroy);
         if (isManagedDirectory(target)) {
@@ -2331,6 +2337,28 @@ export class SessionWorkbench implements WorkspaceController {
             disabled: node.metadata._disabled === true, description: localSessionStatus(node.metadata.sessionActivity)?.text
                 || String(node.metadata.navigationDescription ?? node.metadata.harnessLabel ?? '')};
     }
+    private bindFilePaste(list: HTMLElement, owner: WorkbenchTab<RetainedEditor>, path: string, label: string, readOnly: boolean) {
+        let busy = false;
+        const current = () => !this.closed && this.tabs.current === owner && list.isConnected;
+        const upload = async (selection: Promise<File[]>) => {
+            busy = true;
+            try {
+                const files = await selection;
+                if (!files.length || !current()) return;
+                const count = await this.writeProjectFiles(path, files);
+                if (count && current()) await refreshDirectoryList(owner.panel);
+            } catch (error) {
+                this.report(error);
+            } finally {
+                busy = false;
+            }
+        };
+        return bindDirectoryPaste(list, () => current() ? {
+            label, blocked: readOnly ? t('workbench.tags.directoryReadOnly') : busy ? t('project.pasteBusy') : undefined,
+            upload: selection => {void upload(selection);},
+        } : undefined);
+    }
+
     private uploadProjectFiles(path: string): void {
         pickProjectFiles(files => {
             void this.writeProjectFiles(path, files).then(async count => {

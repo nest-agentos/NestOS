@@ -1,4 +1,4 @@
-import {confirmProjectPaste} from './project-paste';
+import {bindDirectoryPaste} from './directory-paste';
 import {pickProjectFiles} from './project-upload';
 import {PROJECT_ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {folderBrowserPath, parentBrowserPath} from '@nestos/app-contracts';
@@ -72,8 +72,8 @@ export class TagFilesBrowser {
     constructor(private readonly options: TagFilesBrowserOptions) {
         this.element.className = 'workbench-tag-files';
         if (options.port.upload) {
-            this.element.tabIndex = 0;
-            this.element.addEventListener('paste', event => this.paste(event), {signal: this.abort.signal});
+            const release = bindDirectoryPaste(this.element, () => this.pasteDestination());
+            this.abort.signal.addEventListener('abort', release, {once: true});
         }
         this.element.hidden = true;
         this.projectList.className = 'workbench-tag-files__projects';
@@ -287,13 +287,12 @@ export class TagFilesBrowser {
         void this.enterProject(this.activeProject, parent.startsWith(root) ? parent : root);
     }
 
-    private paste(event: ClipboardEvent): void {
-        if (event.defaultPrevented || !event.clipboardData?.files.length || this.uploadBtn.disabled) return;
-        if ((event.target as Element).closest('input, textarea, [contenteditable]')) return;
-        event.preventDefault();
-        const project = this.activeProject!;
-        const target = (project.displayName ?? project.name) + ' /' + this.activePath!.slice(filesRoot(project).length).replace(/^\//, '');
-        void this.upload(confirmProjectPaste(event.clipboardData, target));
+    private pasteDestination() {
+        const project = this.activeProject, path = this.activePath;
+        if (!this.visible || !project || !path) return;
+        const label = (project.displayName ?? project.name) + ' /' + path.slice(filesRoot(project).length).replace(/^\//, '');
+        const blocked = this.loading || this.creating ? t('project.pasteBusy') : this.unwritableReason();
+        return {label, blocked, upload: (selection: Promise<File[]>) => {void this.upload(selection);}};
     }
 
     private async upload(selection: Promise<File[]>): Promise<void> {

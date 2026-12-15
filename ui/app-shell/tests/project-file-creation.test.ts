@@ -193,11 +193,16 @@ it('creates a project file beside the activated file, not at the Files root', as
         await refreshDirectoryList(visibleDirectory);
         expect(visibleDirectory.querySelector('.workbench-directory__table')?.textContent).toContain('external.ts');
         expect(invalidate).not.toHaveBeenCalled(); expect(reloadSidebar).not.toHaveBeenCalled();
-        const uploader = workbench as unknown as {writeProjectFiles(path: string, files: File[]): Promise<number>};
         const batch = ['external.ts', 'uploaded.txt'].map(name => Object.assign(new File([], name), {
             arrayBuffer: async () => new TextEncoder().encode('uploaded').buffer,
         }));
-        expect(await uploader.writeProjectFiles(projectPath + '/@files/sub', batch)).toBe(1);
+        const paste = new Event('paste', {bubbles: true, cancelable: true});
+        Object.defineProperty(paste, 'clipboardData', {value: {files: [], items: batch.map(file => ({kind: 'file', getAsFile: () => file}))}});
+        visibleDirectory.querySelector('.workbench-directory__table')!.dispatchEvent(paste);
+        expect(paste.defaultPrevented).toBe(true);
+        expect(document.querySelector('.settings-modal')?.textContent).toContain('uploaded.txt');
+        document.querySelector<HTMLButtonElement>('.settings-modal-confirm')!.click();
+        await vi.waitFor(() => expect(visibleDirectory.querySelector('.workbench-directory__table')?.textContent).toContain('uploaded.txt'));
         const verify = await projects.openFiles(project.path);
         try {
             expect(await verify.fs.driver.readContent('/sub/external.ts', {encoding: 'utf-8'})).toBe('const external = true');

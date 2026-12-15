@@ -22,12 +22,7 @@ export async function clipboardJpeg(file: File, name: string): Promise<File> {
     }
 }
 
-export async function confirmProjectPaste(data: DataTransfer, target: string): Promise<File[]> {
-    const files = Array.from(data.files);
-    if (Array.from(data.items ?? []).some(item => item.webkitGetAsEntry?.()?.isDirectory)) {
-        Toast.warning(t('project.pasteFolder'));
-        return [];
-    }
+export async function confirmProjectPaste(files: File[], target: string): Promise<File[]> {
     const operationId = randomUUID(), started = performance.now();
     const record = (result: string) => log.info('project.paste', {operationId, stage: 'confirm', result,
         count: files.length, durationMs: Math.round(performance.now() - started)});
