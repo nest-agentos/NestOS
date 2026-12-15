@@ -103,3 +103,15 @@
 .llm-chat__rename-title > button:hover, .llm-chat__rename-title > input { border-color: var(--llm-border-color); }
 .llm-chat__rename-title > button { cursor: pointer; }
 .llm-chat__rename-title > input { width: 100%; }
+
+.llm-chat .session-execution-warning {
+    flex: 1 0 100%;
+    box-sizing: border-box;
+    padding: 8px 12px;
+    border-inline-start: 3px solid var(--llm-color-error, #b34823);
+    background: var(--llm-bg-tertiary, #f3f4f6);
+    color: var(--llm-text-primary, inherit);
+    font-size: 13px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}

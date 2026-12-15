@@ -205,6 +205,20 @@ class SessionChatBinding {
         this.publish();
         await this.execution?.refresh();
     }
+    private executionState(snapshot: SessionSnapshot | undefined, running: boolean) {
+        const started = Date.now(), queue = snapshot?.instructionQueue ?? this.options.initialQueue;
+        const head = queue?.sessionId === this.sessionId ? queue.items[0] : undefined;
+        const reason = this.execution?.interruption ?? head?.observation?.code;
+        const code = reason && (/^[A-Z][A-Z0-9_]{0,79}$/.test(reason) ? reason : 'QUEUE_EXECUTION_INDETERMINATE');
+        if (code) {
+            if (this.source.getSnapshot().error?.code !== code) historyLog.warn('chat.execution', {
+                operation: 'chat.execution', sessionId: this.sessionId, operationId: head?.id ?? this.source.getSnapshot().viewId,
+                stage: 'observe', result: 'blocked', code, durationMs: Date.now() - started});
+            const message = t(code === 'LLM_INDETERMINATE' ? 'chat.execution.modelInterrupted' : 'chat.execution.unconfirmed');
+            return {execution: 'unknown', error: {code, message}} as const;
+        }
+        return {execution: this.execution?.waiting ? 'waiting-input' : running ? 'running' : 'idle'} as const;
+    }
     private publish(): void {
         if (this.closed) return;
         const observed = this.options.session.getSnapshot?.(), current = this.current(observed);
@@ -228,7 +242,7 @@ class SessionChatBinding {
             operationMessages: earlierSubmissions.map(record => ({operationId: record.context.operationId, message: null})),
             executionRef: this.execution?.executionRef,
             submissionMode: running ? 'queue' : 'send',
-            execution: snapshot?.instructionQueue?.items[0]?.observation?.code ? 'unknown' : this.execution?.waiting ? 'waiting-input' : running ? 'running' : 'idle', connection: 'online', hasEarlier,
+            ...this.executionState(snapshot, !!running), connection: 'online', hasEarlier,
             allowed: this.options.readOnly || !current ? [] : ['send', ...(this.execution?.executionRef ? ['cancel' as const] : []),
                 ...(this.execution?.interactions.some(item => item.kind !== 'unsupported') ? ['respond' as const] : []), ...(this.options.composerCommands ? ['command' as const] : []),
                 ...(this.options.history?.edit ? ['edit' as const] : []), ...(this.options.history?.retry ? ['retry' as const] : [])] });

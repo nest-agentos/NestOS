@@ -8,7 +8,7 @@ export type * from './ports/session-archive';
 export type * from './ports/files';
 export type * from './ports/project-files';
 export type * from './ports/session';
-export {SESSION_ATTACHMENT_KEY} from './ports/session';
+export {SESSION_ATTACHMENT_KEY, executionInterruption} from './ports/session';
 export type * from './ports/sync';
 export type * from './ports/local';
 export type { HarnessClient, HarnessEvent, HarnessEvents, HarnessProfile, HarnessSession } from '@nestos/cells-driver/harness';

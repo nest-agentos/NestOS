@@ -289,3 +289,40 @@ it('loads approval on retained view activation from the bound branch while live 
         expect(binding.source.getSnapshot().allowed).toContain('respond');
     } finally {binding.dispose();}
 });
+
+it('shows an interrupted model response even with a collapsed queue and clears it after settlement', () => {
+    const host = fixture();
+    host.acceptQueue();
+    const queue = host.options.session.getSnapshot!().instructionQueue!;
+    queue.items[0].state = 'dispatching';
+    queue.items[0].observation = {lastProgressAt: 1, code: 'LLM_INDETERMINATE'};
+    const binding = createSessionChatBinding({...host.options, instructionQueue: true});
+    try {
+        expect(binding.source.getSnapshot()).toMatchObject({execution: 'unknown',
+            error: {code: 'LLM_INDETERMINATE', message: expect.stringContaining('中断')}});
+        expect(host.execute).not.toHaveBeenCalled();
+        queue.items = [];
+        host.listeners.forEach(listener => listener());
+        expect(binding.source.getSnapshot().execution).toBe('idle');
+        expect(binding.source.getSnapshot().error).toBeUndefined();
+    } finally {binding.dispose();}
+});
+
+it('updates an attached waiting task on effect changes without exposing provider text or losing cancellation', () => {
+    const host = fixture(), session = {...host.options.session, isGenerating: () => true,
+        getSessions: () => [{id: 'user', role: 'user', timestamp: 1, execution: {taskId: 'task', role: 'primary'}}] as SessionGroup[]};
+    const task = {id: 'task', sessionId: 'session', rootTaskId: 'task', status: 'waiting' as const, epoch: 3, interactions: {}};
+    const binding = createSessionChatBinding({...host.options, session, kernel: {} as never, initialExecution: [task]});
+    try {
+        const interrupted = {...task, control: {epoch: 3}, effects: {model: {status: 'indeterminate',
+            error: {code: 'LLM_INDETERMINATE', message: 'sensitive provider data'}}}};
+        expect(binding.observeAttachedExecution({...interrupted, rootTaskId: 'other', id: 'other'} as never)).toBe(false);
+        expect(binding.source.getSnapshot().execution).toBe('running');
+        binding.observeAttachedExecution(interrupted as never);
+        expect(binding.source.getSnapshot()).toMatchObject({execution: 'unknown', error: {code: 'LLM_INDETERMINATE'},
+            executionRef: '["task",3]', allowed: expect.arrayContaining(['cancel']), submissionMode: 'queue'});
+        expect(JSON.stringify(binding.source.getSnapshot())).not.toContain('sensitive provider data');
+        binding.observeAttachedExecution({...interrupted, effects: {}} as never);
+        expect(binding.source.getSnapshot().error).toBeUndefined();
+    } finally {binding.dispose();}
+});

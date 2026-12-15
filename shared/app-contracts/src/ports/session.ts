@@ -230,7 +230,15 @@ export interface ConnectionObservation {
 }
 
 export type SessionExecutionTask = Pick<import('@nestos/durable-kernel/contracts').TaskRecord,
-    'id' | 'rootTaskId' | 'sessionId' | 'status' | 'interactions'> & {epoch: number};
+    'id' | 'rootTaskId' | 'sessionId' | 'status' | 'interactions'> & {epoch: number; interruption?: string};
+
+/** Only expose a diagnostic code. Effect inputs and provider messages stay on the host. */
+export function executionInterruption(task: Pick<TaskRecord, 'effects'>): string | undefined {
+    const effect = Object.values(task.effects ?? {}).find(item => item.status === 'indeterminate');
+    if (!effect) return undefined;
+    const code = effect.error?.code;
+    return code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : 'QUEUE_EXECUTION_INDETERMINATE';
+}
 export type ReadSessionExecution = (sessionId: string) => Promise<SessionExecutionTask[]>;
 
 export interface SessionModelConnections {

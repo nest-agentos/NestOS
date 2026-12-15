@@ -80,6 +80,8 @@ ApplicationRuntime 为所有 Session 视图注入同一个 `SessionExecutionActi
 
 恢复时 pending 指令可自动继续。dispatching 指令若已有完成的 Round，则确认并继续；若任务仍在执行或清理，则等待；若没有可信的持久收尾，则保留为 uncertain 并暂停，不重发原请求。自动续发前还检查上一轮历史是否完整，缺少结果时保留失败原因并等待处理，避免用不完整上下文继续执行。
 
+聊天区复用队首观察和当前分支的执行摘要。模型回复中断（`LLM_INDETERMINATE`）时，标题显示中断，输入区上方保留原因和操作提示，即使指令队列折叠也可见。执行结果未知时仍保留原任务的占位与取消入口。先核对已执行的工具，再停止本轮并按需重新生成。查看会话不会重新发送请求，重新生成可能再次调用工具并产生费用。
+
 关键日志包含 `operation=session.instructions`、阶段、结果、错误分类、Session/指令身份、队列版本、数量和耗时，不记录正文、完整参数、附件内容或凭据。前端保留错误原因，发生版本冲突后读取最新队列，不自动重放编辑命令。
 
 验证覆盖 `llm-session/__tests__/instruction-queue.test.ts`、`app-core/tests/instruction-queue.test.ts`、`app-shell/tests/instruction-queue-panel.test.ts` 与输入就绪测试：持久 CAS、跨视图串行、关闭页面后续发、前一轮历史、删除/排序/合并、去重、失败及未知结果、界面转义和迟到响应。

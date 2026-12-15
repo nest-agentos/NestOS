@@ -1,4 +1,4 @@
-import type {ReadSessionExecution, SessionExecutionTask} from '@nestos/app-contracts/services';
+import {executionInterruption, type ReadSessionExecution, type SessionExecutionTask} from '@nestos/app-contracts/services';
 import {taskInputParameters} from '../flows/task-input-parameters';
 import {createModuleLogger, t} from '@nestos/common';
 import type {EditorTaskControlPlane, InteractionRecord, JsonValue, TaskRecord} from '@nestos/durable-kernel/contracts';
@@ -29,6 +29,9 @@ export class SessionExecution {
         const roots = this.roots(), task = [...this.tasks].reverse().find(task => roots.has(task.id) && !terminal(task));
         return task ? JSON.stringify([task.id, task.epoch]) : undefined;
     }
+    get interruption(): string | undefined {
+        return this.tasks.find(task => task.interruption && !terminal(task) && this.owns(task))?.interruption;
+    }
     get running(): boolean {return this.tasks.some(task => !terminal(task) && this.owns(task));}
     get waiting(): boolean {return this.tasks.some(task => !terminal(task) && this.owns(task) && Object.values(task.interactions).some(item => item.status === 'pending'));}
     get interactions(): InteractionView[] {
@@ -44,14 +47,14 @@ export class SessionExecution {
     observeAttached(task: TaskRecord): boolean {
         if (!this.usable() || !this.owns(task)) return false;
         const previous = this.tasks.find(item => item.id === task.id);
-        const epoch = task.control?.epoch ?? 0;
+        const epoch = task.control?.epoch ?? 0, interruption = executionInterruption(task);
         const interactions = Object.fromEntries(Object.entries(task.interactions).filter(([, item]) => item.status === 'pending'));
         if (previous?.status === task.status && previous.epoch === epoch
-            && samePending(previous.interactions, interactions)) return true;
+            && previous.interruption === interruption && samePending(previous.interactions, interactions)) return true;
         const started = Date.now();
         this.observationRevision++;
         this.tasks = [...this.tasks.filter(item => item.id !== task.id),
-            ...(terminal(task) ? [] : [{id: task.id, rootTaskId: task.rootTaskId, sessionId: task.sessionId, status: task.status, epoch, interactions}])];
+            ...(terminal(task) ? [] : [{id: task.id, rootTaskId: task.rootTaskId, sessionId: task.sessionId, status: task.status, epoch, interactions, interruption}])];
         this.changed();
         if (!this.reading && this.tasks.some(item => !terminal(item))) this.scheduleRefresh();
         log.debug('chat.execution', {operationId: task.id, sessionId: this.sessionId,
@@ -62,7 +65,7 @@ export class SessionExecution {
         clearTimeout(this.timer); const started = Date.now(), observationRevision = this.observationRevision;
         try {
             const tasks = this.readExecution ? await this.readExecution(this.sessionId)
-                : (await this.kernel.listSessionTasks(this.sessionId)).map(task => ({...task, epoch: task.control?.epoch ?? 0}));
+                : (await this.kernel.listSessionTasks(this.sessionId)).map(task => ({...task, epoch: task.control?.epoch ?? 0, interruption: executionInterruption(task)}));
             if (!this.usable() || this.observationRevision !== observationRevision) return;
             this.tasks = tasks.filter(task => this.owns(task)); this.changed();
         } catch (error) {if (this.usable()) {trace('observe', '', started, error); this.failed(error);}}
