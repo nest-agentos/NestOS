@@ -1,3 +1,6 @@
+import {directoryUpload, pickUploadFiles, uploadBatch} from '../files/upload';
+import {Toast} from '@nestos/ui-common';
+import {describeErrorReason} from '@nestos/vfs-ui';
 import {referenceViewer} from '../browser/reference-viewer';
 import {bookPlugin} from '../browser/conversion/questions/entry';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
@@ -63,11 +66,13 @@ export class Workbench {
         const study = config.editorConfig?.plugins?.includes('cloze:cloze') === true;
 
         const convert=this.fileConversion();
-        const properties=study&&!config.uiOptions?.readOnly&&!config.editorConfig?.readOnly&&config.editorConfig?.canCreateEntries!==false;
+        const writable=!config.uiOptions?.readOnly&&!config.editorConfig?.readOnly&&config.editorConfig?.canCreateEntries!==false;
+        const properties=study&&writable;
+        const upload=writable ? config.uiOptions?.upload ?? (config.allowFileUpload ? this.fileUpload() : undefined) : undefined;
         const context=config.uiOptions?.contextMenu;
         this.vfsUI = createVFSUI(
             {
-                ...config.uiOptions,
+                ...config.uiOptions, upload,
                 ...(this.favorites && {
                     favoriteAction: this.favorites.action,
                     navigationHeader: {layout: 'inline', ...config.uiOptions?.navigationHeader, belowSearch: this.favorites.section.element},
@@ -132,7 +137,7 @@ export class Workbench {
             config.editorContainer,
             this.enhancedEditorFactory,
             {
-                convert, favorites: this.favorites,
+                convert, upload, favorites: this.favorites,
                 directoryActions: study ? [{id: 'study', label: t('editor.study'), icon: ACTION_ICONS.anki, run: () => this.openStudy()}] : [],
                 virtualViews: [...(config.virtualViews ?? []), ...(study ? [{ id: '@study', title: t('editor.study'), icon: ACTION_ICONS.anki, preview: false,
                     create: async container => {
@@ -166,6 +171,25 @@ export class Workbench {
     private bookHost(){
         return {fs:this.engine,bindExplanation:this.config.studyGeneration?.bindExplanation,signal:this.dialogs.signal,study:(path:string)=>this.openStudy(path),generation:this.config.studyGeneration?.generation,
             open:async(id:string)=>{this.dirty=true;await this.openFileInternal(id);await this.refresh();}};
+    }
+    private fileUpload() {
+        const signal=this.dialogs.signal;
+        return directoryUpload(parentPath=>pickUploadFiles(files=>{
+            if(signal.aborted)return;
+            void this.uploadFiles(parentPath,files,signal).catch(error=>{
+                if(!signal.aborted)Toast.show(describeErrorReason(error),'error');
+            });
+        }));
+    }
+    private async uploadFiles(parentPath:string,files:File[],signal:AbortSignal) {
+        const [caps,node]=await Promise.all([this.engine.capabilitiesAt(parentPath),this.engine.driver.getNode(parentPath,{signal})]);
+        signal.throwIfAborted();
+        if(!node || node.type!=='directory')throw new FSError('ENOENT',t('mount.error.notFound'));
+        if(caps.readonly || node.metadata._readOnly===true || node.metadata._disabled===true)
+            throw new FSError('EROFS',t('vfs.creation.readOnly'));
+        const count=await uploadBatch(files,(name,content)=>this.engine.driver.createFile({parentPath,name,content,overwrite:false,signal}));
+        if(!count||signal.aborted)return;
+        await Promise.all([this.refresh(),this.lifecycleUnsubscribe.refreshDirectory()]);
     }
     private fileConversion(): ConvertFile | undefined {
         const {documentOcr,uiOptions,editorConfig}=this.config;

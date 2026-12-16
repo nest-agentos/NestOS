@@ -1,10 +1,11 @@
-import {createModuleLogger, randomUUID, t} from '@nestos/common';
+import type {EditorFactory} from '@nestos/ui-common-adapter';
+import {createModuleLogger, PROJECT_ACTION_ICONS, randomUUID, t} from '@nestos/common';
 import {Toast} from '@nestos/ui-common';
-import {describeErrorReason} from '@nestos/vfs-ui';
+import {describeErrorReason, type DirectoryUpload} from '@nestos/vfs-ui';
 
 const log = createModuleLogger('project-upload');
 
-export function pickProjectFiles(selected: (files: File[]) => void): void {
+export function pickUploadFiles(selected: (files: File[]) => void): void {
     const input = document.createElement('input');
     input.type = 'file';
     input.multiple = true;
@@ -37,4 +38,20 @@ export async function uploadBatch(files: File[], write: (name: string, data: Arr
     const summary = t('project.uploadSummary', {success, failed});
     Toast.show([summary, ...failures].join('\n'), failed ? 'error' : 'success');
     return success;
+}
+
+export function directoryUpload(run: DirectoryUpload['run']): DirectoryUpload {
+    return {label: t('project.uploadFile'), icon: PROJECT_ACTION_ICONS.upload, run};
+}
+
+export function withUploadButton(factory:EditorFactory, button?:HTMLButtonElement):EditorFactory {
+    if(!button)return factory;
+    return async (mount,options)=>{
+        if(options.readOnly)return factory(mount,options);
+        const title=options.mountTitleBar;
+        const editor=await factory(mount,{...options,mountTitleBar:title && ((container,parts,settings)=>
+            title(container,{...parts,trailing:[button,...(parts?.trailing??[])]},settings))});
+        if(!button.parentElement)mount.before(button);
+        return editor;
+    };
 }

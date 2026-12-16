@@ -191,6 +191,7 @@ export interface AppHandle {
 export interface WorkbenchConfig {
     favoriteDocuments?: import('./browser/file-favorites').FavoriteDocuments;
     initialFavorites?: unknown;
+    allowFileUpload?: boolean;
     documentOcr?: import('./configuration/ocr-controls').OcrConfigurationControls;
     virtualViews?: readonly import('./browser/editor-connector').VirtualView[];
     studyGeneration?: StudyCreationOptions;

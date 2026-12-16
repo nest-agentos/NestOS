@@ -19,7 +19,7 @@ import {parseProjectAction, type ProjectActionRoute} from './project-action-rout
 import type {ChatEditorFactory as EditorFactory, ChatEditorOptions as EditorOptions} from '@nestos/llm-ui-adapter/contracts';
 import {archiveRemoteSelection, canArchiveRemoteSessions, canRemoveRemoteSessions, confirmRemoteRemoval, remoteRemovalItems, remoteRemovalTarget, remoteSessionActionCapabilities} from './remote-session-removal';
 import {archivedSessionMenu, nativeBatchTargets, sessionSelectionBarActions} from './archived-session-actions';
-import { PROJECT_ACTION_ICONS } from '@nestos/common';
+import {fileUploadButton,uploadMenuItems} from '@nestos/vfs-ui';
 import {projectFileSource, type ConversationOpenTrace, type WorkspaceOpenOptions} from '@nestos/app-contracts';
 import {showProjectSettings} from './project-settings';
 import {showDiagnostics} from '../diagnostics/dialog';
@@ -94,7 +94,7 @@ import { archiveTarget } from './archive-targets';
 import { chooseArchive, downloadArchive } from '../files/archive-transfer';
 import { SessionFamilyActions, sessionDisplayPath } from './SessionFamilyActions';
 import {bindDirectoryPaste} from './directory-paste';
-import {pickProjectFiles, uploadBatch} from './project-upload';
+import {directoryUpload, pickUploadFiles, uploadBatch, withUploadButton} from '../files/upload';
 import { buildRenamedFilename, createModuleLogger, formatDefaultFileTitle, randomUUID, t, traceBoot } from '@nestos/common';
 import { type SessionSkillControls } from '@nestos/tools/contracts';
 import { ProjectNavigation, type ProjectFileView, type ProjectNavigationOptions } from './ProjectNavigation';
@@ -767,7 +767,8 @@ export class SessionWorkbench implements WorkspaceController {
                             id: type === 'file' ? 'create-file' : 'create-folder', label: t(type === 'file' ? 'project.createFile' : 'project.createFolder'),
                             onClick: () => this.createDirectoryEntry(item.id, type as 'file' | 'directory'),
                         }));
-                        return [...this.tagMenuItems(item), ...(target.kind === 'project-files' && target.path === WORKSPACE_PATH ? twin : defaults.filter(entry => !('id' in entry) || !['create-in-folder-session', 'create-in-folder-folder', 'edit-tags'].includes(entry.id))), ...entries, {id: 'upload-file', label: t('project.uploadFile'), disabled: item.metadata.custom._readOnly === true || item.metadata.custom._disabled === true, onClick: () => this.uploadProjectFiles(item.id)}];
+                        return [...this.tagMenuItems(item), ...(target.kind === 'project-files' && target.path === WORKSPACE_PATH ? twin : defaults.filter(entry => !('id' in entry) || !['create-in-folder-session', 'create-in-folder-folder', 'edit-tags'].includes(entry.id))), ...entries,
+                            ...uploadMenuItems(directoryUpload(path=>this.uploadProjectFiles(path)),item,false)];
                     }
                     if (this.projects && item.metadata?.custom?.projectId)
                         return [...this.recentSessionMenu(), ...this.projectEntryMenu(item, defaults)];
@@ -1839,9 +1840,10 @@ export class SessionWorkbench implements WorkspaceController {
                         const content = decodeEditorFileText(target.path, bytes, fileNode?.mimeType);
                         if (content === undefined) {
                             previewCleanup = this.showBinary(mount, target.path, bytes);
+                            if(!fileNode?.metadata._readOnly&&!fileNode?.metadata._disabled)this.addPreviewUpload();
                         } else {
                             const readOnly = (await context.context.fs.capabilitiesAt(target.path)).readonly;
-                            editor = await load.read(async () => editor = await createRecoverableFileEditor(this.fileFactory, mount!, { ...fileContentFormat(target.path), target: { kind: 'file', path: target.path, sessionId: target.sessionId }, files: context.context,
+                            editor = await load.read(async () => editor = await createRecoverableFileEditor(withUploadButton(this.fileFactory,this.fileUploadControl()), mount!, { ...fileContentFormat(target.path), target: { kind: 'file', path: target.path, sessionId: target.sessionId }, files: context.context,
                                 mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
                                 mountWindowList: container => this.tabs.mountWindowList(container),
                                 initialContent: content.content, signal: load.signal, title: target.path.split('/').pop(), readOnly,
@@ -2175,7 +2177,6 @@ export class SessionWorkbench implements WorkspaceController {
             session: parent => this.openResource(`${parent}/@new`), project: () => this.createProject('/'),
             entry: (directory, type) => this.createDirectoryEntry(directory, type), report: error => this.report(error),
         }, project);
-        if ((target.kind === 'project-files' || target.kind === 'files') && directoryNode?.type === 'directory') actions.push({id: 'upload-file', label: t('project.uploadFile'), icon: PROJECT_ACTION_ICONS.upload, disabled: directoryNode.metadata._readOnly === true || directoryNode.metadata._disabled === true, run: () => this.uploadProjectFiles(path)});
         if (this.closed || generation !== this.contentVersion) return;
         const search = this.projects && this.search ? await createProjectDirectorySearch(path, this.projects, this.search,
             (row, query) => this.openSearchMatch(row, query), project) : undefined;
@@ -2224,6 +2225,8 @@ export class SessionWorkbench implements WorkspaceController {
             menu: event => { void this.showDirectoryMenu(event, target.kind === 'project-conversations' ? folderBrowserPath(target.folder) : path).catch(error => this.report(error)); },
             contextMenu: (event, id) => { void this.showDirectoryMenu(event, id).catch(error => this.report(error)); },
             selection: this.sidebarUI?.selectionPort(ids => this.selectDirectoryItems(ids)),
+            upload: files && directoryNode?.type==='directory' && !directoryNode.metadata._readOnly && !directoryNode.metadata._disabled
+                ? directoryUpload(path=>this.uploadProjectFiles(path)) : undefined,
             observation: this.observeDirectory(owner, target, files),
             bulkActions: this.sidebarUI && files ? directoryBulkActions(this.sidebarUI, ids => this.selectDirectoryItems(ids)) : monitorAction ? [monitorAction] : undefined,
             selectionActions: files ? undefined : this.remoteDirectoryActions(),
@@ -2375,12 +2378,26 @@ export class SessionWorkbench implements WorkspaceController {
         } : undefined);
     }
 
-    private uploadProjectFiles(path: string): void {
-        pickProjectFiles(files => {
+    private addPreviewUpload() {
+        const control=this.fileUploadControl();
+        if(control)this.tabs.content.prepend(control);
+    }
+
+    private fileUploadControl() {
+        const tab=this.tabs.current;
+        if(!tab||!this.navigationFiles)return;
+        const path=()=>parseSessionRoute(tab.id).path;
+        const target=resolveBrowserTarget(path());
+        if(target.kind!=='files'&&target.kind!=='project-files')return;
+        return fileUploadButton(directoryUpload(folder=>this.uploadProjectFiles(folder,true)),path);
+    }
+
+    private uploadProjectFiles(path: string, keepFile=false): void {
+        pickUploadFiles(files => {
             void this.writeProjectFiles(path, files).then(async count => {
                 if (!count || this.closed) return;
                 await this.sidebarUI?.refresh();
-                await this.openResource(path, {reload: true});
+                if(!keepFile)await this.openResource(path, {reload: true});
             }).catch(error => this.report(error));
         });
     }
@@ -3217,6 +3234,8 @@ export class SessionWorkbench implements WorkspaceController {
             await load.read(() => read); load.check(); return;
         }
         this.editor = opened.editor; this.context = opened.context; this.previewCleanup = opened.previewCleanup;
+        if(opened.previewCleanup&&!opened.node.metadata._readOnly&&!opened.node.metadata._disabled&&
+            !opening?.value.workspace?.initialFile?.readonly)this.addPreviewUpload();
         this.describeProjectFile(target.path, opened.node);
         if (opened.editor) this.trackProjectFileChanges(target.folder, target.path, (await project)?.project.id,
             changes => observeFileChanges(opened.context.context.fs, {
@@ -3244,6 +3263,7 @@ export class SessionWorkbench implements WorkspaceController {
                 stop(); await load.read(() => this.showDirectory(resource, {signal: load.signal})); return;
             }
             this.editor = opened.editor; this.previewCleanup = opened.previewCleanup;
+            if(opened.previewCleanup&&!opened.data.readonly)this.addPreviewUpload();
             this.describeProjectFile(target.path, opened.data.node);
             this.trackProjectFileChanges(target.folder, target.path, info?.project.id, handler => {handleEvent = handler; return stop;});
             return () => {
@@ -3263,7 +3283,7 @@ export class SessionWorkbench implements WorkspaceController {
                     if(selected)options=(await this.projectStudy()).editor(selected.project.id,options);
                     load.check();
                 }
-                return this.fileFactory(mount, {...options, defaultPluginOptions: {...options.defaultPluginOptions,
+                return withUploadButton(this.fileFactory,this.fileUploadControl())(mount, {...options, defaultPluginOptions: {...options.defaultPluginOptions,
                 'interaction:ai-chat': {...options.defaultPluginOptions?.['interaction:ai-chat'] as object,
                     association: {projectFolder: folder}}}});
             },

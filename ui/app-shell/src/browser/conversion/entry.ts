@@ -11,16 +11,20 @@ export function conversionItem(item:VFSNodeUI, run?:ConvertFile) {
     return {id:'convert-markdown',label:t('convert.menu'),onClick:()=>run(item.id)};
 }
 
-export function mediaHeader(container:HTMLElement, item:VFSNodeUI, convert?:ConvertFile) {
+export function mediaHeader(container:HTMLElement, item:VFSNodeUI, convert?:ConvertFile,upload?:HTMLButtonElement) {
     const action=conversionItem(item,convert);
-    if (!action) return container;
+    if (!action&&!upload) return container;
     const header=document.createElement('header'), title=document.createElement('strong');
     header.className='media-viewer__header';
     title.textContent=item.id.split('/').pop()!;
-    const button=document.createElement('button');
-    button.type='button';button.textContent=action.label;button.dataset.action=action.id;
-    button.onclick=()=>void action.onClick();
-    header.append(title,button);
+    header.append(title);
+    if(upload)header.append(upload);
+    if(action){
+        const button=document.createElement('button');
+        button.type='button';button.textContent=action.label;button.dataset.action=action.id;
+        button.onclick=()=>void action.onClick();
+        header.append(button);
+    }
     const panel=document.createElement('div');
     panel.style.minHeight='0';
     container.style.cssText='display:flex;flex-direction:column;height:100%;min-height:0';

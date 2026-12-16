@@ -1,5 +1,5 @@
 import {bindDirectoryPaste} from './directory-paste';
-import {pickProjectFiles} from './project-upload';
+import {pickUploadFiles} from '../files/upload';
 import {PROJECT_ACTION_ICONS, FILE_BROWSER_ICONS, FILE_ICONS, createModuleLogger, fileTypeIcon, randomUUID, t} from '@nestos/common';
 import {folderBrowserPath, parentBrowserPath} from '@nestos/app-contracts';
 import type {ProjectFolder} from '@nestos/app-contracts/services';
@@ -273,7 +273,7 @@ export class TagFilesBrowser {
         btn.addEventListener('click', () => {
             if (type !== 'upload') return void this.createEntry(type);
             const path = this.activePath;
-            pickProjectFiles(files => {
+            pickUploadFiles(files => {
                 if (path === this.activePath && !this.abort.signal.aborted) void this.upload(Promise.resolve(files));
             });
         }, {signal: this.abort.signal});

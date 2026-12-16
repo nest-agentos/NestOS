@@ -58,3 +58,33 @@ it.each(['move', 'rename'] as const)('relocates open directories, descendant fil
         expect(main.querySelector(`[data-resource="${next}/child/a.md"]`)).not.toBeNull();
     } finally {await workbench.destroy(); await manager.dispose();}
 });
+
+it('uploads to the open directory or file parent without overwriting or leaving the file',async()=>{
+    const {manager}=await createVFS({rootBackend:new MemoryBackend()}),fs=await manager.openFileSystem('/');
+    await fs.driver.createDirectory({parentPath:'/',name:'docs'});
+    await fs.driver.createFile({parentPath:'/docs',name:'a.md',content:'original'});
+    const sidebar=document.createElement('aside'),main=document.createElement('main');
+    document.body.append(sidebar,main);
+    const factory=vi.fn(async()=>({destroy:vi.fn(),setTitle(){},flushPendingSave:async()=>{},on:()=>()=>{}}));
+    const workbench=new Workbench({files:{fs,cwd:'/'},sidebarContainer:sidebar,editorContainer:main,
+        allowFileUpload:true,editorFactory:factory as never});
+    const pick=(...names:string[])=>{
+        vi.spyOn(HTMLInputElement.prototype,'click').mockImplementationOnce(function(this:HTMLInputElement){
+            expect(this.multiple).toBe(true);
+            const files=names.map(name=>({name,arrayBuffer:async()=>new Uint8Array([1,2,3]).buffer}));
+            Object.defineProperty(this,'files',{value:files});
+            this.dispatchEvent(new Event('change'));
+        });
+        main.querySelector<HTMLButtonElement>('.workbench-tabs__panel:not([hidden]) [data-action=upload-file]')!.click();
+    };
+    try{
+        await workbench.start();await workbench.openFile('/docs');
+        pick('a.md','paper.pdf');
+        await vi.waitFor(async()=>expect(await fs.driver.exists('/docs/paper.pdf')).toBe(true));
+        expect(await fs.driver.readContent('/docs/a.md',{encoding:'utf-8'})).toBe('original');
+        await workbench.openFile('/docs/a.md');
+        pick('second.png');
+        await vi.waitFor(async()=>expect(await fs.driver.exists('/docs/second.png')).toBe(true));
+        expect(workbench.getActiveFilePath()).toBe('/docs/a.md');
+    }finally{await workbench.destroy();await manager.dispose();}
+});

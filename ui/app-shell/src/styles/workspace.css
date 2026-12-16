@@ -3330,3 +3330,7 @@
 .media-viewer__header button {white-space:nowrap;cursor:pointer;padding:7px 12px;min-height:34px;
     background:var(--bg-primary,#fff);color:inherit;border:1px solid var(--border-color,#ddd);border-radius:8px}
 .media-viewer__header button:hover {background:var(--bg-secondary,#8881)}
+.workbench-tabs__panel > button[data-action="upload-file"] {
+    align-self:flex-end; flex:none; min-width:36px; min-height:36px; margin:4px 10px;
+    cursor:pointer; background:transparent; color:inherit; border:1px solid var(--mm-border-color,#ddd); border-radius:6px;
+}

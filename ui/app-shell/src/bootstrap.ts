@@ -658,6 +658,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const manager = new Workbench({
             favoriteDocuments: fileFavorites ? backend : undefined,
             initialFavorites: navigation?.documents[elementId + '.favorites'],
+            allowFileUpload: strategyType === 'standard' && !wsConfig.readOnly,
             documentOcr: strategyType === 'standard' && !wsConfig.readOnly ? ocr : undefined,
             virtualViews: games?.virtualViews,
             sidebarContainer: sidebarEl,

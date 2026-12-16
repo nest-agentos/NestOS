@@ -1,3 +1,4 @@
+import {withUploadButton} from '../files/upload';
 import {mediaHeader,type ConvertFile} from './conversion/entry';
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import {createRecoverableFileEditor} from './file-recovery';
@@ -8,7 +9,7 @@ import type { EditorFactory, IEditor, EditorHostContext } from '@nestos/ui-commo
 import type { IFileSystem, FileSystemContext, FSNode } from '@nestos/vfs-core';
 import { FSError, guessMimeType } from '@nestos/vfs-core';
 import {
-    allowsRowAction, describeErrorReason, directoryObservation, fileDirectoryBreadcrumbs, prepareFileDirectory,
+    canUploadToDirectory, fileUploadButton, type DirectoryUpload, allowsRowAction, describeErrorReason, directoryObservation, fileDirectoryBreadcrumbs, prepareFileDirectory,
     mapFileResource, observeFileChanges, refreshDirectoryList, relocateDirectoryList, replacePathPrefix,
     type VFSUIShell, type VFSNodeUI,
 } from '@nestos/vfs-ui';
@@ -28,6 +29,7 @@ import { fileWindowLabel, type WorkbenchStatePort } from '@nestos/workbench';
 export interface ConnectOptions<Node extends VFSNodeUI = VFSNodeUI> {
     favorites?: FileFavorites;
     convert?: ConvertFile;
+    upload?: DirectoryUpload;
     directoryActions?: Array<{id: string; label: string; icon?: string; run(path: string): void | Promise<void>}>;
     virtualViews?: readonly VirtualView[];
     resolveEditor?: (node: Node) => EditorFactory | null | undefined;
@@ -101,7 +103,7 @@ interface EditorLifecycle {
 /** Each open file owns its editor and save coordinator independently of navigation. */
 export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, container: HTMLElement,
     factory?: EditorFactory, options: ConnectOptions = {}): EditorLifecycle {
-    const { favorites, convert, resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, onFilesChanged, onSidebarToggle, ...extra } = options;
+    const { favorites, convert, upload, resolveEditor, onEditorCreated, files = { fs: engine, cwd: '/' }, sidebarContainer, workbenchState, windows, emptyMessage, defaultWindowId, navigationLabel, onBeforeNavigate, onFilesChanged, onSidebarToggle, ...extra } = options;
     if (files.fs !== engine) throw new Error('Editor file context differs from its file tree');
     const fileVersions = new Map<string, {revision?: string; encoding?: FileTextEncoding}>();
     const loads = new LatestViewLoad(), pending = new Set<Promise<void>>();
@@ -225,6 +227,7 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
         const view = createDirectoryView({ title: item.metadata.title, path: item.id,
             breadcrumbs: fileDirectoryBreadcrumbs(item.id, t('project.files')),
             openDirectory: id => { void (id === '/' ? openDirectory(id).then(() => vfs.setSelection([])) : openResource(id)).catch(report); },
+            upload: canUploadToDirectory(item,readOnly || options.canCreateEntries===false) ? upload : undefined,
             ...directory, favorite: favorites?.directory,
             contextMenu: (event, id) => { void vfs.showItemMenu(event, id).catch(report); },
             selection: vfs.selectionPort(),
@@ -267,14 +270,17 @@ export function connectEditorLifecycle(vfs: VFSUIShell, engine: IFileSystem, con
             const raw = await engine.driver.readContent(item.id, {encoding: 'binary', onRevision: value => {revision = value;}});
             load.check(); const mime = /\.avif$/i.test(item.id) ? 'image/avif' : guessMimeType(item.metadata.custom?._extension || item.id);
             const mount = document.createElement('div'); mount.className = 'session-editor-mount'; tab.panel.replaceChildren(mount);
-            if (isBinaryViewable(mime)) { const editor = new MediaViewerEditor(mime); await editor.init(mediaHeader(mount,item,convert), raw); view.editor = editor; }
+            const button=upload && item.kind!=='group' && !item.metadata.custom?._disabled &&
+                allowsRowAction('create-in-folder-session',!!extra.readOnly || options.canCreateEntries===false,item)
+                ? fileUploadButton(upload,()=>view.node.id) : undefined;
+            if (isBinaryViewable(mime)) { const editor = new MediaViewerEditor(mime); await editor.init(mediaHeader(mount,item,convert,button), raw); view.editor = editor; }
             else {
                 const text = decodeEditorFileText(item.id, raw, mime);
                 if (!text) throw new Error(t('project.fileEncodingUnrecognized'));
                 fileVersions.set(item.id, {revision, encoding: text.encoding});
                 const createEditor = resolveEditor?.(item) ?? factory;
                 if (!createEditor) throw new Error('No suitable editor factory found.');
-                view.editor = await createRecoverableFileEditor(createEditor, mount, { ...extra, ...fileContentFormat(item.id, options.fileTypes), files, signal: load.signal,
+                view.editor = await createRecoverableFileEditor(withUploadButton(createEditor,button), mount, { ...extra, ...fileContentFormat(item.id, options.fileTypes), files, signal: load.signal,
                     mountTitleBar: (container, parts, options) => tabs.mountTitleBar(container, parts, undefined, options?.inlineWindowControls),
                     mountWindowList: container => tabs.mountWindowList(container),
                     target: { kind: 'file', path: item.id }, initialContent: text.content, title: item.metadata.title,
