@@ -18,6 +18,7 @@ export interface GlobalModelTicket {
     release(): Promise<void>;
 }
 export interface GlobalModelAccess {
+    recordUsage?(requestId: string, tokens: number, usdMicros?: number): void;
     canUse(connectionId: string): boolean;
     subscribe(listener: () => void): () => void;
     admit(request: GlobalModelRequest): Promise<GlobalModelTicket | undefined>;
@@ -25,7 +26,15 @@ export interface GlobalModelAccess {
 
 export type GlobalModelRates = readonly [number, number, number, number];
 
+export interface ModelReceipt {
+    requestId: string;
+    sessionId?: string;
+    model: string;
+    usage: TokenUsage;
+    quote?: ActiveQuote;
+}
 interface ModelMetering {
+    record?(receipt: ModelReceipt): Promise<void>;
     providerId: string;
     protocol(model: string): ApiProtocol | undefined;
 }
@@ -34,56 +43,59 @@ interface ActiveQuote {
     rates: GlobalModelRates;
 }
 
-const identities = new WeakMap<object, string>();
+const identities = new WeakMap<object, {requestId: string; sessionId?: string}>();
 /** Only the trusted Effect adapter can associate request objects with a durable logical operation. */
-export function bindModelRequest<T extends object>(request: T, taskId: string, effectId: string): T {
-    identities.set(request, JSON.stringify([taskId, effectId]));
+export function bindModelRequest<T extends object>(request: T, taskId: string, effectId: string, sessionId?: string): T {
+    identities.set(request, {requestId: JSON.stringify([taskId, effectId]), sessionId});
     return request;
 }
 
 export async function guardedCompletion<T extends {usage?: TokenUsage}>(access: GlobalModelAccess | undefined, connectionId: string,
     model: string, params: ChatCompletionParams, run: (effective: ChatCompletionParams) => Promise<T>, acceptsTokenLimit = true, metering?: ModelMetering): Promise<T> {
-    const {ticket, effective, quote} = await reserve(access, connectionId, model, params, params.signal, acceptsTokenLimit, metering);
-    if (!ticket) return run(effective);
+    const {ticket, effective, quote, identity} = await reserve(access, connectionId, model, params, params.signal, acceptsTokenLimit, metering);
+    let result: T;
     try {
-        const result = await run(effective);
-        await settle(ticket, result.usage, quote);
-        return result;
-    } catch (error) {await ticket.unknown(); throw error;}
+        result = await run(effective);
+        if (ticket) await settle(ticket, result.usage, quote);
+    } catch (error) {await ticket?.unknown(); throw error;}
+    if (result.usage) await metering?.record?.({...identity, usage: result.usage, quote});
+    return result;
 }
 
 export async function guardedStream(access: GlobalModelAccess | undefined, connectionId: string, model: string, params: ChatCompletionParams,
     run: (effective: ChatCompletionParams) => Promise<AsyncGenerator<ChatCompletionChunk>>, signal = params.signal, acceptsTokenLimit = true, metering?: ModelMetering) {
-    if (!access) return run(params);
+    if (!access && !metering?.record) return run(params);
     // Start admission during iteration, so an unconsumed stream has no reservation to recover.
     return meteredStream(access, connectionId, model, params, run, signal, acceptsTokenLimit, metering);
 }
 
-async function* meteredStream(access: GlobalModelAccess, connectionId: string, model: string, params: ChatCompletionParams,
+async function* meteredStream(access: GlobalModelAccess | undefined, connectionId: string, model: string, params: ChatCompletionParams,
     run: (effective: ChatCompletionParams) => Promise<AsyncGenerator<ChatCompletionChunk>>, signal: AbortSignal | undefined, acceptsTokenLimit: boolean, metering?: ModelMetering) {
-    const {ticket, effective, quote} = await reserve(access, connectionId, model, params, signal, acceptsTokenLimit, metering);
+    const {ticket, effective, quote, identity} = await reserve(access, connectionId, model, params, signal, acceptsTokenLimit, metering);
     let usage: TokenUsage | undefined, completed = false, finished = false, finalUsage = false;
     try {
         for await (const chunk of await run(effective)) {
             finished ||= chunk.choices.some(choice => Boolean(choice.finish_reason));
             if (chunk.usage) {
-                usage = quote ? mergeTokenUsage(usage, chunk.usage) : chunk.usage;
+                usage = mergeTokenUsage(usage, chunk.usage);
                 finalUsage ||= finished;
             }
             yield chunk;
         }
         completed = true;
     } finally {
-        if (ticket) await (completed && (!quote || finalUsage) ? settle(ticket, usage, quote) : ticket.unknown());
+        const complete = completed && finalUsage;
+        if (ticket) await (complete ? settle(ticket, usage, quote) : ticket.unknown());
+        if (complete && usage) await metering?.record?.({...identity, usage, quote});
     }
 }
 
 async function reserve(access: GlobalModelAccess | undefined, connectionId: string, model: string, params: ChatCompletionParams, signal: AbortSignal | undefined, acceptsTokenLimit: boolean, metering?: ModelMetering) {
-    if (!access) return {effective: params};
+    const identity = {...(identities.get(params) ?? {requestId: randomUUID()}), model: params.model ?? model};
+    if (!access) return {identity, effective: params};
     const maxTokens = params.maxTokens ?? 4096;
-    const requestId = identities.get(params) ?? randomUUID();
+    const {requestId, model: modelId} = identity;
     signal?.throwIfAborted();
-    const modelId = params.model ?? model;
     let quote: ActiveQuote | undefined;
     const estimate = (rates?: GlobalModelRates) => {
         const tokens = tokenReservation(params, maxTokens);
@@ -94,7 +106,7 @@ async function reserve(access: GlobalModelAccess | undefined, connectionId: stri
     const ticket = await access.admit({connectionId, model: modelId, requestId, operation: 'chat', providerId: metering?.providerId,
         estimate: acceptsTokenLimit ? estimate : undefined});
     if (signal?.aborted) {await ticket?.release(); signal.throwIfAborted();}
-    return {ticket, quote, effective: ticket ? {...params, maxTokens, _maxAttempts: 1} : params};
+    return {identity, ticket, quote, effective: ticket ? {...params, maxTokens, _maxAttempts: 1} : params};
 }
 
 export async function authorizeMedia(access: GlobalModelAccess | undefined, connectionId: string, model: string) {
@@ -119,13 +131,18 @@ function settle(ticket: GlobalModelTicket, usage?: TokenUsage, quote?: ActiveQuo
     return typeof tokens === 'number' && Number.isSafeInteger(tokens) && tokens > 0 ? ticket.settle(tokens, quote && usageCostMicros(usage, quote)) : ticket.unknown();
 }
 
-function usageCostMicros(usage: TokenUsage | undefined, quote: ActiveQuote): number | undefined {
+export function usageCostMicros(usage: TokenUsage | undefined, quote: ActiveQuote): number | undefined {
+    const metered = validatedUsage(usage, quote.protocol);
+    if (metered) return toMicros(priceMeteredTokensMicros(metered, quote.rates));
+}
+
+export function validatedUsage(usage: TokenUsage | undefined, protocol: ApiProtocol) {
     if (!usage || !validCounter(usage.prompt_tokens) || !validCounter(usage.completion_tokens)) return;
     if (![usage.cached_tokens, usage.details?.cache_creation_input_tokens, usage.thinking_tokens, usage.details?.reasoning_tokens]
         .every(value => value === undefined || validCounter(value))) return;
-    const metered = meterUsage(usage, quote.protocol)!;
+    const metered = meterUsage(usage, protocol)!;
     if (metered.cacheReadTokens + metered.cacheWriteTokens > usage.prompt_tokens) return;
-    return toMicros(priceMeteredTokensMicros(metered, quote.rates));
+    return metered;
 }
 
 function toMicros(value: number): number | undefined {

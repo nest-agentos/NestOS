@@ -1,9 +1,10 @@
+import {voiceOptions} from '@nestos/ui-common-adapter';
 import {syncConnectionParameters} from './FlowConnectionParameters';
 import {groupFlowParameterFields} from './FlowParameterPresentation';
 import { escapeHTML, t } from '@nestos/common';
 import { type FlowInputGroup, type FlowParameter, type JsonValue, validFlowImages, validFlowFiles, validateFlowInputGroups } from '@nestos/llm-flow/contracts';
 import { type ConnectionMeta } from '@nestos/driver-llm/contracts';
-import { renderParameterFields, readParameterFields, type ParameterFormOptions } from '@nestos/llm-ui/forms';
+import { bindParameterInputs, renderParameterFields, readParameterFields, type ParameterFormOptions } from '@nestos/llm-ui/forms';
 import { bindFlowImageFields, imageParameterField, type FlowInitialFiles } from './FlowImageFields';
 import {bindFlowFileFields, fileParameterField} from './FlowFileFields';
 import {bindFlowParameterState, readSelectedFlowParameters, renderFlowInputGroups, showFlowFieldError} from './FlowParameterState';
@@ -59,7 +60,7 @@ function mountParameterDialog(parameters: FlowParameter[], title: string | undef
     const dialog = document.createElement('dialog'); dialog.className = 'dag-dialog flow-parameter-dialog';
     dialog.setAttribute('aria-labelledby', 'flow-parameter-dialog-title');
     dialog.innerHTML = parameterDialogTemplate(parameters, title, submitting, connection, description, extension?.inputGroups);
-    const unbind = bindFlowRunState(dialog, parameters, extension?.inputGroups ?? [], connection);
+    const binding = bindFlowRunState(dialog, parameters, extension?.inputGroups ?? [], connection);
     const initialName = Object.keys(extension?.initialFiles ?? {}).find(name => extension?.initialFiles?.[name]?.length);
     if (initialName && !parameters.some(field => field.inputSource === 'composer.text' && field.default))
         [...dialog.querySelectorAll<HTMLButtonElement>('[data-flow-tab]')].find(tab => tab.dataset.flowTab === initialName)?.click();
@@ -70,7 +71,7 @@ function mountParameterDialog(parameters: FlowParameter[], title: string | undef
         return pending.length ? Promise.all(pending).then(() => {}) : undefined;
     };
     if (extension?.submitLabel) dialog.querySelector('button[type="submit"]')!.textContent = t(extension.submitLabel);
-    return {dialog, imagesReady, unmount: () => {unmount?.(); unbind();}};
+    return {dialog, imagesReady, unmount: () => {unmount?.(); binding.destroy();}};
 }
 
 function bindParameterSubmission(dialog: HTMLElement, read: () => Record<string, JsonValue> | Promise<Record<string, JsonValue>>,
@@ -198,8 +199,11 @@ function renderMaterialParameter(parameter: FlowParameter, index: number): strin
 }
 
 /** Share connection-derived state across modal and embedded launch forms. */
-export function bindFlowRunState(root: HTMLElement, parameters: FlowParameter[], groups: readonly FlowInputGroup[], connection?: FlowConnectionSelection): () => void {
+export function bindFlowRunState(root: HTMLElement, parameters: FlowParameter[], groups: readonly FlowInputGroup[], connection?: FlowConnectionSelection) {
     const events = new AbortController();
+    const inputs = bindParameterInputs(root, parameters, voiceOptions(), field =>
+        field.role !== 'policy' && field.role !== 'option' && field.inputSource !== 'composer.attachments'
+        && !field.presentation?.connectionVoices && !field.presentation?.connectionToggle);
     const sync = () => syncConnectionParameters(root, parameters, connection);
     syncConnectionParameters(root, parameters, connection, true);
     root.addEventListener('input', sync, {capture: true, signal: events.signal});
@@ -207,6 +211,8 @@ export function bindFlowRunState(root: HTMLElement, parameters: FlowParameter[],
     const unbind = bindFlowParameterState(root, parameters, groups, values => {
         if (connection) updateFlowConnectionRequirements(root, connection, values);
         sync();
+        inputs.resetHidden();
     });
-    return () => {events.abort(); unbind();};
+    root.addEventListener('toggle', () => inputs.resetHidden(), {capture: true, signal: events.signal});
+    return {reset: inputs.reset, destroy() {events.abort(); inputs.destroy(); unbind();}};
 }

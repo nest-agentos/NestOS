@@ -1,6 +1,6 @@
 // @file: kernel-adapters/llm-management/cost/cost-store.ts
 // cost.seq 的读写封装。
-// key = `{sessionId}|{providerId}|{date}`，同 key 每次请求累加。
+// Legacy daily aggregates coexist with request receipts and are combined on read.
 // 一个 session 切换 provider 产生独立记录（不同 key）。
 
 import type { IFileSystem } from '@nestos/vfs-core';
@@ -12,6 +12,17 @@ const SEQ_PARENT    = '/llm';
 
 export class CostStore {
     constructor(private readonly engine: IFileSystem) {}
+
+    /** Keep one immutable receipt per logical request, including concurrent completions. */
+    async recordReceipt(requestId: string, record: CostRecord): Promise<void> {
+        const seq = this.engine.meta.seq;
+        if (!seq) throw new Error('COST_STORE_UNAVAILABLE');
+        const key = `${record.sessionId}|${record.providerId}|request:${requestId}`;
+        const value = JSON.stringify(record);
+        if (seq.transaction) {
+            await seq.transaction(tx => tx.compareAndSet(COST_SEQ_PATH, key, {expected: null, value}), COST_SEQ_PATH);
+        } else if (await seq.getEntry(COST_SEQ_PATH, key) == null) await seq.setEntry(COST_SEQ_PATH, key, value);
+    }
 
     /** 确保 cost.seq 文件存在（init 时调用） */
     async ensureFile(): Promise<void> {
@@ -124,17 +135,30 @@ export class CostStore {
         const seq = this.engine.meta.seq;
         if (!seq) return [];
 
-        const records: CostRecord[] = [];
+        const records = new Map<string, CostRecord>();
         await seq.walkEntries(
             COST_SEQ_PATH,
             (entry) => {
                 try {
-                    records.push(JSON.parse(entry.value) as CostRecord);
+                    addRecord(records, JSON.parse(entry.value) as CostRecord);
                 } catch { /* skip malformed entries */ }
                 return true;
             },
             keyPrefix ? { keyPrefix } : undefined,
         );
-        return records;
+        return [...records.values()];
     }
+}
+
+function addRecord(records: Map<string, CostRecord>, row: CostRecord): void {
+    const key = JSON.stringify([row.date, row.sessionId, row.providerId, row.connectionId, row.modelId]);
+    const current = records.get(key);
+    if (!current) {records.set(key, row); return;}
+    current.requests += row.requests;
+    current.inputTokens += row.inputTokens;
+    current.outputTokens += row.outputTokens;
+    current.cacheReadTokens = (current.cacheReadTokens ?? 0) + (row.cacheReadTokens ?? 0);
+    current.cacheWriteTokens = (current.cacheWriteTokens ?? 0) + (row.cacheWriteTokens ?? 0);
+    current.cost += row.cost;
+    current.unpricedRequests = (current.unpricedRequests ?? 0) + (row.unpricedRequests ?? 0);
 }

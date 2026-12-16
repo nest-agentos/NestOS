@@ -1,3 +1,4 @@
+import {voiceOptions} from '@nestos/ui-common-adapter';
 import {createInteractionCard,type InteractionCard,type InteractionResponse} from '@nestos/llm-ui';
 import {createModuleLogger,randomUUID,t} from '@nestos/common';
 import {nativeInteraction,nativeResponse} from './native-interactions';
@@ -40,7 +41,7 @@ export class NativeInteractionPanel {
             const id=identity(request),encoded=fingerprint(request);let row=this.cards.get(id);
             if(row?.encoded!==encoded){
                 row?.card.destroy();
-                const card=createInteractionCard(nativeInteraction(request),response=>this.respond(request,response));
+                const card=createInteractionCard(nativeInteraction(request),response=>this.respond(request,response),{voice:voiceOptions()});
                 row={encoded,card};this.cards.set(id,row);this.container.append(card.element);
             }
             row.card.setPending(!state.canRespond||state.disconnected||!!state.observation?.stale||!!request.responding);

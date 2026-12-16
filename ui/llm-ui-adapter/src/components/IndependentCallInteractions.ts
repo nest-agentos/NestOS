@@ -1,3 +1,4 @@
+import {voiceOptions} from '@nestos/ui-common-adapter';
 import {InteractionDraftEditor} from '../services/InteractionDraftEditor';
 import type {InteractionDraftStorage, InteractionDraftRecord} from '../domain/interaction-draft';
 import {createInteractionCard, type InteractionCard, type InteractionResponse, type InputField, type OperationRecord} from '@nestos/llm-ui';
@@ -119,7 +120,7 @@ export class IndependentCallInteractions {
         entry.editor = createInteractionCard(question.kind === 'approval' ? {...common, kind: 'approval', note: true,
             decisions: [{id: 'approved', label: t('chatInput.interaction.approve')}, {id: 'rejected', label: t('chatInput.interaction.reject')}]}
             : {...common, kind: 'input', fields: fields.length ? fields : [{id: 'answer', label: t('chatInput.interaction.answer'), kind: 'text', multiline: true}]},
-            response => this.submit(entry, response, fields), {locale: getLocale(), draft: entry.draft?.content?.editor,
+            response => this.submit(entry, response, fields), {voice: voiceOptions(), locale: getLocale(), draft: entry.draft?.content?.editor,
                 onDraftChange: () => this.saveDraft(entry)});
         entry.element.append(entry.editor.element); this.render(entry, this.record(entry));
     }

@@ -2,8 +2,9 @@ import {resolveChatImageResize} from './image-processing-session';
 import {getLocale} from '@nestos/common';
 import {presentChatButton} from '../../independent/button-presentation';
 import {diagnoseDictation} from '../../shell/dictation-diagnostics';
-import {DictationControl, InputPluginRegistry} from '@nestos/llm-ui';
-import {isCommandInput, resizeMessageInput, shouldSubmitMessage} from '@nestos/llm-ui';
+import {InputPluginRegistry} from '@nestos/llm-ui';
+import {createInputSurface, type DictationInputOptions, type InputExtension, type InputSurface} from '@nestos/ui-common';
+import {isCommandInput, resizeMessageInput} from '@nestos/llm-ui';
 import {Modal, Toast} from '@nestos/ui-common-adapter';
 // @file: llm-ui/components/input/ChatInputView.ts
 
@@ -48,6 +49,7 @@ import { InteractionPanel } from './InteractionPanel';
 import { delegate } from '../../utils/domEvents';
 
 export interface ChatInputOptions {
+    inputExtensions?: readonly InputExtension[];
     instructionQueue?: boolean;
     flushDraft?: () => Promise<void>;
     persistImageFiles?: (files: File[], resize: ImageResizePolicy) => Promise<void>;
@@ -177,7 +179,12 @@ export class ChatInput implements IChatInputPresenter {
     private connectionReadiness!: ConnectionReadiness;
     private checkingConnection = false;
     private readonly resizeInput = () => this.adjustTextareaHeight();
-    private readonly dictation: DictationControl;
+    private get dictation() {return this.surface.dictation!;}
+    private surface!: InputSurface;
+    private voiceDraft?: {text: string; files: number};
+    private voiceTurn?: {startedLoading: boolean; accepted: boolean};
+    private transcribingVoice = false;
+    private submittingVoice = false;
     private textarea!: HTMLTextAreaElement;
     private sendBtn!: HTMLButtonElement;
     private stopBtn!: HTMLButtonElement;
@@ -293,7 +300,6 @@ export class ChatInput implements IChatInputPresenter {
         this.currentAgentId = this.config.agentId;
 
         this.render();
-        this.dictation = this.mountDictation();
         this.imageSettings = new ImageResizeSettings(this.settingsPanel.querySelector<HTMLElement>('.llm-input__settings-body')!,
             () => ({override: this.config.settings.imageResize, agent: this.agents.find(agent => agent.id === this.config.agentId)?.imageProcessing?.resize}),
             resize => {this.config.settings.imageResize = resize; this.notifyConfigChange();});
@@ -376,15 +382,63 @@ export class ChatInput implements IChatInputPresenter {
         }
     }
 
-    private mountDictation(): DictationControl {
-        const control = new DictationControl({textarea: this.textarea, locale: getLocale(),
-            presentButton: presentChatButton, onDiagnostic: diagnoseDictation, updateText: text => {
-                this.textarea.value = text;
-                this.textarea.dispatchEvent(new Event('input', {bubbles: true}));
-            }});
-        this.sendBtn.before(control.button);
-        this.container.querySelector('.llm-input__toolbar')!.after(control.feedback);
-        return control;
+    private voiceOptions(): DictationInputOptions {
+        return {locale: getLocale(),
+            presentButton: presentChatButton, onDiagnostic: diagnoseDictation,
+            beginTurn: () => this.beginVoiceTurn(),
+            canRepeat: () => this.sameVoiceDraft() && this.canVoiceListen(),
+            sendTurn: () => this.sendVoiceTurn(),
+            exitTurn: () => this.endVoiceTurn(),
+            updateText: text => this.transcribeVoice(text)};
+    }
+    private canVoiceListen(): boolean {
+        return (!this.loading || this.canQueue()) && !document.hidden && this.submitting === 0 && !this.checkingConnection
+            && !this.attachmentMgr?.images.busy && !this.textarea.value.trim() && !this.files.length
+            && !this.config.context && this.availability.canSend && !this.sendBtn.disabled;
+    }
+    private sameVoiceDraft(): boolean {
+        return !!this.voiceDraft && this.voiceDraft.text === this.textarea.value && this.voiceDraft.files === this.files.length;
+    }
+    private beginVoiceTurn(): boolean {
+        this.voiceDraft = undefined;
+        if (!this.canVoiceListen()) return false;
+        this.voiceDraft = {text: this.textarea.value, files: this.files.length};
+        return true;
+    }
+    private transcribeVoice(text: string): void {
+        const unchanged = this.sameVoiceDraft();
+        this.transcribingVoice = true;
+        try {
+            this.textarea.value = text;
+            this.textarea.dispatchEvent(new Event('input', {bubbles: true}));
+        } finally {this.transcribingVoice = false;}
+        this.voiceDraft = unchanged ? {text: this.textarea.value, files: this.files.length} : undefined;
+    }
+    private sendVoiceTurn(): void {
+        const unchanged = this.sameVoiceDraft();
+        this.voiceDraft = undefined;
+        const text = this.textarea.value.trim();
+        if (!unchanged || !text || text.startsWith('/') || (this.loading && !this.canQueue()) || this.sendBtn.disabled) return;
+        const turn = this.voiceTurn = {startedLoading: false, accepted: false};
+        this.dictation.waitForReply(true);
+        this.submittingVoice = true;
+        let pending: Promise<void>;
+        try {pending = this.triggerSend();}
+        finally {this.submittingVoice = false;}
+        void pending.finally(() => {
+            if (this.voiceTurn === turn && !turn.accepted) this.endVoiceTurn();
+        });
+    }
+    private endVoiceTurn(): void {
+        this.voiceDraft = undefined;
+        this.voiceTurn = undefined;
+        this.dictation.waitForReply(false);
+    }
+    private resumeVoiceTurn(): void {
+        if (!this.voiceTurn?.accepted || !this.voiceTurn.startedLoading || this.loading) return;
+        if (!this.canVoiceListen()) {this.endVoiceTurn(); return;}
+        this.voiceTurn = undefined;
+        this.dictation.resume();
     }
 
     private initPluginSystem(): void {
@@ -443,8 +497,9 @@ export class ChatInput implements IChatInputPresenter {
         this.settingsBtn.disabled = locked;
         if (this.moreBtn) this.moreBtn.disabled = locked;
 
-        if (loading) { this.toggleSettings(false); this.closeToolbarMenus(); }
+        if (loading) { this.toggleSettings(false); this.closeToolbarMenus(); if (this.voiceTurn) this.voiceTurn.startedLoading = true; }
         this.applyAvailability();
+        if (!loading) this.resumeVoiceTurn();
     }
 
     setAvailability(value: {canSend: boolean; canInterrupt: boolean; canCommand?: boolean; canQueryCommand?: (text: string) => boolean}): void {
@@ -491,7 +546,7 @@ export class ChatInput implements IChatInputPresenter {
         return this.callTargets && !this.config.agentId.startsWith('remote:') && !this.config.settings.flowId
             ? this.callTargets.issue(this.config.target) : agentUnavailableReason(this.selectedExecutor());
     }
-    cancelPendingSend(): void {this.dictation.reset(); this.flowPreparation?.abort(); ++this.targetPickerGeneration; this.agentPopup?.hide(); this.contextPicker?.invalidate();}
+    cancelPendingSend(): void {this.endVoiceTurn(); this.dictation.reset(); this.flowPreparation?.abort(); ++this.targetPickerGeneration; this.agentPopup?.hide(); this.contextPicker?.invalidate();}
 
     private refreshConnectionStatus(): void {
         this.connectionReadiness?.update(this.requiresConnection(), this.connectionLoadState, this.connectionTier.getIssue(), this.sendBtn);
@@ -635,6 +690,7 @@ export class ChatInput implements IChatInputPresenter {
         this.dictation.reset();
         const hadFiles = !!(this.options.onRequestFiles || this.options.onRequestReferences);
         this.options = options;
+        this.surface.update({extensions: options.inputExtensions});
         this.bindCallTargets();
         if ((options.onRequestFiles || options.onRequestReferences) && !hadFiles) this.registerMentions();
         this.executionMode.configure(options.executionModeInfo, options.maxAgentExchanges);
@@ -651,7 +707,7 @@ export class ChatInput implements IChatInputPresenter {
     }
 
     destroy(): void {
-        this.dictation.destroy();
+        this.surface.destroy();
         ++this.textRevision;
         this.contextPicker?.destroy();
         this.callTargets?.dispose();
@@ -766,6 +822,32 @@ export class ChatInput implements IChatInputPresenter {
         this.systemPromptAppendInput = this.container.querySelector('.llm-input__system-prompt-append') as HTMLTextAreaElement;
     }
 
+    private bindSurface(): void {
+        this.surface = createInputSurface(this.textarea, {
+            features: {voiceInput: true, submit: true}, voice: this.voiceOptions(),
+            submitButton: this.sendBtn, extensions: this.options.inputExtensions, enter: 'chat',
+            onSubmit: () => {void this.triggerSend();},
+            beforeKey: event => {
+                if (event.key !== 'Escape' || !this.helpPanel.isVisible) return this.pluginRegistry.key(event);
+                event.preventDefault();
+                this.hideHelp();
+                return true;
+            },
+            onChange: value => {
+                if (!this.transcribingVoice) {this.endVoiceTurn(); this.dictation.stopAutomatic();}
+                this.getDraftRevision();
+                this.adjustTextareaHeight();
+                this.config.text = value;
+                this.applyAvailability();
+                this.notifyConfigChange();
+                if (this.helpPanel.isVisible && value.length > 0) this.hideHelp();
+                this.pluginRegistry.input(value, this.textarea.selectionStart);
+            },
+        });
+        this.sendBtn.before(this.surface.actions);
+        this.container.querySelector('.llm-input__toolbar')!.after(this.surface.feedback);
+    }
+
     private bindEvents(): void {
         this.bindToolbarMenus();
         this.container.querySelector('.llm-input__btn--switch-target')?.addEventListener('click', () => { void this.switchExecutionTarget(); });
@@ -798,44 +880,15 @@ export class ChatInput implements IChatInputPresenter {
                     : 'persistent';
             this.notifyConfigChange();
         });
-        this.textarea.addEventListener('input', () => {
-            this.getDraftRevision();
-            this.adjustTextareaHeight();
-            this.config.text = this.textarea.value;
-            this.applyAvailability();
-            this.notifyConfigChange();
-            // Close help when user starts typing
-            if (this.helpPanel.isVisible && this.textarea.value.length > 0) this.hideHelp();
-
-            const cursorPos = this.textarea.selectionStart;
-            this.pluginRegistry.input(this.textarea.value, cursorPos);
-        });
+        this.bindSurface();
         this.textarea.addEventListener('focus', () => { this.container.dataset.editorComposing = 'true'; this.pluginRegistry.focus(); });
         this.textarea.addEventListener('blur', () => {
             delete this.container.dataset.editorComposing;
             this.pluginRegistry.blur();
         });
 
-        this.textarea.addEventListener('keydown', (e) => {
-            if (e.isComposing || e.keyCode === 229) return;
-            // Esc closes help panel before propagating to plugins
-            if (e.key === 'Escape' && this.helpPanel.isVisible) {
-                e.preventDefault();
-                this.hideHelp();
-                return;
-            }
-
-            if (this.pluginRegistry.key(e)) return;
-
-            if (shouldSubmitMessage(e)) {
-                e.preventDefault();
-                this.triggerSend();
-            }
-        });
-
         this.textarea.addEventListener('paste', (e) => this.attachmentMgr.handlePaste(e));
 
-        this.sendBtn.addEventListener('click', () => this.triggerSend());
         this.stopBtn.addEventListener('click', () => this.options.onStop());
         this.attachBtn.addEventListener('click', () => this.attachmentMgr.toggleAddMenu(
             (anchor, opts) => new PopupPanel(anchor, opts)
@@ -1034,6 +1087,7 @@ export class ChatInput implements IChatInputPresenter {
     }
 
     private async triggerSend(independent = false): Promise<void> {
+        if (!this.submittingVoice) {this.endVoiceTurn(); this.dictation.reset();}
         if (independent && (!this.options.onIndependentSend || !this.config.target || this.config.context || this.config.agentId.startsWith('remote:')
             || isCommandInput(this.textarea.value.trim()) || isDirectCommandInput(this.textarea.value.trim()))) {Toast.error(t('callable.independent.unsupported')); return;}
         if (!this.inputAvailable() || this.checkingConnection || this.submitting > 0 && !this.independentQueryAvailable()) return;
@@ -1097,6 +1151,7 @@ export class ChatInput implements IChatInputPresenter {
     private completeSubmission(send: ComposerSubmission): void {
         if (send.target?.kind !== 'flow' && !send.overrides?.flowId && (send.remote || !isDirectCommandInput(send.text))) this.recordExecutor(send.executor);
         if (this.connectionsDisposed) return;
+        if (this.voiceTurn) this.voiceTurn.accepted = true;
         this.consumeSubmission(send);
         if (send.remote) return;
         this.notifyConfigChange(); this.clearToolOutput();

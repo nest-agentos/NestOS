@@ -148,6 +148,7 @@ export class DagWorkbench {
     }
 
     setVisible(visible: boolean): void {
+        if (!visible) this.parameterPanel?.resetVoice();
         this.visible = visible; this.canvas?.setActive(visible); this.artifacts.setVisible(visible);
         if (!visible) {this.viewRequest++; this.stopRunRefresh(); this.toolDialog?.abort();}
         else if (this.mode === 'run' && this.run) void this.refreshRun(this.run.root.task.id);
@@ -247,6 +248,7 @@ export class DagWorkbench {
             this.inspectorMode = button.dataset.inspectorTab as 'parameters' | 'edit';
             void this.renderInspector(this.controller!.value);
         }));
+        if (this.inspectorMode !== 'parameters') this.parameterPanel.resetVoice();
         this.parameterPanel.root.hidden = this.inspectorMode !== 'parameters';
         inspector.append(this.parameterPanel.root);
         const content = inspector.querySelector<HTMLElement>('[data-inspector-content]')!;

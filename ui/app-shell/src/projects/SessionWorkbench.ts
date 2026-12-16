@@ -1754,6 +1754,7 @@ export class SessionWorkbench implements WorkspaceController {
                     const serverName = connectionName ?? project.displayName ?? project.name;
                     remoteEditor = await this.factory(mount, {conversation: controls, conversationInitial: prepared, signal: load.signal,
                         conversationPath: id => sessionDisplayPath(remoteSessionPath(target.folder, target.profileId, id, target.archived), project.project.id),
+                        saveProjectAttachment: this.projectAttachmentWriter(project),
                         onConversationTitle: title => {if (this.tabs.get(tabId) === tab && !load.signal.aborted) this.tabs.title(tabId, title);},
                         mountMoreMenu: target.nativeSessionId ? container => this.mountNativeSessionMenu(container, tab, target, project) : undefined,
                         conversationSource: {kind: controls.kind, label: harnessPresentation(controls.kind, target.profileId).label},
@@ -2340,6 +2341,17 @@ export class SessionWorkbench implements WorkspaceController {
             actionCapabilities: remote ? remoteSessionActionCapabilities({id: node.path, metadata: {custom: node.metadata}}) : undefined,
             disabled: node.metadata._disabled === true, description: localSessionStatus(node.metadata.sessionActivity)?.text
                 || String(node.metadata.navigationDescription ?? node.metadata.harnessLabel ?? '')};
+    }
+    private projectAttachmentWriter(project?: ProjectFolder | null): EditorOptions['saveProjectAttachment'] {
+        const driver = this.navigationFiles?.driver;
+        if (!driver || !project) return;
+        const parentPath = folderBrowserPath(project.path) + '/@files';
+        return async (name, content, signal) => {
+            signal.throwIfAborted();
+            const node = await driver.createFile({parentPath, name, content, overwrite: false, signal})
+                .catch(error => {throw localizeRemoteWriteError(error);});
+            return './' + node.name;
+        };
     }
     private bindFilePaste(list: HTMLElement, owner: WorkbenchTab<RetainedEditor>, path: string, label: string, readOnly: boolean) {
         let busy = false;
@@ -3965,7 +3977,7 @@ export class SessionWorkbench implements WorkspaceController {
         const root = project?.project.id === SUPERADMIN_PROJECT_ID;
         let displayedTitle = manifest.title;
         if (root) await this.refreshRootAccess();
-        return {signal, filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
+        return {signal, saveProjectAttachment: root ? undefined : this.projectAttachmentWriter(project), filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
             mountMoreMenu: container => {
                 const releaseInfo = this.familyActions?.mount(container, manifest, project?.project.id, root);
                 const releaseManagement = root && this.management
@@ -4252,7 +4264,8 @@ export class SessionWorkbench implements WorkspaceController {
             }}});
             const editor = await this.factory(mount, { signal: load.signal, hostContext: {...this.hostContext!, toggleSidebar: () => this.toggleSidebar()},
                 mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
-                mountCompactNavigation: (container, label) => this.tabs.mountCompactNavigation(container, project.displayName ?? project.name, () => this.toggleSidebar(), label), sessionDraft: draftOptions, filterExecutors: ids => this.filterProjectAgents(project.project.id, ids), remoteAgents: opening?.remoteAgents ?? this.remoteAgentControls(folder, project) });
+                mountCompactNavigation: (container, label) => this.tabs.mountCompactNavigation(container, project.displayName ?? project.name, () => this.toggleSidebar(), label), sessionDraft: draftOptions,
+                saveProjectAttachment: this.projectAttachmentWriter(project), filterExecutors: ids => this.filterProjectAgents(project.project.id, ids), remoteAgents: opening?.remoteAgents ?? this.remoteAgentControls(folder, project) });
             try { load.check(); } catch (error) { await editor.destroy(); mount.remove(); throw error; }
             this.editor = receiver = editor; this.active = draftId; this.editor.focus?.();
             tab.conversationId = composer.id; tab.panel.dataset.conversationId = composer.id;

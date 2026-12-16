@@ -51,3 +51,17 @@ it('discards a slow result after disposing the editor', async () => {
     await request;
     expect(changed).not.toHaveBeenCalled();
 });
+
+it('keeps session totals independent of context and shows the quote alongside a quota', () => {
+    const state = {...base, usage: {scope: 'transcript' as const, complete: false, observedAt: 1,
+        totals: {inputTokens: 25, outputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: 2, reasoningTokens: 7}},
+        usageEstimate: {currency: 'USD' as const, estimatedCostUsd: 0.000124, complete: true},
+        metrics: {observedAt: 1, contextWindow: {usedTokens: 4, limitTokens: 10}, quota: {windows: [{id: 'primary', usedPercent: 95}]}}};
+    const [context, quota] = nativeComposerIndicators(state);
+    expect(context.progress).toBe(0.4);
+    expect(context.rows?.[0].value).toContain('42');
+    expect(context.rows?.[0].value).toContain('部分记录');
+    expect(context.rows?.[0].value).toContain('0.000124');
+    expect(quota.value).toBe('5%');
+    expect(nativeComposerIndicators({...state, usageUnavailable: true})[0].rows?.[0].value).not.toContain('42');
+});

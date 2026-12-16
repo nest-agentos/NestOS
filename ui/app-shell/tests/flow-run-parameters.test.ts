@@ -55,6 +55,7 @@ it('runs from the right panel with validated parameters and connections without 
     const f = await setup(), navigate = vi.fn();
     f.root.addEventListener(NAVIGATION_EVENTS.NAVIGATE, navigate);
     expect(f.root.querySelector('.dag-run-parameters')?.closest('aside')).not.toBeNull();
+    expect(f.root.querySelectorAll('.dag-run-parameters [data-input-action="voiceInput"]')).toHaveLength(1);
     expect(f.root.querySelector('.dag-inspector__tabs [data-action="run"]')).not.toBeNull();
     expect(f.root.querySelector('.dag-toolbar [data-action="run"]')).toBeNull();
     f.run();
@@ -280,4 +281,41 @@ it('keeps an explicit optional unbinding while allowing required bindings to inh
     f.dialog.querySelectorAll<HTMLSelectElement>('[data-slot-connection]').forEach(field => {field.value = '';});
     f.submit(); await expect(f.result).resolves.toEqual({});
     expect(f.connection.bindings).toEqual({media: ''});
+});
+
+it('dictates Flow text through the normal field and leaves structured and policy parameters alone', async () => {
+    const f = prompt([{name: 'essay', type: 'string', required: true, inputSource: 'composer.text'},
+        {name: 'format', type: 'string', options: ['a', 'b']}, {name: 'config', type: 'json'},
+        {name: 'limit', type: 'number'}, {name: 'source', type: 'string', role: 'policy'}]);
+    const abort = vi.fn();
+    vi.stubGlobal('SpeechRecognition', class extends EventTarget {
+        abort = abort;
+        start() {
+            this.dispatchEvent(new Event('start'));
+            this.dispatchEvent(Object.assign(new Event('result'), {resultIndex: 0, results: [{isFinal: true, 0: {transcript: 'draft'}}]}));
+        }
+    });
+    try {
+        const buttons = f.dialog.querySelectorAll<HTMLButtonElement>('[data-input-action="voiceInput"]');
+        expect(buttons).toHaveLength(1);
+        buttons[0].click();
+        expect(f.dialog.querySelector<HTMLTextAreaElement>('[name="essay"]')!.value).toBe('draft');
+        expect(f.validate).not.toHaveBeenCalled();
+        f.submit();
+        expect(await f.result).toMatchObject({essay: 'draft'});
+        expect(abort).toHaveBeenCalledOnce();
+    } finally {vi.unstubAllGlobals();}
+});
+
+it('stops speech when leaving the run panel without losing the draft', async () => {
+    const f = await setup(), abort = vi.fn();
+    vi.stubGlobal('SpeechRecognition', class extends EventTarget {start() {} abort = abort;});
+    try {
+        f.field().value = 'keep';
+        f.root.querySelector<HTMLButtonElement>('.dag-run-parameters [data-input-action="voiceInput"]')!.click();
+        f.root.querySelector<HTMLButtonElement>('[data-inspector-tab="edit"]')!.click();
+        expect(abort).toHaveBeenCalledOnce();
+        f.root.querySelector<HTMLButtonElement>('[data-inspector-tab="parameters"]')!.click();
+        expect(f.field().value).toBe('keep');
+    } finally {vi.unstubAllGlobals();}
 });

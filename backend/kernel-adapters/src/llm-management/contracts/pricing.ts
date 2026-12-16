@@ -45,10 +45,11 @@ export interface ModelPricingConfig {
 
 /**
  * cost.seq 的 value 类型。
- * key = `{sessionId}|{providerId}|{date}`，同 key 每次请求累加。
+ * A request receipt or a legacy daily aggregate; both share the same read projection.
  * 一个 session 切换 provider 后产生独立记录（不同 key）。
  */
 export interface CostRecord {
+    unpricedRequests?: number;
     sessionId: string;
     providerId: string;
     /** 实际使用的连接 ID，比 provider 更细粒度 */

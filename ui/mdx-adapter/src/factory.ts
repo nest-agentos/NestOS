@@ -6,7 +6,7 @@ import {studyIndex} from './study-index';
 import { createMDxEditor as createEditor, defaultEditorFactory as createDefaultEditor, fileReference,
     type ScopedPersistenceStore,type MDxEditor, type PluginConfig, type MDxEditorFactoryConfig } from '@nestos/mdxeditor';
 import { t, createModuleLogger, randomUUID } from '@nestos/common';
-import { installNavigationButtonPresentation, editorFilePath, normalizeEditorOptions, type EditorOptions } from '@nestos/ui-common-adapter';
+import { voiceOptions, installNavigationButtonPresentation, editorFilePath, normalizeEditorOptions, type EditorOptions } from '@nestos/ui-common-adapter';
 import { createAdapterStore } from './srs-store';
 import { createAssetProvider, createFileResourceAssetProvider } from './assets';
 import { createDocumentHost } from './document-host';
@@ -48,6 +48,8 @@ function pluginDefaults(options: MDxAdapterOptions, path?: string, getPath: () =
     for (const [key, value] of Object.entries(options.defaultPluginOptions ?? {})) {
         if (typeof value === 'object' && value !== null) defaults[key] = value as Record<string, any>;
     }
+    defaults['interaction:voice'] = {...voiceOptions(), ...defaults['interaction:voice']};
+    defaults['interaction:ai-chat'] = {voice: voiceOptions(), ...defaults['interaction:ai-chat']};
     defaults['codeblock-controls'] = {wrapText: t('editor.wrap.label'), ...defaults['codeblock-controls']};
     defaults['interaction:codeblock-controls'] = {wrapText: t('editor.wrap.label'), ...defaults['interaction:codeblock-controls']};
     const titlebar = (defaults['core:titlebar'] ?? {}) as Record<string, unknown>;

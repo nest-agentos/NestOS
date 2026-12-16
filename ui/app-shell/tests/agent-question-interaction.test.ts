@@ -87,3 +87,17 @@ it('uses the same question projection for Flow invocation interactions', async (
     await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1));
     expect(JSON.parse(respond.mock.calls[0][0]).answers['Choose features']).toBe('["Read","Write"]');
 });
+
+it('stops dictation when a legacy reply is replaced and keeps the next request independent', () => {
+    const {root, panel, respond} = setup();
+    const abort = vi.fn();
+    vi.stubGlobal('SpeechRecognition', class extends EventTarget {start() {} abort = abort;});
+    try {
+        panel.show(inputInteraction({id: 'one', kind: 'input', prompt: 'Explain', payload: {}}, 2), respond);
+        root.querySelector<HTMLButtonElement>('[data-input-action="voiceInput"]')!.click();
+        panel.show(inputInteraction({id: 'two', kind: 'approval', prompt: 'Confirm', payload: {}}, 3), respond);
+        expect(abort).toHaveBeenCalledOnce();
+        expect(root.querySelector('textarea')!.value).toBe('');
+        expect(respond).not.toHaveBeenCalled();
+    } finally {vi.unstubAllGlobals();}
+});

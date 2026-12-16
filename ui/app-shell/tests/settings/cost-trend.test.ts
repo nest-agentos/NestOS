@@ -79,3 +79,15 @@ it('does not replace a newer trend with a slow older response', async () => {
     expect(container.querySelector('#cost-trend-chart')!.innerHTML).toContain('2025-02-01');
     expect(container.querySelector('#cost-trend-chart')!.innerHTML).not.toContain('$100.0000');
 });
+
+it('distinguishes missing rates from zero cost and preserves microdollars', async () => {
+    const missing = {...record('2026-01-01', 0), unpricedRequests: 1};
+    const first = await mount(vi.fn().mockResolvedValue([missing]));
+    expect(first.container.querySelector('#cost-summary-grid')?.textContent).toContain('未计价');
+    expect(first.container.querySelector('#cost-summary-grid')?.textContent).not.toContain('$0.00');
+});
+
+it('preserves microdollars in the summary', async () => {
+    const priced = await mount(vi.fn().mockResolvedValue([record('2026-01-01', 0.000124)]));
+    expect(priced.container.querySelector('#cost-summary-grid')?.textContent).toContain('$0.000124');
+});

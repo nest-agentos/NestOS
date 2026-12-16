@@ -774,8 +774,12 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
     private modelMetering(session: LLMSessionState) {
         const providerId = session.connection.providerId;
         const provider = this.providerManager.getFullProvider(providerId);
-        return {providerId, protocol: (model: string) => provider &&
-            (resolveModelProtocol(session.connection, provider, model) ?? getProviderDefaultProtocol(provider))};
+        const protocol = (model: string) => provider &&
+            (resolveModelProtocol(session.connection, provider, model) ?? getProviderDefaultProtocol(provider));
+        return {providerId, protocol, record: (receipt: import('./global-model-access').ModelReceipt) =>
+            this.costManager.recordUsage(receipt, {sessionId: session.id, connectionId: session.connection.id, providerId,
+                protocol, rates: model => this.providerManager.historyRates(session.personalModel?.templateId ?? providerId, model),
+                recordUsage: this.platformAccess(session)?.recordUsage}, this.logger)};
     }
 
     private acceptsTokenLimit(session: LLMSessionState): boolean {

@@ -1,3 +1,4 @@
+import {voiceOptions} from '@nestos/ui-common-adapter';
 import type {ConversationControls, ConversationSnapshot} from '../contracts';
 import {CHAT_ICONS, createModuleLogger, getLocale, t} from '@nestos/common';
 import {InstructionQueueView, type InstructionQueueEdit, type InstructionQueueSnapshot} from '@nestos/llm-ui';
@@ -18,7 +19,7 @@ export class NativeInstructionQueuePanel {
             return queue;
         };
         this.view = new InstructionQueueView(element, {
-            ownerId: 'native', locale: getLocale(), layout, initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue,
+            ownerId: 'native', locale: getLocale(), voice: voiceOptions(), layout, initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue,
             removeIcon: CHAT_ICONS.delete, labels: instructionQueueLabels(), replaceErrors: [NATIVE_COMMAND_CHANGED],
             onDiagnostic: event => { if (event.result === 'failure') log.warn('chat.native.queue.ui', event); else log.info('chat.native.queue.ui', event); },
             read: async () => apply(await controls.read()),

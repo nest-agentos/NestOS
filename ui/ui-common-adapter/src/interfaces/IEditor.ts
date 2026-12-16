@@ -115,6 +115,7 @@ export interface ConfigurationFormControls<T, TDiscovery> {
 }
 
 export interface EditorOptions<TSubmission = unknown, TInitial = unknown> {
+    readonly loadComposerDetails?: (signal: AbortSignal) => Promise<readonly {label: string; value: string}[]>;
     /** Last visible source line in an ordinary document, owned by the host. */
     readingPosition?: {line?: number | null; save(path: string, line: number, operationId: string): Promise<void>};
     /** Mount the complete host title bar, preserving supplied editor controls. */

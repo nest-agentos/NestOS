@@ -1,3 +1,4 @@
+import {globalModelBudgetsApi} from '../../node-host/src/http/global-model-budgets-api';
 import {expect, it} from 'vitest';
 import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -91,5 +92,48 @@ it('keeps a harness block through restart, duplicate receipts and budget edits u
         expect(budgets.harnesses.overview(scope, next)).toMatchObject({blockedUntil:null, settledUsdMicros:0, remainingUsdMicros:2_000});
         expect(budgets.harnesses.settle(scope, 'old-receipt', period, 200, next)
             .settledUsdMicros).toBe(0);
+    } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
+});
+
+function usageReader(budgets: GlobalModelBudgets, users: string[]) {
+    const api = globalModelBudgetsApi(budgets, {write() {}, async close() {}}, async () => users,
+        async () => ({ensureReady: async () => {}, listConnections: () => []}) as never, () => undefined, async () => {});
+    return async (actor: string, target = actor) => {
+        let result = '';
+        const response = {writeHead() {}, end(body: Buffer) {result = body.toString();}};
+        await api({method: 'GET', url: '/?userId=' + target} as never, response as never, actor, async () => true);
+        return JSON.parse(result);
+    };
+}
+
+it('isolates platform usage, deduplicates receipts and returns all balances only to the administrator', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'nestos-observed-'));
+    let budgets = await GlobalModelBudgets.open(directory);
+    const users = ['admin', 'alice', 'bob'];
+    try {
+        const alice = budgets.forUser('alice', async () => users);
+        alice.recordUsage!('a', 55, 124);
+        alice.recordUsage!('a', 55, 124);
+        budgets.forUser('bob', async () => users).recordUsage!('a', 12);
+        budgets.save('alice', {monthlyTokens: 500, monthlyUsdMicros: 1000, allowedConnectionIds: null}, 0);
+        const ticket = await alice.admit({connectionId: 'c', requestId: 'b', model: 'm', operation: 'chat',
+            estimate: () => ({tokens: 100, usdMicros: 300})});
+        await ticket!.settle(40, 120);
+        alice.recordUsage!('b', 40, 120);
+        budgets.close(); budgets = await GlobalModelBudgets.open(directory);
+        const read = usageReader(budgets, users), own = await read('alice');
+        expect(own.policy).toMatchObject({userId: 'alice', usage: {tokens: 95, usdMicros: 244, unpriced: 0},
+            settled: 40, remaining: 460, usdMicros: {settled: 120, remaining: 880}});
+        expect(Object.keys(own)).toEqual(['policy']);
+        await expect(read('alice', 'bob')).rejects.toMatchObject({code: 'EACCES'});
+        const self = await read('admin', 'admin&scope=self');
+        expect(self.userId).toBe('admin');
+        expect(self.summaries).toBeUndefined();
+        expect(self.users).toBeUndefined();
+        await expect(read('admin', 'alice&scope=self')).rejects.toMatchObject({code: 'EACCES'});
+        const team = await read('admin');
+        expect(team.summaries).toMatchObject([{userId: 'admin'}, {userId: 'alice', remaining: 460, remainingUsdMicros: 880},
+            {userId: 'bob', usage: {tokens: 12, unpriced: 1}, remaining: null, remainingUsdMicros: null}]);
+        expect(JSON.stringify(team.summaries)).not.toContain('requestId');
     } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
 });

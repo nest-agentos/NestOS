@@ -1,3 +1,4 @@
+import {createInputSurface, type InputSurface, voiceOptions} from '@nestos/ui-common-adapter';
 import { escapeHTML, FEEDBACK_ICONS, getLocale, t } from '@nestos/common';
 import { createInteractionCard, type InteractionCard, type InteractionResponse } from '@nestos/llm-ui';
 import type { ChatInputInteraction, InteractionReply } from '../../domain/ports/IChatInputPresenter';
@@ -10,6 +11,7 @@ export class InteractionPanel {
     private element?: HTMLElement;
     private pending?: Pending;
     private submitting = false;
+    private input?: InputSurface;
     private questionCard?: InteractionCard;
 
     constructor(private readonly container: HTMLElement) {}
@@ -31,6 +33,7 @@ export class InteractionPanel {
         this.element = element;
         this.renderOptions(request.options ?? []);
         this.mount(element);
+        this.input = createInputSurface(element.querySelector('textarea')!, {features: {voiceInput: true}, voice: voiceOptions()});
         if (focus) element.querySelector('textarea')!.focus({ preventScroll: true });
     }
 
@@ -38,6 +41,7 @@ export class InteractionPanel {
         if (interactionId && this.pending?.request.id !== interactionId) return;
         this.pending = undefined;
         this.submitting = false;
+        this.input?.destroy(); this.input = undefined;
         this.questionCard?.destroy(); this.questionCard = undefined;
         this.element?.remove();
         this.element = undefined;
@@ -53,7 +57,7 @@ export class InteractionPanel {
         this.questionCard = createInteractionCard({ id: request.id, revision: 0, state: 'pending', kind: 'input',
             title: title(request), detail: [fields.some(field => field.label === request.prompt) ? undefined : request.prompt,
                 request.details].filter(Boolean).join('\n') || undefined,
-            fields }, response => this.respondQuestions(pending, response), { locale: getLocale() });
+            fields }, response => this.respondQuestions(pending, response), { locale: getLocale(), voice: voiceOptions() });
         this.element = this.questionCard.element;
         this.element.classList.add('llm-input__interaction', 'llm-input__interaction--questions');
         this.mount(this.element);
@@ -90,6 +94,7 @@ export class InteractionPanel {
         const button = (event.target as Element).closest<HTMLButtonElement>('button');
         if (!button || !this.element?.contains(button) || this.submitting) return;
         if (button.dataset.interactionChoice !== undefined) {
+            this.input?.reset();
             this.element.querySelector('textarea')!.value = button.dataset.interactionChoice;
             this.element.querySelector('textarea')!.focus();
         } else if (button.dataset.interactionAction) {
@@ -118,6 +123,7 @@ export class InteractionPanel {
     }
 
     private setSubmitting(value: boolean): void {
+        if (value) this.input?.reset();
         this.submitting = value;
         this.element?.setAttribute('aria-busy', String(value));
         this.element?.querySelectorAll<HTMLButtonElement | HTMLTextAreaElement>('button, textarea')

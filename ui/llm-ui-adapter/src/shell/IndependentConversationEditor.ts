@@ -1,3 +1,4 @@
+import {projectReference} from './project-reference';
 import {composerNavigation, navigationCommandEntries} from './composer-navigation';
 import type {NativeCommandProvider} from '../independent/native-composer';
 import {type ConversationControls, type EditorOptions} from '../contracts';
@@ -117,7 +118,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         }, resize => {const view = this.view; if (!view) return; const draft = view.getDraft();
             view.configureInput({selection: {...draft.selection, imageResize: JSON.stringify(resize)}}, draft.revision);});
         const ocr = chatOcrPort(this.ocrControls, (ref, signal) => images.read(ref, {signal}));
-        return {promptHistoryPages: 3, savedPrompts: this.savedPrompts, images, ocr,
+        return {loadComposerDetails: this.options.loadComposerDetails, promptHistoryPages: 3, savedPrompts: this.savedPrompts, images, ocr, attachmentReference: projectReference(this.projectOptions, images),
             plugins: [...composerNavigation(this.options.composerNavigation), {id: 'native-composer-metadata', activate() {}, deactivate() {}, onFocus: () => this.binding?.startMetadata()}],
              messageActions: ({message}) => this.historyBranches?.actions(message.id) ?? [], locale: getLocale(), initialDraft: this.store.draft, onContentSelection: contentSelectionAction(this.options), onOpenSystemPath: this.options.hostContext?.openSystemPath, markdown: messageMarkdown(this.options),
             upload: this.options.readOnly ? undefined : this.store.upload.bind(this.store),

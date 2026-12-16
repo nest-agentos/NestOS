@@ -5,5 +5,7 @@ dialog.tutor-session.tutor-session--docked{position:fixed;inset:0 0 0 auto;margi
 .tutor-session>header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px;border-bottom:1px solid #8883}
 .tutor-session__actions{display:flex;align-items:center;gap:10px}
 .tutor-session>div{min-height:0;flex:1;position:relative;overflow:hidden}
+.tutor-inline > [role="status"]{overflow-wrap:anywhere}
+.tutor-inline [hidden]{display:none}
 .tutor-remember{display:inline-flex;align-items:center;gap:6px;font-size:12px;opacity:.8;margin-inline-start:auto;cursor:pointer}
 @media(max-width:650px){dialog.tutor-session{width:100vw;height:100dvh;max-width:none;max-height:none;border-radius:0}}

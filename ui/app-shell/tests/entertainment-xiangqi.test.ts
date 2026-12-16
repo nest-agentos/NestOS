@@ -40,9 +40,9 @@ function chooseMove(root: ParentNode, index: number): HTMLElement {
 
 it('keeps the last reply below the board and shares voice follow-ups with the saved discussion for that move', async () => {
     const {root, generateJson, write, view} = openGame();
-    let voice: {onresult?: (event: unknown) => void};
-    vi.stubGlobal('SpeechRecognition', class {
-        constructor() {voice = this;}
+    let voice: EventTarget;
+    vi.stubGlobal('SpeechRecognition', class extends EventTarget {
+        constructor() {super(); voice = this;}
         start() {}
         abort() {}
     });
@@ -64,7 +64,7 @@ it('keeps the last reply below the board and shares voice follow-ups with the sa
     button(live, '停止朗读').click();
     expect(cancel).toHaveBeenCalledOnce();
     button(live, '语音输入').click();
-    voice!.onresult!({results: [[{transcript: '为什么先占中路'}]]});
+    voice!.dispatchEvent(Object.assign(new Event('result'), {results: [{isFinal: true, 0: {transcript: '为什么先占中路'}}]}));
     expect(live.querySelector<HTMLInputElement>('form input')!.value).toBe('为什么先占中路');
     send(live);
     await vi.waitFor(() => expect(live.textContent).toContain('追问的回答'));

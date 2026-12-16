@@ -1,3 +1,4 @@
+import {createInputSurface, type InputSurface, voiceOptions} from '@nestos/ui-common-adapter';
 import { t } from '@nestos/common';
 import type { HarnessClient, HarnessProfile, HarnessSession, HarnessEvents } from '@nestos/app-contracts/services';
 import { historyText } from './history';
@@ -18,6 +19,7 @@ class HarnessControl {
     private readonly sessions = document.createElement('div');
     private readonly output = document.createElement('pre');
     private readonly interactions = document.createElement('div');
+    private voice?: InputSurface;
     private readonly prompt = document.createElement('textarea');
     private readonly status = document.createElement('p');
     private readonly send = document.createElement('button');
@@ -102,10 +104,14 @@ class HarnessControl {
         this.interrupt.onclick = () => { void this.run(async () => {
             if (this.selected && this.turnId) await this.client.interrupt(this.profile.value,this.selected.id,this.turnId,this.options());
         }); };
-        form.onsubmit = event => { event.preventDefault(); if (!this.send.disabled) void this.run(() => this.startTurn()); };
-        form.append(this.prompt,this.send,this.interrupt); return form;
+        form.append(this.prompt,this.send,this.interrupt);
+        this.voice = createInputSurface(this.prompt, {form, submitButton: this.send, signal: this.lifetime.signal,
+            features: {voiceInput: true, submit: true}, voice: voiceOptions(), enter: 'native',
+            onSubmit: () => this.run(() => this.startTurn())});
+        return form;
     }
     private async changeProfile() {
+        this.voice?.reset();
         this.generation++; this.completedTurns.clear(); this.selected = undefined; this.owned = false; this.turnId = undefined; this.cursor = undefined;
         this.pending = undefined; this.output.textContent = ''; this.interactions.replaceChildren(); this.interactionKey = ''; this.updateControls();
         const profile = this.profiles.find(p => p.id === this.profile.value);
@@ -131,6 +137,7 @@ class HarnessControl {
     }
     private async select(session: HarnessSession, owned: boolean) {
         if (this.submitting && !owned) return;
+        this.voice?.reset();
         const generation = ++this.generation; this.selected = session; this.owned = owned; this.turnId = undefined;
         this.output.textContent = t('harness.loading'); this.interactions.replaceChildren(); this.interactionKey = ''; this.updateControls();
         const history = await this.client.read(this.profile.value,session.id,this.options());

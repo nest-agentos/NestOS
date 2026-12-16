@@ -137,6 +137,14 @@ it('creates project Sessions from the selected project and edits its files in th
         expect(projectPanel.querySelector(`[data-resource-id="${projectPath}/@new"]`)).not.toBeNull();
         await workbench.openResource(projectPath + '/@new');
         expect(chat.mock.calls.at(-1)![1].sessionDraft).toBeDefined();
+        const save = chat.mock.calls.at(-1)![1].saveProjectAttachment, signal = new AbortController().signal;
+        const content = new Uint8Array([0, 255, 20]).buffer;
+        expect(await save('paste.bin', content, signal)).toBe('./paste.bin');
+        await expect(save('paste.bin', new ArrayBuffer(0), signal)).rejects.toThrow();
+        const saved = await projects.openFiles(other.path);
+        try {
+            expect(await saved.fs.driver.readContent('/paste.bin', {encoding: 'binary'})).toEqual(content);
+        } finally {await saved.dispose();}
         expect((await repository.listSummaries()).length).toBe(initialSessions);
         await workbench.openResource(projectPath);
         expect(sidebar.querySelector(`[data-item-id="${folderBrowserPath((await projects.personal()).path)}"]`)).toBeNull();

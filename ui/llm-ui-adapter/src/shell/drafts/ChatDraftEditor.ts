@@ -1,3 +1,4 @@
+import {projectReference} from '../project-reference';
 import {composerNavigation} from '../composer-navigation';
 import {sessionReferenceCandidates} from '../../independent/session-references';
 import {type EditorOptions} from '../../contracts';
@@ -158,7 +159,7 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
         const images = this.imageHost;
         const ocr = chatOcrPort(this.controls.ocr, (ref, signal) => images.read(ref, {signal}));
         return prepareImageChatOptions({searchResources: sessionReferenceCandidates(this.controls.commands, {navigation: 'projects', projectId: this.config.sessionDraft?.scope?.id}), savedPrompts: this.config.savedPrompts, inputPresentation: 'host', attachmentMenu: chatAttachmentMenu(true), plugins: [...composerNavigation(this.config.composerNavigation), ...workspaceInputPlugins(this.controls.commands, {navigation: 'projects', projectId: this.config.sessionDraft?.scope?.id},
-            () => this.store.preferences(this.view?.getDraft()).agentId)], ocr,
+            () => this.store.preferences(this.view?.getDraft()).agentId)], ocr, attachmentReference: projectReference(this.config, images),
             source: this.source, operations: this.ledger, locale: getLocale(), initialDraft: restoreDraftTarget(this.store.draft, this.callTargets(), undefined, this.preferredAgent(store.draft)),
             actions: {send: async () => {throw new Error('Draft must materialize before dispatch');}, prepareSend: (input, draft) => this.prepare(input, draft),
                 reconcile: async operationId => ({status: 'unknown', operationId, message: t('chat.submission.unconfirmed')})},

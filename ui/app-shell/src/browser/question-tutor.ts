@@ -102,7 +102,7 @@ function panel(root:HTMLElement,host:TutorHost,signal:AbortSignal,remember:{get(
     chat.textContent=t('tutor.chat');chat.target='_blank';chat.rel='noopener';chat.hidden=true;
     check.type='checkbox';check.checked=remember.get();check.onchange=()=>remember.set(check.checked);
     opt.className='tutor-remember';opt.hidden=true;opt.append(check,t('tutor.remember'));
-    output.style.overflowWrap='anywhere';output.setAttribute('role','status');
+    output.setAttribute('role','status');
     row.append(button,chat,opt);box.append(row,output);root.append(box);
     const linked=(id:string)=>{
         chat.href=workbenchHash(sessionRoute(id,'main'));chat.hidden=false;opt.hidden=false;

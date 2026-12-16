@@ -17,20 +17,24 @@ export function entertainmentGames(backend: ApplicationBackend, slug: string, na
         manifest: {id: 'xiangqi', version: '0.1.0', apiVersion: GAME_PLUGIN_API_VERSION,
             menu: {label: t('application.xiangqi')}, usesLlm: true, savesGame: true},
         async load() {
-            const [module, {bindSessionReferenceInput, sessionReferenceCandidates, sessionReferenceExcerpt}] = await Promise.all([
+            const [module, {sessionReferenceCandidates, sessionReferenceExcerpt}] = await Promise.all([
                 import('@nestos/cchess'), import('@nestos/llm-ui-adapter/independent'), import('@nestos/cchess/style.css'),
             ]);
             const scope = {navigation: 'projects'};
             const commands = harness?.commandBus;
-            return module.createXiangqiGame(input => bindSessionReferenceInput({...input, onSubmit: async () => {
-                const text = input.input.value;
-                try {
-                    const excerpt = await sessionReferenceExcerpt(commands, scope, text);
-                    if (!input.signal.aborted && input.input.value === text) input.onSubmit(excerpt ? `${text}\n\n${excerpt}` : text);
-                } catch {
-                    if (!input.signal.aborted) {input.input.setCustomValidity(t('room.error.ROOM_REFERENCE_UNAVAILABLE')); input.input.reportValidity();}
-                }
-            }, onInput: () => input.input.setCustomValidity('')}, sessionReferenceCandidates(commands, scope, true)));
+            return module.createXiangqiGame(input => ({
+                onMention: sessionReferenceCandidates(commands, scope, true),
+                onChange: () => input.input.setCustomValidity(''),
+                onSubmit: async () => {
+                    const text = input.input.value;
+                    try {
+                        const excerpt = await sessionReferenceExcerpt(commands, scope, text);
+                        if (!input.signal.aborted && input.input.value === text) input.onSubmit(excerpt ? `${text}\n\n${excerpt}` : text);
+                    } catch {
+                        if (!input.signal.aborted) {input.input.setCustomValidity(t('room.error.ROOM_REFERENCE_UNAVAILABLE')); input.input.reportValidity();}
+                    }
+                },
+            }));
         },
     }]);
     const entries = registry.list().map(manifest => {

@@ -34,7 +34,7 @@ export function createMailThreadList(container: HTMLElement, open: (id: string) 
             rows = rows.map(row => row.id === active || row.id === id ? {...row, display: {...row.display, current: row.id === id}} : row);
             active = id; await navigation.setItems(rows);
         },
-        scrollToTop() {const body = list.querySelector('.vfs-node-list__body'); if (body) body.scrollTop = 0;},
+        scrollToTop: () => navigation.scrollToTop(),
         toggleSelection: () => {navigation.setSelectionMode(!navigation.getSelectionMode()); return navigation.getSelectionMode();},
         clearSelection: () => navigation.setSelectionMode(false),
         destroy() {list.removeEventListener(VFS_DOM_EVENTS.resourceActivated, deferActivation); navigation.destroy(); list.remove(); empty.remove();},

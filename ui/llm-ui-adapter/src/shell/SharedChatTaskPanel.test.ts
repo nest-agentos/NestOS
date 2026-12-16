@@ -9,7 +9,7 @@ it('freezes approval revisions and keeps a failed response available for explici
     const attachment = {revision: 7, respondApproval: respond};
     const panel = new SharedChatTaskPanel(vi.fn()); document.body.append(panel.element); panel.bind(attachment as unknown as RunAttachmentController);
     panel.callbacks.onWaiting?.({id: 'approval', kind: 'approval', prompt: 'Confirm', requestedAt: 1} as never);
-    const approve = panel.element.querySelector<HTMLButtonElement>('button')!; approve.click();
+    const approve = panel.element.querySelector<HTMLButtonElement>('[data-decision-id="approved"]')!; approve.click();
     await vi.waitFor(() => expect(panel.element.textContent).toContain('TASK_REVISION_CONFLICT'));
     expect(respond).toHaveBeenCalledWith('approval', true, '', 7);
     panel.setActive(false); expect(approve.disabled).toBe(true); panel.setActive(true);
@@ -53,7 +53,7 @@ it('keeps approvals for privileged tasks which have no Session message owner', a
     document.body.append(panel.element); panel.bind(attachment as unknown as RunAttachmentController);
     panel.callbacks.onWaiting?.({id: 'approval', kind: 'approval', prompt: 'Confirm command', requestedAt: 1} as never);
     await vi.waitFor(() => expect(panel.element.querySelector('button')).not.toBeNull());
-    panel.element.querySelector<HTMLButtonElement>('button')!.click();
+    panel.element.querySelector<HTMLButtonElement>('[data-decision-id="approved"]')!.click();
     await vi.waitFor(() => expect(attachment.respondApproval).toHaveBeenCalledWith('approval', true, '', 1)); panel.destroy();
 });
 it('hands off a tool permission request without rendering generic approval while the branch catches up', async () => {

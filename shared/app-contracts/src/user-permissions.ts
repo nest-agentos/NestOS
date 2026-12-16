@@ -130,6 +130,7 @@ export interface PersonalModelsManagement {
 }
 
 export interface ModelBudgetPolicy {
+    usage?: {tokens: number; usdMicros: number; unpriced: number};
     userId: string;
     revision: number;
     allowedConnectionIds: string[] | null;
@@ -155,6 +156,7 @@ export interface HarnessBudgetPolicy {
     blockedUntil: string | null;
 }
 export interface ModelBudgetOverview {
+    summaries?: Array<Pick<ModelBudgetPolicy, 'userId' | 'period' | 'usage' | 'remaining'> & {remainingUsdMicros: number | null}>;
     policy: ModelBudgetPolicy;
     users?: string[];
     connections?: Array<{id: string; name: string}>;
@@ -165,6 +167,7 @@ export type ModelBudgetCommand = {userId: string} & (
     | {action: 'saveHarness'; vmId: string; harness: HarnessBudgetPolicy['harness']; expectedRevision: number; monthlyUsdMicros: number | null}
 );
 export interface ModelBudgetsManagement {
+    current?(signal: AbortSignal): Promise<ModelBudgetPolicy>;
     overview(userId?: string, signal?: AbortSignal): Promise<ModelBudgetOverview>;
     change(command: ModelBudgetCommand): Promise<ModelBudgetPolicy>;
 }

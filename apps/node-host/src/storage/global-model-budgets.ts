@@ -56,6 +56,7 @@ export class GlobalModelBudgets {
 
     forUser(userId: string, enrolled: () => Promise<string[]>, audit?: AuditPort, resolveRates?: ResolveRates): GlobalModelAccess {
         return {
+            recordUsage: (requestId, tokens, micros) => this.recordUsage(userId, requestId, tokens, micros),
             canUse: id => this.canUse(userId, id),
             subscribe: listener => this.subscribe(userId, listener),
             admit: async request => {
@@ -76,11 +77,45 @@ export class GlobalModelBudgets {
         };
     }
 
+    // Observations are isolated from quota holds. Enabling a limit cannot charge earlier unrestricted calls.
+    private recordUsage(userId: string, requestId: string, tokens: number, micros?: number) {
+        if (!Number.isSafeInteger(tokens) || tokens < 0 || (micros !== undefined && (!Number.isSafeInteger(micros) || micros < 0)))
+            throw new FSError('EINVAL', 'Invalid model usage');
+        const period = this.attempt(userId, requestId)?.period ?? monthOf(new Date());
+        this.statement(`INSERT INTO model_usage_receipt (user_id, request_id, period, tokens, micros)
+            VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, request_id) DO NOTHING`).run(userId, requestId, period, tokens, micros ?? null);
+    }
+
+    private monthlyUsage(period: string, userId?: string) {
+        const query = `SELECT user_id, SUM(tokens) AS tokens, COALESCE(SUM(micros),0) AS usdMicros,
+            COUNT(*) - COUNT(micros) AS unpriced FROM model_usage_receipt WHERE period=?`;
+        const rows = (userId === undefined ? this.statement(query + ' GROUP BY user_id').all(period)
+            : this.statement(query + ' AND user_id=? GROUP BY user_id').all(period, userId)) as UsageRow[];
+        return new Map(rows.map(({user_id, ...value}) => [user_id, value]));
+    }
+
+    summaries(users: string[], now = new Date()) {
+        const period = monthOf(now), usage = this.monthlyUsage(period);
+        const totals = (table: 'model_month' | 'model_cost_month') => {
+            const rows = this.statement(`SELECT user_id, settled, reserved, unknown FROM ${table} WHERE period=?`)
+                .all(period) as Array<Totals & {user_id: string}>;
+            return new Map(rows.map(row => [row.user_id, row]));
+        };
+        const tokens = totals('model_month'), costs = totals('model_cost_month');
+        return users.map(userId => {
+            const policy = this.policy(userId);
+            return {userId, period, usage: usage.get(userId),
+                remaining: remaining(policy.monthlyTokens, tokens.get(userId) ?? emptyTotals),
+                remainingUsdMicros: remaining(policy.monthlyUsdMicros, costs.get(userId) ?? emptyTotals)};
+        });
+    }
+
     overview(userId: string, administrator = false, now = new Date()) {
         const period = monthOf(now), policy = this.policy(userId), totals = this.totals(userId, period);
         const costs = this.costTotals(userId, period);
         const unresolved = administrator ? this.unresolved(userId) : undefined;
-        return {userId, ...policy, period, ...totals, remaining: remaining(policy.monthlyTokens, totals),
+        const usage = this.monthlyUsage(period, userId).get(userId);
+        return {userId, ...policy, period, usage, ...totals, remaining: remaining(policy.monthlyTokens, totals),
             usdMicros: {...costs, remaining: remaining(policy.monthlyUsdMicros, costs)}, unresolved};
     }
 
@@ -270,8 +305,12 @@ function meteredAmounts(request: GlobalModelRequest, usdLimit: number | null, ra
     return {tokens, micros};
 }
 
+interface UsageRow {user_id: string; tokens: number; usdMicros: number; unpriced: number}
 interface PolicyRow {user_id: string; revision: number; allowed_ids: string; maximum: number | null; maximum_micros: number | null}
 const schema = `
+CREATE TABLE IF NOT EXISTS model_usage_receipt (user_id TEXT NOT NULL, request_id TEXT NOT NULL, period TEXT NOT NULL,
+    tokens INTEGER NOT NULL, micros INTEGER, PRIMARY KEY (user_id, request_id));
+CREATE INDEX IF NOT EXISTS model_usage_period ON model_usage_receipt(period, user_id);
 CREATE TABLE IF NOT EXISTS model_policy (user_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, allowed_ids TEXT NOT NULL, maximum INTEGER);
 CREATE TABLE IF NOT EXISTS model_month (user_id TEXT NOT NULL, period TEXT NOT NULL, settled INTEGER NOT NULL, reserved INTEGER NOT NULL,
     unknown INTEGER NOT NULL, PRIMARY KEY (user_id, period));

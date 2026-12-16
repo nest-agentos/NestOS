@@ -1,3 +1,4 @@
+import {voiceOptions} from '@nestos/ui-common-adapter';
 import type {TaskRecord} from '@nestos/durable-kernel/contracts';
 import {FlowTaskInputDialog} from './FlowTaskInputDialog';
 import type {ICommandBus} from '@nestos/llm-session/contracts';
@@ -78,7 +79,7 @@ export class SharedChatTaskPanel {
             kind: 'approval', title: input.prompt, detail: input.details, decisions: [{id: 'approved', label: t('action.confirm')}, {id: 'rejected', label: t('action.cancel')}], note: true}
             : {id: request.id, revision, state: 'pending', kind: 'input', title: input.prompt, detail: input.details,
                 fields: input.fields?.length ? input.fields : [{id: 'answer', label: input.prompt, kind: 'text', required: true}]};
-        this.card = createInteractionCard(projection, response => this.respond(request, key, response, revision), {locale: getLocale()}); this.requests.append(this.card.element);
+        this.card = createInteractionCard(projection, response => this.respond(request, key, response, revision), {voice: voiceOptions(), locale: getLocale()}); this.requests.append(this.card.element);
     }
     private showStructuredInput(request: InteractionRequest<JsonValue>): boolean {
         const attachment = this.attachment!;

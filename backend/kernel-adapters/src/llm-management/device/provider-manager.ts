@@ -93,14 +93,17 @@ export class ProviderManager {
                 merged.set(p.id, p);
             }
         }
-        // Apply pricing config to all model price fields
-        for (const [id, provider] of merged) {
-            merged.set(id, {
+        this._providers = merged;
+        this.applyPricing();
+    }
+
+    private applyPricing(): void {
+        for (const [id, provider] of this._providers) {
+            this._providers.set(id, {
                 ...provider,
                 models: provider.models.map(m => applyPricingToModel(m, provider.id, this._pricingConfig)),
             });
         }
-        this._providers = merged;
     }
 
     async saveProvider(provider: LLMProvider, systemFS?: IFileSystem): Promise<void> {
@@ -152,6 +155,11 @@ export class ProviderManager {
         return this.presets.pricing.reference_catalog ? {...config, reference_catalog: structuredClone(this.presets.pricing.reference_catalog)} : config;
     }
 
+    historyRates(providerId: string, model: string): GlobalModelRates | undefined {
+        const rates = this._pricingConfig && resolvePricingEntry(this._pricingConfig, providerId, model)?.entry.price;
+        if (rates?.length === 4 && rates.every(rate => Number.isFinite(rate) && rate >= 0)) return [...rates];
+    }
+
     budgetRates(providerId: string, model: string): GlobalModelRates | undefined {
         if (!this._pricingConfig || !this._providers.has(providerId)) return;
         const quote = resolvePricingEntry(this._pricingConfig, providerId, model);
@@ -169,7 +177,7 @@ export class ProviderManager {
     async writePricing(config: import('@nestos/kernel-adapters/contracts').ModelPricingConfig): Promise<void> {
         await writePricingConfig(this.engine, config);
         this._pricingConfig = config;
-        this.reloadProvidersFrom([...this._providers.values()].filter(p => !p.isBuiltin));
+        this.applyPricing();
     }
 
     /** Expose the full provider map for cross-manager use */

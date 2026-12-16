@@ -1,5 +1,4 @@
 import {fileContentFormat} from './file-format';
-import type {AiChatPluginOptions} from '@nestos/mdxeditor';
 import {folderBrowserPath, projectRelativePath, sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
 import {SessionCommand, type RootCallTarget, type RootTargetCatalog, type SubmissionRequest, type SubmissionReceipt} from '@nestos/llm-session/contracts';
@@ -27,11 +26,10 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
             association?: Association; host?: AiChatHost; storedAnchors?: boolean; savedContent?: () => string;
         } | undefined;
         if (supplied?.host) return factory(container, options);
-        const {bindSessionReferenceInput, sessionReferenceCandidates} = await import('@nestos/llm-ui-adapter/independent');
+        const {sessionReferenceCandidates} = await import('@nestos/llm-ui-adapter/independent');
         const association = supplied?.association ?? ('sessionId' in target && target.sessionId ? {sessionId: target.sessionId} : undefined);
         const scope = () => documentReferenceScope(services, association, isSession ? target.sessionId : undefined);
-        const candidates = sessionReferenceCandidates(services.commandBus, scope, true);
-        const bindInput: NonNullable<AiChatPluginOptions['bindInput']> = input => bindSessionReferenceInput(input, candidates);
+        const onMention = sessionReferenceCandidates(services.commandBus, scope, true);
         const pending = new Map<string, Pending>(), messageAnchors = new Map<string, MessageAnchor>();
         let reading: Promise<RootTargetCatalog> | undefined;
         const catalog = () => reading ??= services.commandBus.execute<RootTargetCatalog>(SessionCommand.ListTargets)
@@ -132,13 +130,13 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
             };
         }
         editor = await factory(container, isSession ? {...options, defaultPluginOptions: {...options.defaultPluginOptions,
-            'interaction:ai-chat': {bindInput, createHost: (source: MessageAnchor) => {
+            'interaction:ai-chat': {onMention, createHost: (source: MessageAnchor) => {
                 messageAnchors.set(source.documentPath, {...source});
                 return {...host, getDefaultTarget: async ({signal}: {signal: AbortSignal}) => {
                     const choice = await defaultTarget(source.branch); signal.throwIfAborted(); return choice;
                 }};
             }}}}
-            : {...options, plugins: [...(options.plugins ?? []), ['interaction:ai-chat', {host, bindInput}]]});
+            : {...options, plugins: [...(options.plugins ?? []), ['interaction:ai-chat', {host, onMention}]]});
         const rename = editor.updateNodeId?.bind(editor);
         if (rename) editor.updateNodeId = path => {
             documentPath = path; const previous = links; links = undefined;

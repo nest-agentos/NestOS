@@ -1,3 +1,4 @@
+import {composerAccountDetails} from './composer-account-details';
 import {showAuditNavigation} from './navigation/audit-navigation';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHarnessTarget, workbenchSessionProject, workspaceHash} from '@nestos/app-contracts/routing';
@@ -255,7 +256,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             }
             const initial = config.initialData as import('@nestos/app-contracts/services').SessionEditorInitialData | undefined;
             const inManagement = initial?.manifest?.folder?.endsWith(SUPERADMIN_PROJECT_PATH + '/@sessions') ?? false;
-            return withMarkdown(container, {...config, executorUsage, composerNavigation: conversationNavigation.composer(inManagement),
+            return withMarkdown(container, {...config, executorUsage, loadComposerDetails: composerAccountDetails(options.userPermissions?.modelBudgets), composerNavigation: conversationNavigation.composer(inManagement),
                 mountMoreMenu: root => {
                     const release = config.mountMoreMenu?.(root);
                     const remove = conversationNavigation.mountMenu(root, inManagement);

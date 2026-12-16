@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import {composerAccountDetails} from '../src/composer-account-details';
 import {afterEach, expect, it, vi} from 'vitest';
 import {t} from '@nestos/common';
 import {UserManagementEditor} from '../../app-settings/src/editors/UserManagementEditor';
@@ -48,3 +49,32 @@ async function mount(modelBudgets: ModelBudgetsManagement) {
     await editor.render();
     return view;
 }
+
+it('lists platform usage and both balances for administrators in one overview', async () => {
+    const overview = vi.fn(async () => ({users: ['alice', 'bob'], policy: {...initial, usage: {tokens: 100, usdMicros: 124, unpriced: 0}},
+        summaries: [{userId: 'alice', period: initial.period, remaining: 840, remainingUsdMicros: null},
+            {userId: 'bob', period: initial.period, remaining: 90, remainingUsdMicros: 750000,
+                usage: {tokens: 10, usdMicros: 250000, unpriced: 0}}]}));
+    const view = await mount({overview, change: vi.fn()});
+    const rows = view.querySelectorAll('.um-usage tbody tr');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('0.000124');
+    expect(rows[1].textContent).toContain('bob');
+    expect(rows[1].textContent).toContain('0.25');
+    expect(rows[1].textContent).toContain('0.75');
+    expect(overview).toHaveBeenCalledOnce();
+});
+
+it('reads only the current account on demand and uses server balances including holds', async () => {
+    const current = vi.fn(async () => ({...initial, usage: {tokens: 350, usdMicros: 124, unpriced: 2}}));
+    const overview = vi.fn(), read = composerAccountDetails({current, overview, change: vi.fn()})!;
+    expect(current).not.toHaveBeenCalled();
+    const signal = new AbortController().signal, rows = await read(signal);
+    expect(current).toHaveBeenCalledWith(signal);
+    expect(overview).not.toHaveBeenCalled();
+    expect(rows[0].value).toContain('350 Token');
+    expect(rows[0].value).toContain('0.000124');
+    expect(rows[0].value).toContain('2 次未计价');
+    expect(rows[1].value).toContain('840 /');
+    expect(rows[2].value).toBe(t('modelBudgets.infinite'));
+});

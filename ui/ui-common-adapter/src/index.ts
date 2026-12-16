@@ -37,3 +37,4 @@ export type { SettingsSave } from './components/SettingsAutoSave';
 
 export { installNavigationButtonPresentation } from './components/navigation-button';
 export * from '@nestos/ui-common';
+export {voiceOptions} from './voice';

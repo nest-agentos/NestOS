@@ -16,9 +16,10 @@ export class FlowRunParameters {
     private readonly lifetime = new AbortController();
     private connection?: FlowConnectionSelection;
     private imagesReady?: () => Promise<void> | undefined;
-    private unbindFields?: () => void;
+    private fields?: ReturnType<typeof bindFlowRunState>;
     private ready: Promise<void>;
     private sources?: ParameterSources;
+    private unmountSources?: () => void;
 
     constructor(private readonly draft: FlowDraft, private readonly commands: ICommandBus) {
         this.key = FlowRunParameters.keyFor(draft);
@@ -47,13 +48,12 @@ export class FlowRunParameters {
             if (this.disposed) return;
             this.connection = connection;
             const fields = this.root.querySelector<HTMLFieldSetElement>('[data-run-fields]')!;
-            this.unbindFields?.();
+            this.releaseFields();
             fields.innerHTML = flowParameterFields(this.draft.parameters ?? [], connection, this.draft.inputGroups);
             fields.disabled = false;
-            const unbind = bindFlowRunState(this.root, this.draft.parameters ?? [], this.draft.inputGroups ?? [], connection);
+            this.fields = bindFlowRunState(this.root, this.draft.parameters ?? [], this.draft.inputGroups ?? [], connection);
             this.sources = new ParameterSources(this.commands, {navigation: 'projects'}, this.draft.parameters ?? []);
-            const unmount = this.sources.mount(this.root);
-            this.unbindFields = () => {unbind(); unmount();};
+            this.unmountSources = this.sources.mount(this.root);
             const images = bindFlowImageFields(this.root, this.draft.parameters ?? [], connection.assets);
             const files = bindFlowFileFields(this.root, this.draft.parameters ?? [], connection.assets);
             this.imagesReady = () => {
@@ -70,7 +70,15 @@ export class FlowRunParameters {
         }
     }
 
+    private releaseFields(): void {
+        this.fields?.destroy(); this.fields = undefined;
+        this.unmountSources?.(); this.unmountSources = undefined;
+    }
+
+    resetVoice(): void {this.fields?.reset();}
+
     async read(): Promise<FlowRunInput | null> {
+        this.resetVoice();
         await this.ready;
         if (this.disposed || !this.connection) return null;
         try {
@@ -97,7 +105,7 @@ export class FlowRunParameters {
     destroy(): void {
         this.disposed = true;
         this.lifetime.abort();
-        this.unbindFields?.();
+        this.releaseFields();
         this.root.dispatchEvent(new Event('close'));
         this.root.remove();
     }

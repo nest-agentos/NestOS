@@ -59,12 +59,18 @@ export function globalModelBudgetsApi(budgets: GlobalModelBudgets, audit: AuditP
 
 async function overview(url: string | undefined, actor: string, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,
     admin: () => Promise<LLMDeviceDriver>, vmmForUser: VmmForUser) {
-    const target = new URL(url ?? '/', 'https://localhost').searchParams.get('userId') ?? actor;
+    const params = new URL(url ?? '/', 'https://localhost').searchParams;
+    const target = params.get('userId') ?? actor;
+    if (params.get('scope') === 'self') {
+        if (target !== actor) throw new FSError('EACCES', 'Unknown model account');
+        return policyWithHarnesses(budgets, actor, vmmForUser);
+    }
     if (!userId.safeParse(target).success || actor !== 'admin' && target !== actor) throw new FSError('EACCES', 'Unknown model account');
     if (actor !== 'admin') return {policy: policyWithHarnesses(budgets, actor, vmmForUser)};
     const [users, connections] = await Promise.all([enrolled(), platformConnections(admin)]);
     if (!users.includes(target)) throw new FSError('ENOENT', 'Unknown enrolled model account');
-    return {policy: policyWithHarnesses(budgets, target, vmmForUser, true), users, connections};
+    const now = new Date();
+    return {policy: policyWithHarnesses(budgets, target, vmmForUser, true, now), users, connections, summaries: budgets.summaries(users, now)};
 }
 
 async function apply(input: z.infer<typeof command>, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,
@@ -90,9 +96,9 @@ function savePlatformBudget(budgets: GlobalModelBudgets, input: Extract<z.infer<
         allowedConnectionIds: allowedConnectionIds && [...new Set(allowedConnectionIds)]}, input.expectedRevision);
 }
 
-function policyWithHarnesses(budgets: GlobalModelBudgets, userId: string, vmmForUser: VmmForUser, includeUnresolved = false) {
-    const vmId = vmmForUser(userId), now = new Date();
-    return {...budgets.overview(userId, includeUnresolved),
+function policyWithHarnesses(budgets: GlobalModelBudgets, userId: string, vmmForUser: VmmForUser, includeUnresolved = false, now = new Date()) {
+    const vmId = vmmForUser(userId);
+    return {...budgets.overview(userId, includeUnresolved, now),
         harnesses: vmId ? billedHarnesses.map(harness => budgets.harnesses.overview({userId, vmId, harness}, now)) : []};
 }
 

@@ -30,7 +30,7 @@ app-contracts ────▶ llm-swarm/contracts
 |---|---|
 | `@nestos/common` | 通用工具、导航接口、日志、i18n 与图标元数据；无运行时包依赖，不再转发 LLM 契约。 |
 | `@nestos/workbench` | 工作台快照、窗口注册和排序。应用注入状态存储和业务操作。 |
-| `@nestos/ui-common` | 零运行时依赖的通用 DOM 组件和样式，包括按钮、确认详情、折叠区、分段选择、标签条和标签编辑器。 |
+| `@nestos/ui-common` | 零运行时依赖的通用 DOM 组件和样式，包括 `createInputSurface` 可扩展输入区、独立语音子入口 `/voice`、按钮、确认详情、折叠区、分段选择、标签条和标签编辑器。 |
 | `@nestos/workbench-ui` | 工作台标签页视口、编辑器恢复、资源图标和工作流展示。通过 ui-common 兼容导出原有通用控件。 |
 | `@nestos/llm-context` | 零运行时依赖的上下文领域：Profile、装配、窗口预算、Notes、原始历史、不可变请求与内容存储端口。详见 [Context API](context-api.md)。 |
 | `@nestos/durable-kernel` | 持久化执行内核：`DurableTaskProgram`（init/reduce 状态机）、`EffectAdapter`、Task/Resource/Budget/Interaction 调度与恢复。 |

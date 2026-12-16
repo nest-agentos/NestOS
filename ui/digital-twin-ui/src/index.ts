@@ -1,3 +1,4 @@
+import {createInputSurface, type InputSurface, voiceOptions} from '@nestos/ui-common-adapter';
 import {readCollectionExecutor} from './collection-fields';
 import type {ScannerTarget, SourceConnections, TwinWorkbenchHost} from './host';
 import {scannerFieldChange, updateExecutorMode, updateInputMode, readScannerExecutor, readScannerFile} from './scanner-fields';
@@ -185,6 +186,7 @@ export class TwinWorkbench {
     invalidateFromEvents(): void {if (!this.abort.signal.aborted) this.serviceChanged();}
     setVisible(visible: boolean): void {
         this.visible = visible;
+        if (!visible) this.voices.forEach(voice => voice.reset());
         if (visible && this.eventsDirty && !this.abort.signal.aborted) this.serviceChanged();
     }
     private async refresh(): Promise<void> {
@@ -220,6 +222,12 @@ export class TwinWorkbench {
         if (this.page === 'runs') return back + scanRunPage(snapshot, this.selectedSession);
         return back + memories(snapshot, this.page, this.selectedSession.startsWith('scan:') ? this.selectedSession.slice(5) : undefined);
     }
+    private voices: InputSurface[] = [];
+    private mountVoices(): void {
+        this.voices.forEach(control => control.destroy());
+        this.voices = [...this.options.editor.querySelectorAll<HTMLTextAreaElement>('textarea[name=inputText], textarea[name=focus]')]
+            .map(input => createInputSurface(input, {features: {voiceInput: true}, voice: voiceOptions(), signal: this.abort.signal}));
+    }
     private render(): void {
         if (this.abort.signal.aborted) return;
         const expandedHistory = new Set([...this.options.editor.querySelectorAll<HTMLDetailsElement>('[data-scanner-history][open]')].map(item => item.dataset.scannerHistory));
@@ -233,6 +241,7 @@ export class TwinWorkbench {
         this.options.editor.querySelectorAll<HTMLButtonElement>('button').forEach(button => { button.disabled = this.busy; });
         const settings = this.options.editor.querySelector<HTMLDetailsElement>('[data-scan-settings]');
         if (settings && previousSettings && previousSettings.dataset.configured === settings.dataset.configured) settings.open = previousSettings.open;
+        this.mountVoices();
         this.options.editor.querySelectorAll<HTMLFormElement>('[data-form=scanPlan]').forEach(form => {updateInputMode(form); updateExecutorMode(form);});
         this.options.editor.querySelectorAll<HTMLDetailsElement>('[data-scanner-history]').forEach(item => {item.open = expandedHistory.has(item.dataset.scannerHistory);});
         this.restoreViewLists();

@@ -1,3 +1,4 @@
+import {voiceOptions} from '@nestos/ui-common-adapter';
 import type {ConversationRequest} from '../contracts';
 
 import {createInteractionCard, type InteractionCard} from '@nestos/llm-ui';
@@ -16,7 +17,7 @@ export function renderConversationRequests(container: HTMLElement, requests: Con
         let row = current.get(key);
         if (row?.encoded !== encoded) {
             row?.card.destroy();
-            row = {encoded, card: createInteractionCard({...view, responding: false}, async response => {await respond(request.id, nativeResponse(response));}, {locale: getLocale()})};
+            row = {encoded, card: createInteractionCard({...view, responding: false}, async response => {await respond(request.id, nativeResponse(response));}, {voice: voiceOptions(), locale: getLocale()})};
             current.set(key, row);
         }
         row.card.setPending(!allowed || !!request.responding);

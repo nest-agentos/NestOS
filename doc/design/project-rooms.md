@@ -72,7 +72,7 @@ Room 的 `@` 菜单列出已授权的处理者和资料。用 `@file:名称` 搜
 
 项目授权范围内的 SeqFile 事务同时写入房间状态和摘要索引。项目首层目录读模型在同一个应用查询返回普通会话和房间摘要。摘要异常会在会话目录显示具体错误码并保留普通会话。打开房间时读取选中房间的正文。一次房间最多保留最近 80 条发言和 12 份产物。房间提交后通过应用事件流发出 `room.changed`，只包含资源身份。新建或改名使索引失效，发言变化只刷新打开的房间。房间内部的 Kernel Session 事件保存在执行记录中，由房间状态统一反映给工作台。
 
-轻量输入以 DOM 接口注入 `bindChatInput`。文档 AI 和象棋教练沿用各自的附件、语音、草稿和提交回调。完整聊天视图使用同一输入绑定和候选控制器。普通会话、文档 AI 和象棋输入可以用 `@session:名称` 引用会话，Room 另提供文件、黑板和处理者候选。
+文档 AI、象棋教练和完整聊天视图通过 `createInputSurface` 绑定原有输入框，使用 `onMention` 提供候选。附件处理、草稿保存和提交回执由宿主管理。普通会话、文档 AI 和象棋输入可以用 `@session:名称` 引用会话，Room 另提供文件、黑板和处理者候选。
 
 实现入口见 [Room 端口](../../shared/app-contracts/src/ports/rooms.ts)、[宿主服务](../../backend/app-core/src/rooms/service.ts)、[持久讨论程序](../../backend/app-core/src/rooms/program.ts) 和 [视图接线](../../ui/app-shell/src/rooms/page.ts)。
 

@@ -1,3 +1,4 @@
+import {voiceOptions} from '@nestos/ui-common-adapter';
 import {instructionQueueLabels} from './instruction-queue-labels';
 import {createModuleLogger, CHAT_ICONS, getLocale, t} from '@nestos/common';
 import {InstructionQueueView, type InstructionQueueSnapshot, type InstructionQueueEdit as ViewEdit} from '@nestos/llm-ui';
@@ -16,7 +17,7 @@ export class InstructionQueuePanel {
         private readonly isCurrent: () => boolean = () => true, initial?: Projection, layout?: 'inline' | 'popover') {
         const project = (queue: Projection): InstructionQueueSnapshot => this.project(queue);
         this.view = new InstructionQueueView(element, {
-            ownerId: sessionId, locale: getLocale(), layout, initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue, removeIcon: CHAT_ICONS.delete,
+            ownerId: sessionId, locale: getLocale(), voice: voiceOptions(), layout, initiallyCollapsed: true, toggleIcon: CHAT_ICONS.enqueue, removeIcon: CHAT_ICONS.delete,
             edit: edit => this.execute('edit', () => commands.execute<Projection>(SessionCommand.EditInstructionQueue, this.edit(edit)), project),
             read: () => this.execute('read', () => commands.execute<Projection>(SessionCommand.GetInstructionQueue), project),
             labels: instructionQueueLabels(), attentionAfterMs: 30 * 60 * 1000, executionControl: true,

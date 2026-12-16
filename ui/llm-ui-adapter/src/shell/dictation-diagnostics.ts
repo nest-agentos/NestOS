@@ -1,5 +1,5 @@
 import {createModuleLogger} from '@nestos/common';
-import type {DictationDiagnostic} from '@nestos/llm-ui';
+import type {DictationDiagnostic} from '@nestos/ui-common';
 
 const log = createModuleLogger('chat-dictation');
 

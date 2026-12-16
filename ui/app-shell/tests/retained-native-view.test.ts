@@ -119,3 +119,35 @@ it('shows a retained native composer without fetching fresh history and follows 
         expect(f.controls.refresh).not.toHaveBeenCalled();
     } finally {await editor.destroy(); host.remove(); vi.unstubAllGlobals();}
 });
+
+it('sends a pasted project file as text to a native harness without attachment support', async () => {
+    const {Blob, File} = await import('node:buffer');
+    vi.stubGlobal('Blob', Blob); vi.stubGlobal('File', File);
+    vi.stubGlobal('matchMedia', () => ({matches: false, addEventListener() {}, removeEventListener() {}}));
+    const {controls, state} = fixture('Project');
+    state.attachments = [];
+    controls.readComposerDraft = async () => ({revision: '0', data: '', acceptedOperationIds: []});
+    controls.saveComposerDraft = async (data, revision, id) => ({revision: String(Number(revision) + 1), data, acceptedOperationIds: [id]});
+    let content: ArrayBuffer;
+    controls.putComposerAsset = async bytes => {content = bytes; return 'asset';};
+    controls.readComposerAsset = async () => content;
+    controls.send = vi.fn(async (_text, _files, _selection, id) => ({...state, submission: {id: id!, status: 'accepted' as const}}));
+    const saveProjectAttachment = vi.fn(async (name: string) => './' + name);
+    const host = document.createElement('div'); document.body.append(host);
+    const editor = new IndependentConversationEditor(host, controls, {saveProjectAttachment}, (await NativeChatStore.open(controls))!);
+    try {
+        await editor.init(host); editor.setText('Read');
+        const input = host.querySelector<HTMLTextAreaElement>('.llm-chat__input')!;
+        const event = new Event('paste', {cancelable: true});
+        Object.defineProperty(event, 'clipboardData', {value: {files: [new File(['binary'], 'test.bin')]}});
+        input.dispatchEvent(event);
+        const selector = '[data-chat-action="save-reference"]';
+        await vi.waitFor(() => expect(host.querySelector(selector)).not.toBeNull());
+        host.querySelector<HTMLButtonElement>(selector)!.click();
+        await vi.waitFor(() => expect(input.value).toMatch(/^Read\n\.\/test-.*\.bin$/));
+        const text = input.value;
+        host.querySelector<HTMLButtonElement>('[data-chat-action="send"]')!.click();
+        await vi.waitFor(() => expect(controls.send).toHaveBeenCalledOnce());
+        expect(vi.mocked(controls.send).mock.calls[0].slice(0, 2)).toEqual([text, []]);
+    } finally {await editor.destroy(); host.remove(); vi.unstubAllGlobals();}
+});

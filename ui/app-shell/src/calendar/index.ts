@@ -1,3 +1,4 @@
+import {createInputSurface, type InputSurface, voiceOptions} from '@nestos/ui-common-adapter';
 import type {IFileSystem} from '@nestos/vfs-core';
 import {copyText} from '@nestos/ui-common';
 import {dateKey, matchesCalendarQuery, onDay, parseDateKey, shiftDate, type CalendarEvent, type CalendarViewMode} from './model';
@@ -83,7 +84,11 @@ export class CalendarWorkbench {
 
     async destroy(): Promise<void> {this.suspendForRecovery();}
 
-    setVisible(visible: boolean): void {this.visible = visible; if (visible && this.dirty) void this.refresh();}
+    setVisible(visible: boolean): void {
+        this.visible = visible;
+        if (!visible) this.voice?.reset();
+        if (visible && this.dirty) void this.refresh();
+    }
 
     invalidateFromEvents(): void {this.dirty = true; if (this.visible) void this.refresh();}
 
@@ -155,17 +160,22 @@ export class CalendarWorkbench {
         }
     }
 
+    private voice?: InputSurface;
+
     private renderMain(scrollTimeline = false): void {
         if (this.abort.signal.aborted) return;
         const events = this.filteredEvents();
         const host = this.options.editor.querySelector('[data-calendar-content]')!;
         const prevScroll = host.querySelector<HTMLElement>('[data-calendar-scroll]')?.scrollTop;
+        this.voice?.destroy();
         host.innerHTML = renderCalendarMain({
             viewMode: this.viewMode, month: this.month, selected: this.selected, events,
             sources: this.snapshot.sources, detail: this.detail, query: this.query,
             aiEnabled: !!this.options.askAI, aiOpen: this.aiOpen, aiBusy: this.aiBusy,
             aiError: this.aiError, aiPrompt: this.aiPrompt, copiedLocation: this.copiedLocation,
         });
+        const prompt = host.querySelector<HTMLInputElement>('[data-calendar-ai-input]');
+        if (prompt && !prompt.disabled) this.voice = createInputSurface(prompt, {features: {voiceInput: true}, voice: voiceOptions(), signal: this.abort.signal});
         const scroller = host.querySelector<HTMLElement>('[data-calendar-scroll]');
         if (scroller) scroller.scrollTop = !scrollTimeline && prevScroll !== undefined ? prevScroll : 8 * 56;
         this.options.selected(this.getActiveResourceId());
