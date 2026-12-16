@@ -173,3 +173,16 @@ sudo /usr/local/libexec/nestos-codemcp-certificate --user "$HOST_USER" \
 建议 IP 任务使用 `24 */6 * * *`，域名任务使用 `54 */6 * * *`。两项共用部署锁，使用 `systemd-cat` 记录结果。定时任务填写实际值，勿依赖交互式环境变量。安装后分别执行两项任务，检查当前入口的 `PUBLIC_TLS_OK` 与备用证书的 `STANDBY_CERT_OK`。使用独立目录参数和 `certbot renew --cert-name "codemcp-$DOMAIN" --dry-run` 演练续期。
 
 CodeMCP 0.6.12 起，使用域名时在私有 `host.json` 同时配置 `probeOrigin` 和 `probeAddress`，例如 `https://mcp.example.org` 和 `2001:db8::20`。使用域名证书任务部署后，通过管理接口切换正式地址，按原设置恢复服务及 OAuth 自动注册。探测将连接固定到批准的入口 IP，仍验证原域名与证书指纹。另从外部网络使用域名核对 DNS、TLS、资源元数据及授权服务器 issuer。
+
+### 按项目配置子域名（扩展 0.6.26 起）
+
+1. 将新域名的 DNS 指向现有入口，确保反代保留原始 Host，并转发项目路径、`/.well-known/` 和 `/oauth/`。宿主直接终止 TLS 时，`publicCert` 需同时覆盖默认和专属域名，续期也须保留所有名称。现有单域名签发任务不会自动增加新域名。使用外部 TLS 终止时，在入口配置对应证书。
+2. 在「设置 → 扩展 → CodeMCP」关闭数据服务。展开「公网入口与安全配置」，选择项目 `x1`，填写 `x1.mcp.example.com` 并确认。留空恢复默认地址。启用服务并按需恢复 OAuth 自动注册。关闭期间全部项目暂停，实际更换入口的项目会撤销旧 OAuth 访问与刷新令牌。其他项目的持久授权保留。
+3. 从外网验证 `https://x1.mcp.example.com/.well-known/oauth-authorization-server` 的 issuer，以及 `/.well-known/oauth-protected-resource/mcp/codemcp/x1` 返回的完整资源地址。未认证访问新地址应返回 401 和新域名的发现地址，默认域名访问同一项目应返回 403。设置中的探测仍只连接部署侧批准的默认地址。
+4. 在 Gemini 使用完整地址 `https://x1.mcp.example.com/mcp/codemcp/x1` 重新授权。自动注册使用项目的「连接 Gemini」，核准后回授权页完成连接。核对审计中换票、初始化和工具列表的执行结果。
+
+### 多项目共用通配符证书
+
+同一入口可使用同时包含 `mcp.example.com` 和 `*.mcp.example.com` 的证书。后者只覆盖一级子域名，前者用于默认入口和探测。将 `*.mcp.example.com` 的 AAAA 或 A 记录指向实际入口，或分别创建项目记录。扩展仍按项目逐个批准 Host，泛解析不会开放未登记项目。
+
+使用 DNS-01 验证。默认入口和通配符可能同时要求在 `_acme-challenge.mcp.example.com` 设置两条 TXT，保留所有有效验证值直到验证完成。沿用 `codemcp-mcp.example.com` 证书名称时须先核对续期配置使用 DNS 验证并演练续期，原 HTTP-01 无法续签通配符。自动化应仅清理自己创建的验证记录。若手工验证，须在到期前再次手工续签。可将项目 `nkvm` 指定为 `qemu.mcp.example.com`，资源路径仍为 `/mcp/codemcp/nkvm`。
