@@ -1,7 +1,7 @@
 import {it,expect,vi} from 'vitest';
 import {createVFS,MemoryBackend} from '@nestos/vfs-core';
 import {ConversionOutput,checkTarget,fileTarget,outputName} from '../src/browser/conversion/files';
-import {conversionItem} from '../src/browser/conversion/entry';
+import {conversionActions} from '../src/browser/conversion/entry';
 
 async function fixture(){
     const {manager}=await createVFS({rootBackend:new MemoryBackend()});
@@ -12,12 +12,14 @@ async function fixture(){
     return {fs,source,target,signal:new AbortController().signal};
 }
 it('offers the same action for images and PDFs only with a writable host',async()=>{
-    const run=vi.fn(),item={id:'/t.PNG',type:'file',metadata:{}} as never;
-    expect(conversionItem(item)).toBeUndefined();
-    await conversionItem(item,run)?.onClick();
+    const run=vi.fn();
+    const context=(id:string,kind:'file'|'directory')=>({target:{id,kind,label:id,parentId:null},selection:[],parent:null});
+    const available=(id:string,kind:'file'|'directory')=>conversionActions(run).find(a=>a.state?.(context(id,kind)).visible);
+    expect(conversionActions()).toHaveLength(0);
+    await available('/t.PNG','file')!.run(context('/t.PNG','file'),new AbortController().signal);
     expect(run).toHaveBeenCalledWith('/t.PNG');
-    expect(conversionItem({id:'/data.pdf',type:'directory'} as never,run)?.id).toBe('convert-images');
-    expect(conversionItem({id:'/data.txt',type:'file',metadata:{}} as never,run)).toBeUndefined();
+    expect(available('/data.pdf','directory')?.id).toBe('convert-images');
+    expect(available('/data.txt','file')).toBeUndefined();
 });
 it('creates a sibling Markdown document and managed crop without replacing an existing file',async()=>{
     const {fs,source,target,signal}=await fixture();

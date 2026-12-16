@@ -165,14 +165,18 @@ it('keeps ordinary image conversion available without study capabilities',async(
 });
 
 it('exposes the media conversion action directly only for writable files',async()=>{
-    const {mediaHeader}=await import('../src/browser/conversion/entry');
+    const {mediaHeader,conversionActions}=await import('../src/browser/conversion/entry');
     const run=vi.fn(),item={type:'file',id:'/paper.pdf'} as Parameters<typeof mediaHeader>[1];
+    const {contentActionButtons}=await import('@nestos/vfs-ui');
+    const buttons=(readOnly:boolean)=>contentActionButtons(conversionActions(run),()=>({
+        target:{id:item.id,kind:'file',label:item.id,parentId:null,readOnly},selection:[],parent:null,
+    }),new AbortController().signal,vi.fn()).buttons.filter(b=>!b.hidden);
     const container=document.createElement('div');
-    mediaHeader(container,item,run);
+    mediaHeader(container,item,buttons(false));
     container.querySelector<HTMLButtonElement>('header > button[data-action=convert-markdown]')!.click();
     expect(run).toHaveBeenCalledWith(item.id);
     const readonly=document.createElement('div');
-    mediaHeader(readonly,{...item,metadata:{...item.metadata,custom:{_readOnly:true}}},run);
+    mediaHeader(readonly,item,buttons(true));
     expect(readonly.querySelector('button')).toBeNull();
 });
 

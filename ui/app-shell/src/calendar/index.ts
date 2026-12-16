@@ -1,3 +1,4 @@
+import {CalendarSources} from './sidebar';
 import {createInputSurface, type InputSurface, voiceOptions} from '@nestos/ui-common-adapter';
 import type {IFileSystem} from '@nestos/vfs-core';
 import {copyText} from '@nestos/ui-common';
@@ -20,6 +21,7 @@ const VALID_VIEWS = new Set<CalendarViewMode>(['month', 'week', 'day', 'agenda']
 
 export class CalendarWorkbench {
     private readonly abort = new AbortController();
+    private readonly sources=new CalendarSources();
     private readonly disabled = new Set<string>();
     private snapshot: CalendarSnapshot = {events: [], sources: [], warnings: []};
     private month = new Date();
@@ -42,6 +44,7 @@ export class CalendarWorkbench {
 
     async start(): Promise<void> {
         const {sidebar, editor} = this.options, signal = this.abort.signal;
+        signal.addEventListener('abort',()=>this.sources.destroy(),{once:true});
         sidebar.classList.add('calendar__sidebar');
         editor.classList.add('calendar');
         editor.innerHTML = '<p class="calendar__status" role="status"></p><p class="calendar__alert" role="alert"></p><div class="calendar__shell" data-calendar-content></div>';
@@ -148,11 +151,11 @@ export class CalendarWorkbench {
         const active = document.activeElement;
         const preserveSearch = active instanceof HTMLInputElement && active.matches('[data-calendar-search]');
         const selectionStart = preserveSearch ? active.selectionStart : null;
-        this.options.sidebar.innerHTML = calendarSidebar({
+        calendarSidebar(this.options.sidebar,{
             sources: this.snapshot.sources, disabled: this.disabled, events: this.snapshot.events,
             visibleEvents: this.visibleEvents(), selected: this.selected, miniMonth: this.miniMonth,
             query: this.query, showTitle: this.options.showNavigationTitle,
-        });
+        },this.sources);
         const search = this.options.sidebar.querySelector<HTMLInputElement>('[data-calendar-search]');
         if (search) {
             search.value = this.query;

@@ -1,3 +1,4 @@
+import {Drawer} from '@nestos/vfs-ui';
 import {formatCalendarDate, formatDateTime} from '@nestos/ui-common';
 import {ACTION_ICONS, CALENDAR_ICONS, CHAT_ICONS, escapeAttr, escapeHTML, getLocale} from '@nestos/common';
 import {dateKey, monthDays, onDay, type CalendarEvent, type CalendarSource} from './model';
@@ -18,12 +19,34 @@ export interface SidebarViewState {
     showTitle?: boolean;
 }
 
-export function renderCalendarSidebar(state: SidebarViewState): string {
+export class CalendarSources {
+    private readonly toggle=document.createElement('button');
+    private readonly drawer=new Drawer({title:label('sources'),collapsible:false,scrollMode:'host',
+        mountActions:container=>{container.append(this.toggle);}});
+    constructor(){
+        this.toggle.type='button';
+        this.toggle.className='calendar__text-btn';
+        this.drawer.element.classList.add('calendar__sources-section');
+        this.drawer.content.classList.add('calendar__sources-list');
+    }
+    update(state:SidebarViewState){
+        const counts=countEventsBySource(state.events);
+        const all=state.sources.every(source=>!state.disabled.has(source.id));
+        this.toggle.hidden=state.sources.length<=1;
+        this.toggle.dataset.calendarAction=all?'sources-none':'sources-all';
+        this.toggle.textContent=label(all?'sourcesNone':'sourcesAll');
+        this.drawer.content.innerHTML=state.sources.map((source,index)=>
+            renderSourceRow(source,index,state.disabled.has(source.id),counts.get(source.id)??0)).join('')
+            || `<p class="calendar__empty-note">${esc(label('noSources'))}</p>`;
+        return this.drawer.element;
+    }
+    destroy(){this.drawer.destroy();}
+}
+
+export function renderCalendarSidebar(root:HTMLElement,state:SidebarViewState,sources:CalendarSources):void {
     const today = dateKey(new Date());
     const nextUp = findNextUp(state.visibleEvents);
-    const counts = countEventsBySource(state.events);
-    const allEnabled = state.sources.length > 0 && state.sources.every(source => !state.disabled.has(source.id));
-    return `${state.showTitle ? `<h2 class="calendar__sidebar-title">${esc(label('title'))}</h2>` : ''}
+    root.innerHTML = `${state.showTitle ? `<h2 class="calendar__sidebar-title">${esc(label('title'))}</h2>` : ''}
         <div class="calendar__search-box">
             <span class="calendar__search-icon">${CHAT_ICONS.search}</span>
             <input type="search" class="calendar__search-input" data-calendar-search value="${escapeAttr(state.query)}" placeholder="${escapeAttr(label('searchPlaceholder'))}" aria-label="${escapeAttr(label('search'))}">
@@ -31,17 +54,11 @@ export function renderCalendarSidebar(state: SidebarViewState): string {
         </div>
         ${renderMiniCalendar(state.miniMonth, state.selected, today, state.visibleEvents)}
         ${renderNextUpCard(nextUp, state.sources)}
-        <section class="calendar__sources-section">
-            <header class="calendar__sources-header">
-                <span class="calendar__section-label">${esc(label('sources'))}</span>
-                ${state.sources.length > 1 ? `<button type="button" class="calendar__text-btn" data-calendar-action="${allEnabled ? 'sources-none' : 'sources-all'}">${esc(label(allEnabled ? 'sourcesNone' : 'sourcesAll'))}</button>` : ''}
-            </header>
-            <div class="calendar__sources-list">${state.sources.map((source, index) => renderSourceRow(source, index, state.disabled.has(source.id), counts.get(source.id) ?? 0)).join('') || `<p class="calendar__empty-note">${esc(label('noSources'))}</p>`}</div>
-        </section>
         <div class="calendar__sidebar-footer">
             <button type="button" class="calendar__manage-btn" data-calendar-action="scanners">${esc(label('manageSources'))}</button>
             <span class="calendar__snapshot-note">${esc(label('snapshotBadge'))}</span>
         </div>`;
+    root.lastElementChild!.before(sources.update(state));
 }
 
 function renderMiniCalendar(miniMonth: Date, selected: string, today: string, events: CalendarEvent[]): string {

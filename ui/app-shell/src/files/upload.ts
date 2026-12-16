@@ -45,13 +45,17 @@ export function directoryUpload(run: DirectoryUpload['run']): DirectoryUpload {
 }
 
 export function withUploadButton(factory:EditorFactory, button?:HTMLButtonElement):EditorFactory {
-    if(!button)return factory;
+    return button?withFileActions(factory,[button]):factory;
+}
+
+export function withFileActions(factory:EditorFactory, buttons:HTMLButtonElement[]):EditorFactory {
+    if(!buttons.length)return factory;
     return async (mount,options)=>{
         if(options.readOnly)return factory(mount,options);
         const title=options.mountTitleBar;
         const editor=await factory(mount,{...options,mountTitleBar:title && ((container,parts,settings)=>
-            title(container,{...parts,trailing:[button,...(parts?.trailing??[])]},settings))});
-        if(!button.parentElement)mount.before(button);
+            title(container,{...parts,trailing:[...buttons,...(parts?.trailing??[])]},settings))});
+        for(const button of buttons)if(!button.parentElement)mount.before(button);
         return editor;
     };
 }

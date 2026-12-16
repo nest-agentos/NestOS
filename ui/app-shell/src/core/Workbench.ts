@@ -4,7 +4,7 @@ import {describeErrorReason} from '@nestos/vfs-ui';
 import {referenceViewer} from '../browser/reference-viewer';
 import {bookPlugin} from '../browser/conversion/questions/entry';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
-import {conversionItem, type ConvertFile} from '../browser/conversion/entry';
+import {conversionActions, type ConvertFile} from '../browser/conversion/entry';
 import {FileFavorites} from '../browser/file-favorites';
 import { connectEditorLifecycle } from '../browser/editor-connector';
 import { resolveFileEditor } from '../browser/types';
@@ -69,29 +69,16 @@ export class Workbench {
         const writable=!config.uiOptions?.readOnly&&!config.editorConfig?.readOnly&&config.editorConfig?.canCreateEntries!==false;
         const properties=study&&writable;
         const upload=writable ? config.uiOptions?.upload ?? (config.allowFileUpload ? this.fileUpload() : undefined) : undefined;
-        const context=config.uiOptions?.contextMenu;
+        const resourceActions=[...config.uiOptions?.resourceActions??[],...conversionActions(convert,properties?async path=>{
+            await (await import('../browser/study-properties')).folderProperties(this.bookHost(),path);
+        }:undefined)];
         this.vfsUI = createVFSUI(
             {
-                ...config.uiOptions, upload,
+                ...config.uiOptions, upload, resourceActions,
                 ...(this.favorites && {
                     favoriteAction: this.favorites.action,
                     navigationHeader: {layout: 'inline', ...config.uiOptions?.navigationHeader, belowSearch: this.favorites.section.element},
                 }),
-                contextMenu: !convert&&!properties ? context : {...context,items:(node,defaults)=>{
-                    const items=context?.items?.(node,defaults) ?? defaults;
-                    if(properties&&node.type==='directory'&&node.kind!=='group'&&!node.metadata?.custom?._readOnly){
-                        const folder={id:'study-properties',label:t('studyMeta.folder'),onClick:async()=>{
-                            await (await import('../browser/study-properties')).folderProperties(this.bookHost(),node.id);
-                        }};
-                        const batch=conversionItem(node,convert);
-                        return batch?[batch,folder,...items]:[folder,...items];
-                    }
-                    if(convert&&study&&!node.metadata?.custom?._readOnly&&/\.md$/i.test(node.id)&&node.type!=='directory'){
-                        return [{id:'study-book',label:t('convert.cards.book'),onClick:()=>convert(node.id)},...items];
-                    }
-                    const action=conversionItem(node,convert);
-                    return action ? [action,...items] : items;
-                }},
                 scopeId,
                 persistence: presentationPersistence(config.uiPersistence),
                 sessionListContainer: config.sidebarContainer,
@@ -137,7 +124,7 @@ export class Workbench {
             config.editorContainer,
             this.enhancedEditorFactory,
             {
-                convert, upload, favorites: this.favorites,
+                resourceActions, upload, favorites: this.favorites,
                 directoryActions: study ? [{id: 'study', label: t('editor.study'), icon: ACTION_ICONS.anki, run: () => this.openStudy()}] : [],
                 virtualViews: [...(config.virtualViews ?? []), ...(study ? [{ id: '@study', title: t('editor.study'), icon: ACTION_ICONS.anki, preview: false,
                     create: async container => {

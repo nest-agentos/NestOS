@@ -371,25 +371,10 @@
 
 /* Sources list */
 
-.calendar__sources-section {
-    display: flex;
-    flex-direction: column;
-    gap: 8px;
-    min-height: 0;
-}
-
-.calendar__sources-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-}
-
-.calendar__sources-list {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-}
+.calendar__sources-section { flex: none; gap: 8px; }
+.calendar__sources-section .calendar__text-btn { width: auto; white-space: nowrap; }
+.calendar__sources-section .calendar__text-btn[hidden] { display: none; }
+.calendar__sources-list { gap: 2px; }
 
 .calendar__source {
     display: flex;
