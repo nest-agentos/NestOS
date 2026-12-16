@@ -31,6 +31,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@nestos/image-parser": "workspace:*",
     "@nestos/ocr": "workspace:*",
     "@exodus/bytes": "1.16.0",
     "@nestos/app-contracts": "workspace:*",

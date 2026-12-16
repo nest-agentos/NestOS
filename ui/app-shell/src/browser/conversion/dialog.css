@@ -156,3 +156,15 @@
 .document-conversion label:has(input:checked)>small{display:inline}
 .document-conversion .conversion-preview-mode:not([hidden]) {display:flex;gap:4px}
 .document-conversion .conversion-preview-mode button[aria-pressed=true] {background:var(--primary-color,#245bcc);color:white}
+
+.document-conversion .conversion-image-tools {display:flex;gap:6px;flex-wrap:wrap}
+.document-conversion .conversion-image-tools button {padding:6px 9px}
+.conversion-scan {width:min(940px,96vw);box-sizing:border-box;max-height:92dvh;margin:auto;border-radius:14px;
+    border:1px solid var(--border-color,#aaa9);color:var(--text-primary,inherit);background:var(--bg-primary,white)}
+.conversion-scan::backdrop {background:#101b307a}
+.conversion-scan footer {display:flex;gap:8px;justify-content:flex-end}
+.conversion-scan footer button {border:1px solid var(--border-color,#aaa9);color:inherit;background:transparent;border-radius:7px;padding:8px 14px;cursor:pointer}
+.conversion-scan footer button:last-child {background:var(--primary-color,#245bcc);color:white}
+@media(max-width:800px){
+    .document-conversion__original:has(.conversion-image-tools:not([hidden])) {height:max(48dvh,310px)}
+}

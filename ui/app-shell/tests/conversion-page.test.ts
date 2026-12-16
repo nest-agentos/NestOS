@@ -29,10 +29,12 @@ it('restores staged page records and human edits only for the matching file',asy
     const source={count:2,text:vi.fn().mockResolvedValueOnce('first').mockResolvedValue(''),image:vi.fn()};
     const job=new DocumentJob({source,mode:'local',pages:[1,2],recognize:vi.fn()});
     await job.run(signal,vi.fn());
-    await draft.save(job,'op','q.md',2,new Map([[1,'corrected']]));
+    const correction={spec:{version:1,selection:{kind:'none'}},resize:{mode:'max-edge',maxEdge:1024}} as const;
+    await draft.save(job,'op','q.md',2,new Map([[1,'corrected']]),false,correction);
     const next=new PageDraft(scope,path,file),stale=new PageDraft(scope,path,new Blob(['different']));
     await Promise.all([next.load(),stale.load()]);
     expect(stale.data).toBeUndefined();
+    expect(next.data?.correction).toEqual(correction);
     expect(next.data?.edits).toEqual([[1,'corrected']]);
     const resumed=new DocumentJob({...job.options});
     for(const [page,record] of next.data!.pages)resumed.apply(page,await resumed.materialize(page,record,signal));

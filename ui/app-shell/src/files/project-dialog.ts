@@ -8,7 +8,7 @@ const log = createModuleLogger('project-create');
 
 /** Keep validation errors and the user's draft inside the dialog. */
 export function showNameDialog(title: string, label: string, signal: AbortSignal,
-    save: ((name: string) => Promise<void>) | undefined, extra?: HTMLElement, options?: { initialName?: string; confirmLabel?: string; hideName?: boolean; nameInput?: HTMLInputElement }): Promise<void> {
+    save: ((name: string) => Promise<void>) | undefined, extra?: HTMLElement, options?: { initialName?: string; confirmLabel?: string; hideName?: boolean; lockWhileSaving?: boolean; nameInput?: HTMLInputElement }): Promise<void> {
     if (signal.aborted) return Promise.resolve();
     return new Promise(resolve => {
         const dialog = document.createElement('dialog'); dialog.className = 'project-dialog';
@@ -22,13 +22,13 @@ export function showNameDialog(title: string, label: string, signal: AbortSignal
         const cancel = document.createElement('button'); cancel.type = 'button'; cancel.textContent = t(save?'project.cancel':'action.close');
         const submit = document.createElement('button'); submit.type = 'submit'; submit.textContent = options?.confirmLabel ?? t('project.createConfirm');
         const close = () => { dialog.close(); dialog.remove(); signal.removeEventListener('abort', close); resolve(); };
-        cancel.onclick = close; dialog.oncancel = event => { event.preventDefault(); close(); };
+        cancel.onclick = close; dialog.oncancel = event => { event.preventDefault(); if (!cancel.disabled) close(); };
         form.onsubmit = event => {
-            event.preventDefault(); if (!save || submit.disabled) return; submit.disabled = true;
+            event.preventDefault(); if (!save || submit.disabled) return; submit.disabled = true; cancel.disabled = !!options?.lockWhileSaving;
             const inputs = Array.from(form.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | HTMLButtonElement>('input, textarea, select, button')).filter(item => item !== cancel && item !== submit && !item.disabled);
             inputs.forEach(item => { item.disabled = true; });
             void save(input.value.trim()).then(close).catch(error => { status.textContent = error.message; })
-                .finally(() => { submit.disabled = false; inputs.forEach(item => { item.disabled = false; }); });
+                .finally(() => { cancel.disabled = submit.disabled = false; inputs.forEach(item => { item.disabled = false; }); });
         };
         actions.append(cancel); if (save) actions.append(submit);
         form.append(field); if (extra) form.append(extra); form.append(status, actions);

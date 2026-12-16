@@ -83,6 +83,8 @@ export class SourcePreview {
         this.mode.set(filtered);
         this.refresh();
     }
+    mountTools(bar:HTMLElement){this.frame.before(bar);}
+    reloadImage(){this.raw=undefined;this.refresh();}
     private refresh(){
         this.release();
         this.show(this.index);

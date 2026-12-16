@@ -1,3 +1,4 @@
+import {correctImage,correctionTools,imageCode,saveImageCopy,type Correction,type Operation} from './image-correction';
 import {createModuleLogger, randomUUID, t, type LocaleKey} from '@nestos/common';
 import {guessMimeType,type FSNode,type IFileSystem} from '@nestos/vfs-core';
 import {DocumentJob, pageRange, recognitionCode, type DocumentMode, type PageSource} from '@nestos/ocr';
@@ -68,6 +69,9 @@ class Conversion {
     private saving=false;
     private source!:FSNode;
     private file!:Blob;
+    private corrected?:Blob;
+    private correction?:Correction;
+    private imageTools?:ReturnType<typeof correctionTools>;
     private pages!:PageSource;
     private original!:SourcePreview;
     private proof=new Proofreader(this.signal,this.operationId,async(_,name)=>this.output?.figures.get(name),()=>{
@@ -118,7 +122,7 @@ class Conversion {
         const recovery=this.draft.load().catch(()=>{});
         const settings=this.pdf?methods(this.host.ocr):undefined;
         this.pages=this.pdf ? await (await import('./pdf-source')).pdfSource(this.file,signal)
-            : {count:1,image:async()=>this.file};
+            : {count:1,image:async()=>this.corrected??this.file};
         signal.throwIfAborted();
         [this.options]=await Promise.all([settings,recovery]);
         signal.throwIfAborted();
@@ -130,6 +134,10 @@ class Conversion {
             onSelect:i=>{this.page=i;this.proof.select(i);this.updateTools();},
             name:index=>this.pdf?t('convert.page',{index}):t('convert.original'),
         },signal,this.operationId);
+        if(/^image\/(jpeg|png|webp)$/i.test(this.file.type)){
+            this.imageTools=correctionTools(action=>this.adjustImage(action));
+            this.original.mountTools(this.imageTools.bar);
+        }
         this.mono.type='checkbox';
         this.mono.onchange=()=>this.toggleFilter();
         this.mode.onchange=()=>{this.previousMode='';this.changeMode();};
@@ -142,6 +150,28 @@ class Conversion {
             this.fields.append(field(t('convert.cards.paperMode'),this.book));
         }
         this.reset();
+    }
+    private adjustImage(action:Operation){
+        if(this.job)return;
+        void this.run(action==='copy'?'imageCopy':'imageAdjust',async()=>{
+            let message='';
+            if(action!=='copy')await this.setImage(action,this.correction);
+            else if(this.corrected&&await saveImageCopy(this.host.fs,this.source,this.corrected,this.signal)){
+                try{await this.host.refresh();message=t('convert.imageSaved');}
+                catch{message=t('convert.batchRefresh');}
+            }
+            this.reset();
+            this.status.textContent=message;
+        });
+    }
+    private async setImage(action:Exclude<Operation,'copy'>|'resume',current?:Correction){
+        const result=await correctImage(this.file,this.source.name,current,action,this.signal);
+        this.signal.throwIfAborted();
+        if(!result)return;
+        this.correction=result.correction;
+        this.corrected=this.correction?result.blob:undefined;
+        this.imageTools?.update(!!this.correction);
+        this.original.reloadImage();
     }
     private pdfFields() {
         pdfModes(this.mode,this.options!);
@@ -180,6 +210,7 @@ class Conversion {
     }
     private reset() {
         this.undos.clear();this.job=undefined;this.output=undefined;this.proof.reset();this.retry=undefined;
+        this.updateTools();
         this.original.previewMode(this.mono.checked);
         this.fields.hidden=false;this.fields.disabled=false;
         this.bar.hidden=true;this.status.textContent='';this.changeMode();
@@ -205,7 +236,7 @@ class Conversion {
     private async run(stage:string,task:()=>Promise<void>) {
         if(this.busy || this.signal.aborted)return;
         const started=performance.now(),meta={operation:'document.convert',operationId:this.operationId,stage};
-        this.busy=true;this.updateTools();this.saving=stage==='save';
+        this.busy=true;this.updateTools();this.saving=stage==='save'||stage==='imageCopy';
         this.fields.disabled=true;this.title.disabled=true;
         this.actions.replaceChildren();
         if(!this.saving)this.buttons();
@@ -215,7 +246,7 @@ class Conversion {
             log.info('document.convert',{...meta,failed,result:failed?'partial':'success',durationMs:Math.round(performance.now()-started)});
         } catch (error) {
             if(this.signal.aborted)return;
-            const code=recognitionCode(error);
+            const code=stage.startsWith('image')?imageCode(error):recognitionCode(error);
             log.warn('document.convert',{...meta,code,result:'failure',durationMs:Math.round(performance.now()-started)});
             this.failure(stage,code);
         } finally {
@@ -225,6 +256,11 @@ class Conversion {
         }
     }
     private failure(stage:string,code:string) {
+        if(stage.startsWith('image')){
+            this.reset();
+            this.status.textContent=t(code==='limit-exceeded'?'convert.imageLimit':'convert.imageError');
+            return;
+        }
         if(stage==='prepare')this.buttons();
         else if(stage==='save'&&this.job?.failed.size&&!this.output?.created)this.partialButtons(this.job);
         else if(stage==='save')this.saveButtons();
@@ -265,6 +301,8 @@ class Conversion {
         const {operationId,title,page,mode,monochrome,pages,edits}=this.draft!.data!;
         await checkSource(this.host.fs,this.source);
         const list=pageRange(pages.map(([n])=>n).join(','),this.pages.count);
+        const correction=this.draft!.data!.correction;
+        if(this.imageTools&&(correction||this.correction))await this.setImage(correction?'resume':'reset',correction);
         const job=this.createJob(list,mode,monochrome);
         for(const [n,record] of pages)job.apply(n,await job.materialize(n,record,this.signal));
         this.operationId=operationId;this.title.value=title;this.job=job;
@@ -275,6 +313,10 @@ class Conversion {
         await this.present(job,page);
     }
     private updateTools(){
+        if(this.imageTools){
+            this.imageTools.bar.hidden=!!this.job;
+            this.imageTools.bar.disabled=this.busy;
+        }
         this.tools.hidden=!!this.output?.created||!this.job?.options.pages.includes(this.page);
         this.redo.disabled=this.manual.disabled=this.undo.disabled=this.busy;
         if(this.job?.skipped(this.page))this.proof.omitted(t('convert.skipped'));
@@ -297,7 +339,7 @@ class Conversion {
         this.actions.querySelectorAll('button').forEach(b=>b.disabled=true);
         this.updateTools();
         try{
-            await this.draft!.save(this.job,this.operationId,this.title.value,this.page,this.proof.edits,this.book.checked);
+            await this.draft!.save(this.job,this.operationId,this.title.value,this.page,this.proof.edits,this.book.checked,this.correction);
             log.info('document.draft',{operationId:this.operationId,stage:'save',result:'success',durationMs:performance.now()-started});
             this.close();
         }catch{

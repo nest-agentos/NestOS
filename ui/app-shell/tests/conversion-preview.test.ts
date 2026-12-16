@@ -122,7 +122,13 @@ it.each(['/exam.pdf','/exam.jpg'])('shows study and recognition controls without
         expect(filter.nextElementSibling).toBe(book.closest('label'));
         expect(book.closest('label')?.textContent).toContain(t('convert.cards.paperMode'));
         expect(book.checked).toBe(false);
-        if(path.endsWith('.jpg'))return;
+        const tools=view.querySelector('.conversion-image-tools');
+        if(path.endsWith('.jpg')){
+            expect(tools?.querySelectorAll('button')).toHaveLength(5);
+            expect(tools?.querySelectorAll('button:disabled')).toHaveLength(2);
+            return;
+        }
+        expect(tools).toBeNull();
         book.click();
         expect(checks[0]!.checked).toBe(false);
         const mode=fields.querySelector('select')!;

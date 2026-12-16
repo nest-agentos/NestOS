@@ -1,8 +1,10 @@
+import type {Correction} from './image-correction';
 import {sha256Hex} from '@nestos/common';
 import {type DocumentJob,type DocumentMode,type PageRecord} from '@nestos/ocr';
 import {FileRecoveryStore} from '../../persistence/file-recovery-store';
 
 interface ReviewState {
+    correction?:Correction;
     operationId:string;title:string;page:number;edits:[number,string][];
     paper?:boolean;mode:DocumentMode;monochrome?:boolean;pages:[number,PageRecord][];
 }
@@ -24,13 +26,13 @@ export class PageDraft {
         if(!/^[\w-]+$/.test(value.operationId))return;
         this.data=value;
     }
-    async save(job:DocumentJob,operationId:string,title:string,page:number,edits:Map<number,string>,paper=false){
+    async save(job:DocumentJob,operationId:string,title:string,page:number,edits:Map<number,string>,paper=false,correction?:Correction){
         const {mode,monochrome}=job.options;
         const pages=job.options.pages.map<[number,PageRecord]>(i=>{
             const {method,layout,code,monochrome}=job.snapshot(i);
             return [i,{method,layout,code,monochrome}];
         });
-        const data:ReviewState={paper,operationId,title,page,mode,monochrome,pages,edits:[...edits]};
+        const data:ReviewState={correction,paper,operationId,title,page,mode,monochrome,pages,edits:[...edits]};
         await this.store.write({base:await this.digest(),text:JSON.stringify(data),savedAt:Date.now()});
         this.data=data;
     }
