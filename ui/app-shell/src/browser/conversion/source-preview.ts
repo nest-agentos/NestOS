@@ -24,6 +24,7 @@ function control(title:string,action:()=>void,icon?:string) {
 
 export class SourcePreview {
     private frame=document.createElement('div');
+    private tools=document.createElement('div');
     private label=document.createElement('strong');
     private position=document.createElement('input');
     private prev=control(t('convert.prev'),()=>this.show(this.index-1),CALENDAR_ICONS.prev);
@@ -36,7 +37,7 @@ export class SourcePreview {
     private url?:string;
 
     constructor(private dialog:HTMLDialogElement,private source:Source,private signal:AbortSignal,private operationId:string,initialPage=1) {
-        const panel=document.createElement('section'),tools=document.createElement('div');
+        const panel=document.createElement('section'),tools=this.tools;
         panel.className='document-conversion__original';
         panel.setAttribute('aria-label',t('convert.original'));
         this.frame.className='document-conversion__canvas';
@@ -83,7 +84,7 @@ export class SourcePreview {
         this.mode.set(filtered);
         this.refresh();
     }
-    mountTools(bar:HTMLElement){this.frame.before(bar);}
+    mountTools(bar:HTMLElement){this.tools.append(bar);}
     reloadImage(){this.raw=undefined;this.refresh();}
     private refresh(){
         this.release();
