@@ -39,7 +39,8 @@ export class NativeMetricsObserver {
         }
         if (!this.closed && this.active && this.state?.sessionId === result.sessionId) this.changed(result);
         const latest = this.state;
-        return latest && latest.sessionId === result.sessionId ? {...latest, metrics: result.metrics, metricsError: result.metricsError} : result;
+        return latest && latest.sessionId === result.sessionId ? {...latest, metrics: result.metrics, metricsError: result.metricsError,
+            usage: result.usage, usageUnavailable: result.usageUnavailable, usageEstimate: result.usageEstimate} : result;
     }
 
     setActive(value: boolean): void {this.active = value;}

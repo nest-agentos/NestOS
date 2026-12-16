@@ -89,7 +89,8 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         metrics.observe(state);
     };
     const metrics = new NativeMetricsObserver(options.controls, state => {
-        if (!closed && native && native.sessionId === state.sessionId) publish({...native, metrics: state.metrics, metricsError: state.metricsError});
+        if (!closed && native && native.sessionId === state.sessionId) publish({...native, metrics: state.metrics, metricsError: state.metricsError,
+            usage: state.usage, usageUnavailable: state.usageUnavailable, usageEstimate: state.usageEstimate});
     });
     const loadCapabilities = async (state: NativeSnapshot, force = false) => {
         if (metadataReady && (!deferred || active) && await capabilities.load(state, force) && !closed && native) publish(options.controls.snapshot?.() ?? native);

@@ -598,14 +598,16 @@ it('preserves steering identity when reconciling an unknown native response', as
 it('fetches composer metrics on request without querying on turn or visibility changes', async () => {
     const host = fixture(); host.emit({sessionId: 's', supportsMetrics: true});
     host.controls.refreshMetrics = vi.fn(async () => {
-        host.emit({metrics: {observedAt: 1, contextWindow: {usedTokens: 10000, limitTokens: 200000}, quota: {windows: [{id: 'primary', usedPercent: 25}]}}});
-        return host.state();
+        return {...host.state(), metrics: {observedAt: 1, contextWindow: {usedTokens: 10000, limitTokens: 200000}, quota: {windows: [{id: 'primary', usedPercent: 25}]}},
+            usage: {scope: 'transcript' as const, observedAt: 1, complete: true,
+                totals: {inputTokens: 120, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, reasoningTokens: 1}}};
     });
     const binding = await createNativeChatBinding(host.options);
     expect(host.controls.refreshMetrics).not.toHaveBeenCalled();
     expect(binding.source.getSnapshot().allowed).toContain('send');
     await binding.actions.refreshComposerIndicators?.();
     expect(binding.source.getSnapshot().composerIndicators?.[1].value).toBe('75%');
+    expect(binding.source.getSnapshot().composerIndicators?.[0].rows?.[0].value).toContain('145');
     host.emit({messages: [{id: 'a', role: 'assistant', text: 'delta'}]});
     host.emit({observation: {execution: 'running', activeTurnId: 'turn', observedAt: 1, source: 'events', connection: 'online', stale: false, receiptUnknown: false}});
     binding.setActive(false);
