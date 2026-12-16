@@ -38,3 +38,4 @@
 .book-more-fields>summary,.book-split-tools>summary{font-size:13px;color:var(--text-secondary,#666)}
 .book-crop-picker{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;margin:6px 0;border:1px solid #4353bd66;border-radius:8px;background:#4353bd14}
 .book-crop-picker[hidden]{display:none}
+.question-book .conversion-preview-mode button[aria-pressed=true]{background:var(--primary-color,#245bcc);color:white}

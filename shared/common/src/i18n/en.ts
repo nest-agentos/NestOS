@@ -5941,6 +5941,8 @@ export const en: LocaleStrings = {
     'paper.pin': 'Split view',
     'paper.float': 'Float',
     'convert.filterMode': "Colored print may also disappear",
+    'convert.originalImage': "Original",
+    'convert.filteredImage': "Filtered",
     'convert.color': "Remove colored marks",
     'convert.privacy': "Uploads selected pages. Per-page charges may apply.",
     'convert.privacyPdf': "Uploads the full PDF. Per-page charges may apply.",

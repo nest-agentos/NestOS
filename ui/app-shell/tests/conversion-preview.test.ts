@@ -172,3 +172,50 @@ it('lists the mistake book alongside both Markdown outputs for a folder',async()
         expect(view.querySelector<HTMLInputElement>('header input')!.hidden).toBe(false);
     } finally {life.abort();}
 });
+
+it('switches review images locally without reselecting the page or changing the OCR setting',async()=>{
+    const life=new AbortController(),raw=new Blob(['raw']),clean=new Blob(['clean']);
+    const filter=vi.spyOn(await import('../src/browser/conversion/color-filter'),'filterImage').mockResolvedValue(clean);
+    const image=vi.fn(async()=>raw),onSelect=vi.fn();
+    try{
+        const view=new SourcePreview(dialog,{count:2,name:String,image,onSelect},life.signal,'test');
+        await vi.waitFor(()=>expect(URL.createObjectURL).toHaveBeenCalledWith(raw));
+        const panel=dialog.querySelector<HTMLElement>('.conversion-preview-mode')!;
+        expect(panel.hidden).toBe(true);
+        view.previewMode(true,true);
+        expect(panel.hidden).toBe(false);
+        await vi.waitFor(()=>expect(URL.createObjectURL).toHaveBeenLastCalledWith(clean));
+        const [original,filtered]=panel.querySelectorAll('button');
+        original!.click();
+        await vi.waitFor(()=>expect(URL.createObjectURL).toHaveBeenLastCalledWith(raw));
+        expect(image).toHaveBeenCalledOnce();
+        expect(onSelect).toHaveBeenCalledOnce();
+        view.show(2);
+        expect(original!.getAttribute('aria-pressed')).toBe('true');
+        view.previewMode(true);
+        expect(panel.hidden).toBe(true);
+        expect(filtered!.getAttribute('aria-pressed')).toBe('true');
+    }finally{life.abort();filter.mockRestore();}
+});
+
+it('keeps the book output filter and crop selection when viewing the original',async()=>{
+    const {Originals}=await import('../src/browser/conversion/questions/preview');
+    const life=new AbortController(),raw=new Blob(['raw']),clean=new Blob(['clean']);
+    const filter=vi.spyOn(await import('../src/browser/conversion/color-filter'),'filterImage').mockResolvedValue(clean);
+    const image=vi.fn(async()=>raw);
+    try{
+        const book=new Originals(life.signal,async()=>undefined,image);
+        book.monochrome=true;
+        await book.show({name:'exam',page:1,content:''},vi.fn());
+        await vi.waitFor(()=>expect(URL.createObjectURL).toHaveBeenLastCalledWith(clean));
+        const frame=book.panel.querySelector('.book-image')!;
+        const [original,filtered]=book.panel.querySelectorAll<HTMLButtonElement>('.conversion-preview-mode button');
+        original!.click();
+        await vi.waitFor(()=>expect(URL.createObjectURL).toHaveBeenLastCalledWith(raw));
+        expect(book.monochrome).toBe(true);
+        expect(book.panel.querySelector('.book-image')).toBe(frame);
+        filtered!.click();
+        await vi.waitFor(()=>expect(URL.createObjectURL).toHaveBeenLastCalledWith(clean));
+        expect(image).toHaveBeenCalledOnce();
+    }finally{life.abort();filter.mockRestore();}
+});

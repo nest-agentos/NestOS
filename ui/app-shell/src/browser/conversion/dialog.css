@@ -154,3 +154,5 @@
 
 .document-conversion label:has(input[type=checkbox])>small{display:none;margin-inline-start:6px;font-weight:400;color:var(--text-secondary,#777)}
 .document-conversion label:has(input:checked)>small{display:inline}
+.document-conversion .conversion-preview-mode:not([hidden]) {display:flex;gap:4px}
+.document-conversion .conversion-preview-mode button[aria-pressed=true] {background:var(--primary-color,#245bcc);color:white}

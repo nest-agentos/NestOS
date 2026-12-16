@@ -1,3 +1,4 @@
+import {PreviewMode} from './preview-mode';
 import {CALENDAR_ICONS,createModuleLogger,t} from '@nestos/common';
 import {recognitionCode} from '@nestos/ocr';
 
@@ -28,6 +29,8 @@ export class SourcePreview {
     private prev=control(t('convert.prev'),()=>this.show(this.index-1),CALENDAR_ICONS.prev);
     private next=control(t('convert.next'),()=>this.show(this.index+1),CALENDAR_ICONS.next);
     private zoom=control(t('convert.zoom'),()=>this.scale());
+    private mode=new PreviewMode(()=>this.refresh());
+    private raw?:Blob;
     private index=0;
     private visit?:AbortController;
     private url?:string;
@@ -41,10 +44,11 @@ export class SourcePreview {
         tools.append(this.label);
         if(source.count>1)this.navigation(tools);
         tools.append(this.zoom);
-        panel.append(tools,this.frame);
+        this.mode.panel.hidden=true;
+        panel.append(tools,this.mode.panel,this.frame);
         dialog.classList.add('document-conversion--preview');
         dialog.append(panel);
-        signal.addEventListener('abort',()=>this.release(),{once:true});
+        signal.addEventListener('abort',()=>{this.raw=undefined;this.release();},{once:true});
         this.show(initialPage);
     }
 
@@ -72,7 +76,17 @@ export class SourcePreview {
         this.frame.replaceChildren();
     }
 
-    refresh(){this.release();this.show(this.index);}
+    previewMode(filtered:boolean,review=false){
+        if(review&&!this.mode.panel.hidden)return;
+        this.mode.panel.hidden=!review;
+        if(filtered===this.mode.filtered)return;
+        this.mode.set(filtered);
+        this.refresh();
+    }
+    private refresh(){
+        this.release();
+        this.show(this.index);
+    }
 
     inspect(index:number) {
         this.show(index);
@@ -84,6 +98,8 @@ export class SourcePreview {
         this.position.value=String(valid?index:this.index);
         if(!valid||this.signal.aborted||this.index===index&&this.visit&&!this.visit.signal.aborted)return;
         this.release();
+        const changed=this.index!==index;
+        if(changed)this.raw=undefined;
         this.index=index;
         this.visit=new AbortController();
         this.prev.disabled=index===1;
@@ -91,7 +107,7 @@ export class SourcePreview {
         this.zoom.disabled=true;
         this.label.title=this.label.textContent=this.source.name(index);
         this.frame.textContent=t('convert.prepare');
-        this.source.onSelect?.(index);
+        if(changed)this.source.onSelect?.(index);
         void this.load(index,this.visit.signal);
     }
 
@@ -99,7 +115,10 @@ export class SourcePreview {
         const started=performance.now();
         const meta={operation:'document.preview',stage:'load',operationId:this.operationId,index};
         try {
-            const blob=await this.source.image(index,signal);
+            const raw=this.raw??await this.source.image(index,signal);
+            signal.throwIfAborted();
+            this.raw=raw;
+            const blob=await this.mode.image(raw,signal);
             signal.throwIfAborted();
             const img=document.createElement('img');
             img.alt=this.label.title;
@@ -114,7 +133,7 @@ export class SourcePreview {
         }catch(error){
             if(signal.aborted)return;
             const code=this.url?'OCR_DECODE_FAILED':recognitionCode(error);
-            this.release();
+            this.raw=undefined;this.release();
             this.frame.append(t('convert.previewError')+' ('+code+') ',control(t('convert.reload'),()=>this.show(index)));
             log.warn('document.preview',{...meta,code,result:'failure',durationMs:Math.round(performance.now()-started)});
         }

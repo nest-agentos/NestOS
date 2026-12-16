@@ -5941,6 +5941,8 @@ export const zhCN = {
     'paper.pin': '分屏',
     'paper.float': '浮窗',
     'convert.filterMode': "彩色题干也可能消失",
+    'convert.originalImage': "原图",
+    'convert.filteredImage': "去色图",
     'convert.color': "去掉彩色批注",
     'convert.privacy': "上传所选页，可能按页计费。",
     'convert.privacyPdf': "上传整份 PDF，可能按页计费。",

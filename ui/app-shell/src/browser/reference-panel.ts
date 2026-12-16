@@ -28,7 +28,8 @@ async function render(dialog:HTMLDialogElement,read:ReadReference,ref:Reference,
         signal.throwIfAborted();
         if(ref.page>source.count)throw new Error('OCR_PAGE_RANGE');
         status.remove();
-        new SourcePreview(dialog,{...source,name:i=>ref.pdf?t('convert.page',{index:i}):t('convert.original')},signal,operationId,ref.page);
+        const preview=new SourcePreview(dialog,{...source,name:i=>ref.pdf?t('convert.page',{index:i}):t('convert.original')},signal,operationId,ref.page);
+        preview.previewMode(false,true);
         log.info('paper.preview',{operationId,stage:'open',result:'success',page:ref.page,durationMs:performance.now()-started});
     }catch(error){
         if(signal.aborted)return;

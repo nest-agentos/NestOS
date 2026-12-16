@@ -190,6 +190,7 @@ class BatchDialog {
         this.summary.textContent=t('convert.batchResult',{saved,failed,skip});
         this.status.textContent=failed&&saved?t('convert.batchPending'):'';
         this.results=true;
+        this.original.previewMode(this.mono.checked,true);
         if(failed)this.original.show(job.failures.keys().next().value!);
         this.list();
         if([...job.failures.values()].includes('OCR_EMPTY')){

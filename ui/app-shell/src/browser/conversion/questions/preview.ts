@@ -3,7 +3,7 @@ import {openRaster,type Box} from '@nestos/ocr';
 import type {StudyField} from '@nestos/mdxeditor';
 import type {Assets} from './save';
 import type {Sheet} from './draft';
-import {filterImage} from '../color-filter';
+import {PreviewMode} from '../preview-mode';
 import {Proofreader} from '../proofreader';
 
 const CROP_TARGETS:readonly StudyField[]=['question','answer','explanation'];
@@ -18,9 +18,12 @@ export class Originals {
         this.proof.locked=true;
         signal.addEventListener('abort',()=>this.clear(),{once:true});
     }
-    monochrome=false;
+    private outputFilter=false;
+    private filtered=false;
+    get monochrome(){return this.outputFilter;}
+    set monochrome(value:boolean){this.outputFilter=this.filtered=value;}
     useImage(image:(page:number)=>Promise<Blob>){this.image=image;}
-    private clear(){if(this.url)URL.revokeObjectURL(this.url);}
+    private clear(){if(this.url)URL.revokeObjectURL(this.url);this.url=undefined;}
     async show(sheet:Sheet,crop:(field:StudyField,task:()=>Promise<File>)=>void){
         this.clear();
         const version=++this.version;
@@ -36,16 +39,44 @@ export class Originals {
         const picker=document.createElement('div');
         picker.className='book-crop-picker';picker.hidden=true;
         frame.className='book-image';box.hidden=true;
-        const preview=this.monochrome?await filterImage(blob,this.signal,true):blob;
-        if(this.signal.aborted||version!==this.version)return;
-        img.alt=sheet.name;img.src=this.url=URL.createObjectURL(preview);img.draggable=false;
+        img.alt=sheet.name;img.draggable=false;
+        const mode=this.imageMode(blob,img,version);
         frame.append(img,box);
         const hint=document.createElement('small');hint.textContent=t('convert.cards.inspect');
-        this.panel.append(hint,picker,frame);
+        this.panel.append(mode.panel,hint,picker,frame);
         drag(img,box,area=>showCropPicker(picker,box,field=>crop(field,async()=>{
             const raster=await openRaster(blob,this.signal);
             try{return await raster.crop(area,randomUUID()+'.png');}finally{raster.close();}
         })));
+    }
+    private imageMode(blob:Blob,img:HTMLImageElement,version:number){
+        const error=document.createElement('small');
+        error.setAttribute('role','status');
+        let request=0;
+        const mode=new PreviewMode(()=>void render());
+        const render=async()=>{
+            const current=++request;
+            error.textContent='';
+            this.filtered=mode.filtered;
+            const active=()=>!this.signal.aborted&&version===this.version&&current===request;
+            try{
+                const preview=await mode.image(blob,this.signal);
+                if(!active())return;
+                this.clear();
+                img.src=this.url=URL.createObjectURL(preview);
+            }catch{
+                if(!active())return;
+                error.textContent=t('convert.error');
+                mode.set(false);
+                this.filtered=false;
+                this.clear();
+                img.src=this.url=URL.createObjectURL(blob);
+            }
+        };
+        mode.panel.append(error);
+        mode.set(this.filtered);
+        void render();
+        return mode;
     }
 }
 function showCropPicker(picker:HTMLElement,box:HTMLElement,choose:(field:StudyField)=>void){

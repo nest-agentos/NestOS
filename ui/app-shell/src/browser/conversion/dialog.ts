@@ -6,7 +6,6 @@ import {checkSource,checkTarget,ConversionOutput,fileTarget,outputName} from './
 import {documentParts} from './partial';
 import {conversionHeading} from './conversion-heading';
 import {Proofreader} from './proofreader';
-import {filterImage} from './color-filter';
 import {SourcePreview} from './source-preview';
 import {guidance,methods,pdfModes,type Methods} from './page-methods';
 import {PageDraft} from './page-draft';
@@ -127,10 +126,8 @@ class Conversion {
     }
     private preview(signal:AbortSignal){
         this.original=new SourcePreview(this.dialog,{
-            count:this.pages.count,image:async(i,active)=>{
-                const blob=await this.pages.image(i);
-                return this.mono.checked?filterImage(blob,active,true):blob;
-            },onSelect:i=>{this.page=i;this.proof.select(i);this.updateTools();},
+            count:this.pages.count,image:i=>this.pages.image(i),
+            onSelect:i=>{this.page=i;this.proof.select(i);this.updateTools();},
             name:index=>this.pdf?t('convert.page',{index}):t('convert.original'),
         },signal,this.operationId);
         this.mono.type='checkbox';
@@ -166,7 +163,7 @@ class Conversion {
             this.previousMode='';
         }
         this.changeMode();
-        this.original.refresh();
+        this.original.previewMode(this.mono.checked);
     }
     private changeMode() {
         const full=this.mode.value==='pdf', local=this.mode.value==='local';
@@ -174,7 +171,7 @@ class Conversion {
         if (full) this.range.value='';
         if((full||local)&&this.mono.checked){
             this.mono.checked=false;
-            this.original.refresh();
+            this.original.previewMode(this.mono.checked);
         }
         this.advice.textContent=guidance(this.mode.value,this.options);
     }
@@ -183,6 +180,7 @@ class Conversion {
     }
     private reset() {
         this.undos.clear();this.job=undefined;this.output=undefined;this.proof.reset();this.retry=undefined;
+        this.original.previewMode(this.mono.checked);
         this.fields.hidden=false;this.fields.disabled=false;
         this.bar.hidden=true;this.status.textContent='';this.changeMode();
         const draft=this.draft?.data;
@@ -271,7 +269,7 @@ class Conversion {
         for(const [n,record] of pages)job.apply(n,await job.materialize(n,record,this.signal));
         this.operationId=operationId;this.title.value=title;this.job=job;
         this.mono.checked=!!monochrome;
-        this.original.refresh();
+        this.original.previewMode(this.mono.checked);
         this.book.checked=!!this.host.study&&!!this.draft!.data!.paper;
         for(const [n,text] of edits)if(list.includes(n))this.proof.edits.set(n,text);
         await this.present(job,page);
@@ -383,6 +381,7 @@ class Conversion {
         this.output=new ConversionOutput(await documentParts(job,this.signal,{sheets,id}),id);
         this.signal.throwIfAborted();
         this.fields.hidden=this.bar.hidden=true;
+        this.original.previewMode(this.mono.checked,true);
         this.proof.show(sheets);
         this.proof.locked=false;this.updateTools();
     }
