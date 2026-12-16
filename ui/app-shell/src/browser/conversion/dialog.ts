@@ -136,14 +136,14 @@ class Conversion {
         this.mono.type='checkbox';
         this.mono.onchange=()=>this.toggleFilter();
         this.mode.onchange=()=>{this.previousMode='';this.changeMode();};
-        if(this.host.study){
-            this.book.type='checkbox';
-            this.fields.append(field(t('convert.cards.paperMode'),this.book));
-        }
         if(this.pdf)this.pdfFields();
         const filter=field(t('convert.color'),this.mono);
         filter.append(element('small',t('convert.filterMode')));
         this.fields.append(filter);
+        if(this.host.study){
+            this.book.type='checkbox';
+            this.fields.append(field(t('convert.cards.paperMode'),this.book));
+        }
         this.reset();
     }
     private pdfFields() {
