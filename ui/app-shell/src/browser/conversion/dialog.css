@@ -157,6 +157,8 @@
 .document-conversion label:has(input:checked)>small{display:inline}
 .document-conversion .conversion-preview-mode:not([hidden]) {display:flex;gap:4px}
 .document-conversion .conversion-preview-mode button[aria-pressed=true] {background:var(--primary-color,#245bcc);color:white}
+.document-conversion .conversion-preview-filter {display:inline-flex;align-items:center;gap:4px;margin:0;padding:4px 8px;border:1px solid var(--border-color,#aaa9);border-radius:7px;font-size:13px;font-weight:400;min-height:32px;box-sizing:border-box;white-space:nowrap;flex:0 0 auto;cursor:pointer}
+.document-conversion .conversion-preview-filter input[type=checkbox] {float:none;margin:0}
 
 .document-conversion .conversion-image-tools {display:flex;gap:4px;flex-wrap:nowrap;align-items:center;flex:0 0 auto}
 .document-conversion .conversion-image-tools button {padding:5px 8px;white-space:nowrap;flex:0 0 auto;font-size:13px;min-height:32px}

@@ -143,8 +143,9 @@ class Conversion {
         this.mode.onchange=()=>{this.previousMode='';this.changeMode();};
         if(this.pdf)this.pdfFields();
         const filter=field(t('convert.color'),this.mono);
-        filter.append(element('small',t('convert.filterMode')));
-        this.fields.append(filter);
+        filter.className='conversion-preview-filter';
+        filter.title=t('convert.filterMode');
+        this.original.mountTools(filter);
         if(this.host.study){
             this.book.type='checkbox';
             this.fields.append(field(t('convert.cards.paperMode'),this.book));
@@ -212,7 +213,7 @@ class Conversion {
         this.undos.clear();this.job=undefined;this.output=undefined;this.proof.reset();this.retry=undefined;
         this.updateTools();
         this.original.previewMode(this.mono.checked);
-        this.fields.hidden=false;this.fields.disabled=false;
+        this.fields.hidden=false;this.fields.disabled=false;this.mono.disabled=false;
         this.bar.hidden=true;this.status.textContent='';this.changeMode();
         const draft=this.draft?.data;
         const resume=draft?[button(t('convert.resume',{done:draft.pages.filter(([,p])=>!p.code).length,total:draft.pages.length}),
@@ -237,7 +238,7 @@ class Conversion {
         if(this.busy || this.signal.aborted)return;
         const started=performance.now(),meta={operation:'document.convert',operationId:this.operationId,stage};
         this.busy=true;this.updateTools();this.saving=stage==='save'||stage==='imageCopy';
-        this.fields.disabled=true;this.title.disabled=true;
+        this.fields.disabled=true;this.mono.disabled=true;this.title.disabled=true;
         this.actions.replaceChildren();
         if(!this.saving)this.buttons();
         try {
@@ -252,7 +253,7 @@ class Conversion {
         } finally {
             this.busy=this.saving=false;this.updateTools();
             this.title.disabled=!!this.output?.created;
-            this.fields.disabled=!!this.job;
+            this.fields.disabled=!!this.job;this.mono.disabled=!!this.job;
         }
     }
     private failure(stage:string,code:string) {

@@ -114,12 +114,10 @@ it.each(['/exam.pdf','/exam.jpg'])('shows study and recognition controls without
         const view=await openConversion(path,true,life.signal);
         const fields=view.querySelector('fieldset')!;
         expect(fields.querySelector('details')).toBeNull();
-        const checks=fields.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
-        expect(checks).toHaveLength(2);
-        const filter=checks[0]!.closest('label')!;
-        const book=checks[1]!;
+        const filter=view.querySelector<HTMLLabelElement>('.document-conversion__original .conversion-preview-filter')!;
         expect(filter.textContent).toContain(t('convert.color'));
-        expect(filter.nextElementSibling).toBe(book.closest('label'));
+        const mono=filter.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+        const book=fields.querySelector<HTMLInputElement>('input[type=checkbox]')!;
         expect(book.closest('label')?.textContent).toContain(t('convert.cards.paperMode'));
         expect(book.checked).toBe(false);
         const tools=view.querySelector('.conversion-image-tools');
@@ -130,7 +128,7 @@ it.each(['/exam.pdf','/exam.jpg'])('shows study and recognition controls without
         }
         expect(tools).toBeNull();
         book.click();
-        expect(checks[0]!.checked).toBe(false);
+        expect(mono.checked).toBe(false);
         const mode=fields.querySelector('select')!;
         mode.value='local';
         mode.dispatchEvent(new Event('change'));
@@ -165,7 +163,7 @@ it('keeps ordinary image conversion available without study capabilities',async(
     const life=new AbortController();
     try {
         const view=await openConversion('/photo.jpg',false,life.signal);
-        expect(view.querySelectorAll('fieldset input[type=checkbox]')).toHaveLength(1);
+        expect(view.querySelectorAll('.document-conversion__original input[type=checkbox]')).toHaveLength(1);
         expect(view.querySelector('fieldset details')).toBeNull();
     } finally {life.abort();}
 });
