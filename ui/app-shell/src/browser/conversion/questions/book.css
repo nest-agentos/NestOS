@@ -35,7 +35,7 @@
 .book-options>summary{padding:6px 10px;border:1px solid #8885;border-radius:7px;background:var(--bg-secondary,#8881);list-style:none}
 .book-options>div{position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:12;min-width:220px;display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #8885;border-radius:10px;background:var(--bg-primary,white);box-shadow:0 8px 24px #0002}
 .book-more-fields,.book-split-tools{margin:8px 0;padding:8px 10px;border:1px solid #8883;border-radius:8px}
-.book-more-fields>summary,.book-split-tools>summary{font-size:13px;color:var(--text-secondary,#666)}
+.book-more-fields>summary{font-size:13px;color:var(--text-secondary,#666)}
 .book-crop-picker{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;margin:6px 0;border:1px solid #4353bd66;border-radius:8px;background:#4353bd14}
 .book-crop-picker[hidden]{display:none}
 .question-book .conversion-preview-mode button[aria-pressed=true]{background:var(--primary-color,#245bcc);color:white}

@@ -134,6 +134,27 @@ it.each(['/exam.pdf','/exam.jpg'])('shows study and recognition controls without
     } finally {life.abort();}
 });
 
+it('keeps split and merge actions directly below the question across edits',async()=>{
+    const {showBook}=await import('../src/browser/conversion/questions/dialog');
+    const {t}=await import('@nestos/common');
+    const life=new AbortController();
+    try{
+        const host={path:'/exam.jpg',signal:life.signal,fs:{}} as Parameters<typeof showBook>[0];
+        showBook(host,{sources:[],sheets:[{name:'exam.jpg',page:1,content:'1. first\n2. second'}],
+            asset:async()=>undefined,image:async()=>new Blob()});
+        const book=document.querySelector('.question-book')!;
+        const tools=()=>book.querySelector('.book-split-tools')!;
+        const question=()=>book.querySelector<HTMLTextAreaElement>('textarea[data-field=question]')!;
+        expect(question().closest('label')?.nextElementSibling).toBe(tools());
+        expect(tools().closest('details')).toBeNull();
+        const click=(title:string)=>Array.from(tools().querySelectorAll('button')).find(b=>b.textContent===title)!.click();
+        click(t('convert.cards.merge'));
+        expect(question().value).toContain('second');
+        click(t('convert.cards.undo'));
+        expect(question().value).toBe('first');
+    }finally{life.abort();}
+});
+
 it('keeps ordinary image conversion available without study capabilities',async()=>{
     const life=new AbortController();
     try {

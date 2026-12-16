@@ -269,9 +269,9 @@ class Book {
         if(prop){input.placeholder=this.metadata[prop]??'';input.rows=1;}
         target.append(field(t(`convert.cards.${key}`),input));
         if(key!=='question')return;
-        const tools=el('details');tools.className='book-split-tools';
-        tools.append(el('summary',t('convert.cards.splitTools')));
-        const bar=el('div');
+        const bar=el('div');bar.className='book-split-tools';
+        bar.setAttribute('role','group');
+        bar.setAttribute('aria-label',t('convert.cards.splitTools'));
         bar.append(btn(t('convert.cards.split'),()=>this.replace(splitRow(row,input.selectionStart))),
             btn(t('convert.cards.subs'),()=>this.replace(splitRow(row))),
             btn(t('convert.cards.merge'),()=>{
@@ -279,7 +279,7 @@ class Book {
                 if(next){const merged={...row};mergeRows(merged,next);this.replace([merged],2);}
             }),btn(t('convert.cards.copy'),()=>this.replace([row,{...row,id:randomUUID(),pending:false}])),
             btn(t('convert.cards.undo'),()=>{if(this.prior){this.rows=this.prior;this.prior=undefined;this.select(Math.min(this.rows.length-1,this.index));}}));
-        tools.append(bar);this.form.append(tools);
+        target.append(bar);
     }
     private replace(parts:Draft[],count=1){
         if(!parts.length){this.status.textContent=t('convert.cards.break');return;}
