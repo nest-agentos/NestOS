@@ -57,6 +57,26 @@ export function globalModelBudgetsApi(budgets: GlobalModelBudgets, audit: AuditP
     };
 }
 
+function usagePage(params: URLSearchParams, target: string, budgets: GlobalModelBudgets) {
+    const from = params.get('from') ?? '', to = params.get('to') ?? '';
+    const offset = Number(params.get('offset'));
+    const valid = (day: string) => /^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(Date.parse(day))
+        && new Date(day).toISOString().slice(0, 10) === day;
+    const span = Date.parse(to) - Date.parse(from);
+    if (!valid(from) || !valid(to) || span < 0 || span >= 32 * 86400000 || !Number.isSafeInteger(offset) || offset < 0)
+        throw new FSError('EINVAL', 'Invalid usage range');
+    return budgets.usagePage(target, from, to, offset);
+}
+
+function managedUsage(budgets: GlobalModelBudgets, users: string[], vmmForUser: VmmForUser, now: Date) {
+    const targets = users.flatMap(userId => {
+        const vmId = vmmForUser(userId);
+        return vmId ? [{userId, vmId}] : [];
+    });
+    const harnessUsage = budgets.harnesses.summaries(targets, now);
+    return harnessUsage.length ? {harnessUsage} : {};
+}
+
 async function overview(url: string | undefined, actor: string, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,
     admin: () => Promise<LLMDeviceDriver>, vmmForUser: VmmForUser) {
     const params = new URL(url ?? '/', 'https://localhost').searchParams;
@@ -66,11 +86,20 @@ async function overview(url: string | undefined, actor: string, budgets: GlobalM
         return policyWithHarnesses(budgets, actor, vmmForUser);
     }
     if (!userId.safeParse(target).success || actor !== 'admin' && target !== actor) throw new FSError('EACCES', 'Unknown model account');
-    if (actor !== 'admin') return {policy: policyWithHarnesses(budgets, actor, vmmForUser)};
+    if (params.get('scope') === 'usage') {
+        if (target !== actor && !(await enrolled()).includes(target)) throw new FSError('ENOENT', 'Unknown model account');
+        return usagePage(params, target, budgets);
+    }
+    if (actor !== 'admin' || params.get('scope') === 'summary') {
+        const users = actor === 'admin' ? await enrolled() : undefined;
+        const now = new Date(), policy = policyWithHarnesses(budgets, actor, vmmForUser, false, now);
+        const team = users ? {users, summaries: budgets.summaries(users, now)} : {};
+        return {policy, ...team, ...managedUsage(budgets, users ?? [actor], vmmForUser, now)};
+    }
     const [users, connections] = await Promise.all([enrolled(), platformConnections(admin)]);
     if (!users.includes(target)) throw new FSError('ENOENT', 'Unknown enrolled model account');
     const now = new Date();
-    return {policy: policyWithHarnesses(budgets, target, vmmForUser, true, now), users, connections, summaries: budgets.summaries(users, now)};
+    return {policy: policyWithHarnesses(budgets, target, vmmForUser, true, now), users, connections, summaries: budgets.summaries(users, now), ...managedUsage(budgets, users, vmmForUser, now)};
 }
 
 async function apply(input: z.infer<typeof command>, budgets: GlobalModelBudgets, enrolled: () => Promise<string[]>,

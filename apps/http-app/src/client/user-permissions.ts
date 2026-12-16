@@ -50,6 +50,9 @@ export function cellsIdentities(fetcher: typeof fetch, manageAccounts = false, m
             change: command => request(USER_MODULE_PERMISSIONS_ENDPOINT, post(command)),
         },
         modelBudgets: {
+            summary: signal => request(GLOBAL_MODEL_BUDGETS_ENDPOINT + '?scope=summary', {signal}),
+            usagePage: (userId, from, to, offset, signal) => request(GLOBAL_MODEL_BUDGETS_ENDPOINT + '?' +
+                new URLSearchParams({scope: 'usage', userId, from, to, offset: String(offset)}), {signal}),
             current: signal => request(GLOBAL_MODEL_BUDGETS_ENDPOINT + '?scope=self', {signal}),
             overview: (userId, signal) => request(GLOBAL_MODEL_BUDGETS_ENDPOINT + (userId ? '?' + new URLSearchParams({userId}) : ''), {signal}),
             change: command => request(GLOBAL_MODEL_BUDGETS_ENDPOINT, post(command)),

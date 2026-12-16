@@ -82,6 +82,7 @@ it('keeps personal connection receipts out of global consumption', async () => {
         expect(f.observed).not.toHaveBeenCalled();
         await f.client.chat('default', params('public'));
         expect(f.observed).toHaveBeenCalledOnce();
-        expect(f.observed).toHaveBeenCalledWith(expect.any(String), 55, 124);
+        expect(f.observed).toHaveBeenCalledWith(expect.any(String), 55, 124,
+            {sessionId: expect.any(String), providerId: expect.any(String), modelId: expect.any(String)});
     } finally {await f.close();}
 });

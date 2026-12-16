@@ -6,6 +6,7 @@ import {FSError} from '@nestos/vfs-core';
 import type {GlobalModelAccess, GlobalModelRequest, GlobalModelTicket, GlobalModelRates} from '@nestos/kernel-adapters/llm/core';
 import {HarnessModelBudgets, harnessBudgetSchema} from './harness-model-budgets';
 
+type UsageDetail = {sessionId: string; providerId: string; modelId: string};
 type Statement = {get(...params: unknown[]): unknown; all(...params: unknown[]): unknown[]; run(...params: unknown[]): unknown};
 type Database = {exec(sql: string): void; prepare(sql: string): Statement; close(): void};
 type State = 'reserved' | 'unknown' | 'settled';
@@ -56,7 +57,7 @@ export class GlobalModelBudgets {
 
     forUser(userId: string, enrolled: () => Promise<string[]>, audit?: AuditPort, resolveRates?: ResolveRates): GlobalModelAccess {
         return {
-            recordUsage: (requestId, tokens, micros) => this.recordUsage(userId, requestId, tokens, micros),
+            recordUsage: (requestId, tokens, micros, detail) => this.recordUsage(userId, requestId, tokens, micros, detail),
             canUse: id => this.canUse(userId, id),
             subscribe: listener => this.subscribe(userId, listener),
             admit: async request => {
@@ -78,16 +79,32 @@ export class GlobalModelBudgets {
     }
 
     // Observations are isolated from quota holds. Enabling a limit cannot charge earlier unrestricted calls.
-    private recordUsage(userId: string, requestId: string, tokens: number, micros?: number) {
+    private recordUsage(userId: string, requestId: string, tokens: number, micros?: number, detail?: UsageDetail) {
         if (!Number.isSafeInteger(tokens) || tokens < 0 || (micros !== undefined && (!Number.isSafeInteger(micros) || micros < 0)))
             throw new FSError('EINVAL', 'Invalid model usage');
-        const period = this.attempt(userId, requestId)?.period ?? monthOf(new Date());
-        this.statement(`INSERT INTO model_usage_receipt (user_id, request_id, period, tokens, micros)
-            VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, request_id) DO NOTHING`).run(userId, requestId, period, tokens, micros ?? null);
+        const now = new Date();
+        const period = this.attempt(userId, requestId)?.period ?? monthOf(now);
+        this.transaction(() => {
+            const inserted = this.statement(`INSERT INTO model_usage_receipt (user_id, request_id, period, tokens, micros)
+                VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id, request_id) DO NOTHING RETURNING 1`)
+                .get(userId, requestId, period, tokens, micros ?? null);
+            if (inserted && detail) this.statement('INSERT INTO model_usage_detail VALUES (?, ?, ?, ?, ?, ?)')
+                .run(userId, requestId, now.toISOString().slice(0, 10), detail.sessionId, detail.providerId, detail.modelId);
+        });
+    }
+
+    usagePage(userId: string, from: string, to: string, offset: number) {
+        const rows = this.statement(`SELECT day, session_id AS sessionId, provider_id AS providerId, model_id AS modelId,
+            SUM(tokens) AS tokens, COUNT(*) AS requests, COALESCE(SUM(micros),0) AS usdMicros, COUNT(*)-COUNT(micros) AS unpriced
+            FROM model_usage_detail JOIN model_usage_receipt USING(user_id, request_id)
+            WHERE user_id=? AND day BETWEEN ? AND ?
+            GROUP BY day, session_id, provider_id, model_id ORDER BY day DESC, session_id, provider_id, model_id
+            LIMIT 101 OFFSET ?`).all(userId, from, to, offset);
+        return {userId, rows: rows.slice(0, 100), more: rows.length > 100};
     }
 
     private monthlyUsage(period: string, userId?: string) {
-        const query = `SELECT user_id, SUM(tokens) AS tokens, COALESCE(SUM(micros),0) AS usdMicros,
+        const query = `SELECT user_id, COUNT(*) AS requests, SUM(tokens) AS tokens, COALESCE(SUM(micros),0) AS usdMicros,
             COUNT(*) - COUNT(micros) AS unpriced FROM model_usage_receipt WHERE period=?`;
         const rows = (userId === undefined ? this.statement(query + ' GROUP BY user_id').all(period)
             : this.statement(query + ' AND user_id=? GROUP BY user_id').all(period, userId)) as UsageRow[];
@@ -104,7 +121,7 @@ export class GlobalModelBudgets {
         const tokens = totals('model_month'), costs = totals('model_cost_month');
         return users.map(userId => {
             const policy = this.policy(userId);
-            return {userId, period, usage: usage.get(userId),
+            return {userId, period, usage: usage.get(userId), monthlyTokens: policy.monthlyTokens, monthlyUsdMicros: policy.monthlyUsdMicros,
                 remaining: remaining(policy.monthlyTokens, tokens.get(userId) ?? emptyTotals),
                 remainingUsdMicros: remaining(policy.monthlyUsdMicros, costs.get(userId) ?? emptyTotals)};
         });
@@ -305,11 +322,14 @@ function meteredAmounts(request: GlobalModelRequest, usdLimit: number | null, ra
     return {tokens, micros};
 }
 
-interface UsageRow {user_id: string; tokens: number; usdMicros: number; unpriced: number}
+interface UsageRow {user_id: string; requests: number; tokens: number; usdMicros: number; unpriced: number}
 interface PolicyRow {user_id: string; revision: number; allowed_ids: string; maximum: number | null; maximum_micros: number | null}
 const schema = `
 CREATE TABLE IF NOT EXISTS model_usage_receipt (user_id TEXT NOT NULL, request_id TEXT NOT NULL, period TEXT NOT NULL,
     tokens INTEGER NOT NULL, micros INTEGER, PRIMARY KEY (user_id, request_id));
+CREATE TABLE IF NOT EXISTS model_usage_detail (user_id TEXT NOT NULL, request_id TEXT NOT NULL, day TEXT NOT NULL,
+    session_id TEXT NOT NULL, provider_id TEXT NOT NULL, model_id TEXT NOT NULL, PRIMARY KEY (user_id, request_id));
+CREATE INDEX IF NOT EXISTS model_usage_day ON model_usage_detail(user_id, day DESC, session_id, provider_id, model_id);
 CREATE INDEX IF NOT EXISTS model_usage_period ON model_usage_receipt(period, user_id);
 CREATE TABLE IF NOT EXISTS model_policy (user_id TEXT PRIMARY KEY, revision INTEGER NOT NULL, allowed_ids TEXT NOT NULL, maximum INTEGER);
 CREATE TABLE IF NOT EXISTS model_month (user_id TEXT NOT NULL, period TEXT NOT NULL, settled INTEGER NOT NULL, reserved INTEGER NOT NULL,

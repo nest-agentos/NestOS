@@ -78,3 +78,22 @@ it('reads only the current account on demand and uses server balances including 
     expect(rows[1].value).toContain('840 /');
     expect(rows[2].value).toBe(t('modelBudgets.infinite'));
 });
+
+it('puts managed receipts above policy forms and distinguishes missing from settled zero', async () => {
+    const row = {userId:'alice', harness:'codex' as const, settledUsdMicros:0, monthlyUsdMicros:null, remainingUsdMicros:null, blocked:0 as const};
+    const view = await mount({overview: async () => ({policy:initial, harnessUsage:[
+        {...row, vmId:'vm-a', hasReceipt:0}, {...row, vmId:'vm-b', hasReceipt:1}]}), change:vi.fn()});
+    const cells = view.querySelectorAll('.um-usage + p + .um-usage tbody tr');
+    expect(cells[0].textContent).toContain(t('modelBudgets.noReceipt'));
+    expect(cells[1].textContent).not.toContain(t('modelBudgets.noReceipt'));
+    expect(cells[1].textContent).toContain('vm-b');
+});
+
+it('does not present an all-unpriced period as zero dollars', async () => {
+    const policy = {...initial,usage:{tokens:50,requests:1,unpriced:1,usdMicros:0}};
+    const view = await mount({overview: async () => ({policy}),change:vi.fn()});
+    const price = view.querySelector('.um-usage tbody tr')!.children[2];
+    expect(price.textContent).toBe(t('settings.cost.unpriced'));
+    const read = composerAccountDetails({current:async () => policy,overview:vi.fn(),change:vi.fn()})!;
+    expect((await read(new AbortController().signal))[0].value).toContain(t('settings.cost.unpriced'));
+});

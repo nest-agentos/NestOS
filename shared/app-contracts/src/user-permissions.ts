@@ -130,7 +130,7 @@ export interface PersonalModelsManagement {
 }
 
 export interface ModelBudgetPolicy {
-    usage?: {tokens: number; usdMicros: number; unpriced: number};
+    usage?: {tokens: number; usdMicros: number; unpriced: number; requests?: number};
     userId: string;
     revision: number;
     allowedConnectionIds: string[] | null;
@@ -156,7 +156,9 @@ export interface HarnessBudgetPolicy {
     blockedUntil: string | null;
 }
 export interface ModelBudgetOverview {
-    summaries?: Array<Pick<ModelBudgetPolicy, 'userId' | 'period' | 'usage' | 'remaining'> & {remainingUsdMicros: number | null}>;
+    harnessUsage?: Array<Pick<HarnessBudgetPolicy, 'vmId'|'harness'|'monthlyUsdMicros'|'settledUsdMicros'|'remainingUsdMicros'>
+        & {userId: string; hasReceipt: 0 | 1; blocked: 0 | 1}>;
+    summaries?: Array<Pick<ModelBudgetPolicy, 'userId' | 'period' | 'usage' | 'remaining'> & {remainingUsdMicros: number | null; monthlyTokens?: number | null; monthlyUsdMicros?: number | null}>;
     policy: ModelBudgetPolicy;
     users?: string[];
     connections?: Array<{id: string; name: string}>;
@@ -166,7 +168,15 @@ export type ModelBudgetCommand = {userId: string} & (
     | {action: 'reconcile'; requestId: string; actualTokens: number; actualUsdMicros?: number}
     | {action: 'saveHarness'; vmId: string; harness: HarnessBudgetPolicy['harness']; expectedRevision: number; monthlyUsdMicros: number | null}
 );
+export interface PlatformUsagePage {
+    userId: string;
+    more: boolean;
+    rows: Array<{day: string; sessionId: string; modelId: string; providerId: string;
+        tokens: number; requests: number; usdMicros: number; unpriced: number}>;
+}
 export interface ModelBudgetsManagement {
+    summary?(signal: AbortSignal): Promise<ModelBudgetOverview>;
+    usagePage?(userId: string, from: string, to: string, offset: number, signal: AbortSignal): Promise<PlatformUsagePage>;
     current?(signal: AbortSignal): Promise<ModelBudgetPolicy>;
     overview(userId?: string, signal?: AbortSignal): Promise<ModelBudgetOverview>;
     change(command: ModelBudgetCommand): Promise<ModelBudgetPolicy>;

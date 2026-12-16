@@ -16,6 +16,22 @@ const defaultMonth: Month = {settled: 0, locked: 0};
 export class HarnessModelBudgets {
     constructor(private readonly statement: (sql: string) => Statement, private readonly transaction: Transaction) {}
 
+    summaries(targets: Array<{userId:string; vmId:string}>, now: Date) {
+        if (!targets.length) return [];
+        const period = monthOf(now);
+        return this.statement(`WITH targets AS (
+            SELECT json_extract(value,'$.userId') AS user_id, json_extract(value,'$.vmId') AS vm_id FROM json_each(?)
+        ), scopes AS (SELECT user_id, vm_id, value AS harness FROM targets CROSS JOIN json_each(?))
+        SELECT s.user_id AS userId, s.vm_id AS vmId, s.harness, p.maximum AS monthlyUsdMicros,
+            COALESCE(m.settled,0) AS settledUsdMicros, MAX(0,p.maximum-COALESCE(m.settled,0)) AS remainingUsdMicros,
+            CASE WHEN m.locked=1 OR p.maximum=0 THEN 1 ELSE 0 END AS blocked,
+            EXISTS(SELECT 1 FROM harness_cost_receipt r WHERE r.user_id=s.user_id AND r.vm_id=s.vm_id
+                AND r.harness=s.harness AND r.period=?) AS hasReceipt
+        FROM scopes s LEFT JOIN harness_cost_policy p USING(user_id, vm_id, harness)
+        LEFT JOIN harness_cost_month m ON m.user_id=s.user_id AND m.vm_id=s.vm_id AND m.harness=s.harness AND m.period=?
+        ORDER BY s.user_id, s.vm_id, s.harness`).all(JSON.stringify(targets), JSON.stringify(billedHarnesses), period, period);
+    }
+
     overview(scope: HarnessBudgetScope, now = new Date()) {
         const period = monthOf(now), policy = this.policy(scope), month = this.month(scope, period);
         const locked = !!month.locked || policy.maximum === 0;
@@ -99,4 +115,5 @@ CREATE TABLE IF NOT EXISTS harness_cost_month (
 CREATE TABLE IF NOT EXISTS harness_cost_receipt (
     user_id TEXT NOT NULL, vm_id TEXT NOT NULL, harness TEXT NOT NULL, receipt_id TEXT NOT NULL, period TEXT NOT NULL,
     amount INTEGER NOT NULL, PRIMARY KEY (user_id, vm_id, harness, receipt_id)
-);`;
+);
+CREATE INDEX IF NOT EXISTS harness_receipts_by_month ON harness_cost_receipt(user_id, vm_id, harness, period);`;

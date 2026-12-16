@@ -13,7 +13,8 @@ function usageText(policy: ModelBudgetPolicy): string {
         return period + ' UTC · ' + (settled.length ? t('modelBudgets.settled') + ' ' + settled.join(' · ') : '—');
     }
     const amount = usd(usage.usdMicros);
-    const price = usage.unpriced ? t('modelBudgets.partialUsd', {amount, count: usage.unpriced}) : amount;
+    const price = usage.unpriced && usage.requests === usage.unpriced ? t('settings.cost.unpriced') :
+        usage.unpriced ? t('modelBudgets.partialUsd', {amount, count: usage.unpriced}) : amount;
     return [period + ' UTC', usage.tokens.toLocaleString(getLocale()) + ' Token', price].join(' · ');
 }
 

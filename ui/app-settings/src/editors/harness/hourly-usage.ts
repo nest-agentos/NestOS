@@ -52,7 +52,7 @@ function table(title:string, data:[string,Sum][]) {
 function showQuota(root:HTMLElement,report:Report) {
     const sample=report.quotaSample, quota=sample?.quota;
     if (!sample || !quota) {
-        if (report.quotaOnly) root.append(element('p',t('settings.cost.noQuota')));
+        root.append(element('p',t(report.quotaOnly ? 'settings.cost.noQuota' : 'settings.cost.unknownQuota')));
         return;
     }
     root.append(element('strong',t('settings.cost.quotaAt',{time:new Date(sample.observedAt).toLocaleString(getLocale())})));
@@ -67,11 +67,11 @@ function showQuota(root:HTMLElement,report:Report) {
     if (quota.creditBalance!=null) root.append(element('p',t('harness.metricsCredits',{balance:quota.creditBalance})));
     if (quota.unlimited) root.append(element('p',t('harness.metricsUnlimited')));
 }
-function summary(report:Report) {
+function summary(report:Report, project:string) {
     const root = element('section'), {rows,profileId,code} = report;
     const sum = group(rows,()=>profileId)[0]?.[1];
     const stats = sum ? [count(sum.total)+' tokens',usd(sum.cost)] : [];
-    root.append(element('strong',[profileId,...stats].join(' · ')));
+    root.append(element('strong',[project,profileId,...stats].join(' · ')));
     if (report.observedAt) root.append(element('p',t('harness.budgetFetched',{time:new Date(report.observedAt).toLocaleString(getLocale())})));
     if (code) root.append(element('p',code==='ECAPABILITY' ? t('settings.cost.hourlyUnsupported') : code));
     if (report.incomplete) root.append(element('p',t('settings.cost.hourlyPartial',{count:report.incomplete})));
@@ -81,9 +81,10 @@ function summary(report:Report) {
     else if (!rows.length && !code) root.append(element('p',t('settings.cost.hourlyEmpty')));
     if (!sum) return root;
     const sessions = group(rows,r=>r.sessionId).sort((a,b)=>b[1].total-a[1].total);
-    root.append(table(t('settings.cost.hourlyHour'),group(rows,r=>new Date(r.hour).toISOString().slice(0,13).replace('T',' ')+':00 UTC')),
-        table(t('settings.cost.hourlyModel'),group(rows,r=>[r.providerId,r.modelId].filter(Boolean).join(' / ') || '—')),
-        table(t('settings.cost.hourlyRank'),sessions));
+    const rank = table(t('settings.cost.hourlyRank'),sessions);
+    if (sessions.length <= 20) rank.open = true;
+    root.append(rank,table(t('settings.cost.hourlyHour'),group(rows,r=>new Date(r.hour).toISOString().slice(0,13).replace('T',' ')+':00 UTC')),
+        table(t('settings.cost.hourlyModel'),group(rows,r=>[r.providerId,r.modelId].filter(Boolean).join(' / ') || '—')));
     return root;
 }
 export function mountHourlyUsage(root:HTMLElement, cells:Port) {
@@ -93,7 +94,8 @@ export function mountHourlyUsage(root:HTMLElement, cells:Port) {
     button.type = 'button';
     bar.append(project,button);
     output.setAttribute('aria-live','polite');
-    root.replaceChildren(element('p',t('settings.cost.hourlyHint'),'cost-fold__hint'),bar,output,element('h3',t('settings.cost.hourlyOpen'),'cost-section__title'));
+    root.replaceChildren(element('p',t('settings.cost.accountScope'),'cost-fold__hint'),
+        element('p',t('settings.cost.hourlyHint'),'cost-fold__hint'),bar,output,element('h3',t('settings.cost.hourlyOpen'),'cost-section__title'));
     let generation = 0, from = 0, until = 0;
     const refresh = async (catalog = false) => {
         const current = ++generation;
@@ -115,7 +117,7 @@ async function load(cells:Port,project:HTMLSelectElement,output:HTMLElement,from
         }
         if (!project.value) {output.textContent=t('settings.cost.hourlyNone');return;}
         const reports = await cells.projectHourlyUsage!(project.value,from,until);
-        if (current()) output.replaceChildren(...(reports.length ? reports.map(summary) : [t('settings.cost.hourlyUnsupported')]));
+        if (current()) output.replaceChildren(...(reports.length ? reports.map(report => summary(report, project.selectedOptions[0]?.text || project.value)) : [t('settings.cost.hourlyUnsupported')]));
     } catch (error) {
         const code = (error as {code?:string})?.code;
         if (current()) output.textContent = [t('settings.cost.hourlyRetry'),code && /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : ''].join(' ');

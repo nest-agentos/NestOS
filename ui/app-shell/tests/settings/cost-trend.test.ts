@@ -91,3 +91,40 @@ it('preserves microdollars in the summary', async () => {
     const priced = await mount(vi.fn().mockResolvedValue([record('2026-01-01', 0.000124)]));
     expect(priced.container.querySelector('#cost-summary-grid')?.textContent).toContain('$0.000124');
 });
+
+it('keeps all sessions and model switches, counts cache once and filters locally', async () => {
+    const rows = Array.from({length:52}, (_,i) => ({...record('2026-01-01'), sessionId:'session-' + i}));
+    const query = vi.fn().mockResolvedValue([...rows, {...record('2026-01-01',0), sessionId:'session-1',
+        modelId:'<img>', unpricedRequests:1, cacheReadTokens:3, cacheWriteTokens:2}]);
+    const {container} = await mount(query);
+    const root = container.querySelector('#cost-details')!;
+    expect(root.querySelectorAll('section:first-of-type tbody tr')).toHaveLength(50);
+    root.querySelectorAll<HTMLButtonElement>('button')[1].click();
+    expect(root.querySelectorAll('section:first-of-type tbody tr')).toHaveLength(3);
+    const select = root.querySelector('select')!;
+    select.value = '<img>';
+    select.dispatchEvent(new Event('change'));
+    expect(root.querySelector('img')).toBeNull();
+    const cells = Array.from(root.querySelectorAll('section:first-of-type tbody td'), td => td.textContent);
+    expect(cells.slice(4)).toEqual(['20','10','5','5','1']);
+    const session = root.querySelector('input')!;
+    session.value = 'missing';
+    session.dispatchEvent(new Event('input'));
+    expect(root.querySelector('tbody tr')).toBeNull();
+    expect(query).toHaveBeenCalledOnce();
+});
+
+it('applies an inclusive UTC date range and rejects ranges outside the Cells limit', async () => {
+    const {container, queryCosts} = await mount();
+    const apply = container.querySelector<HTMLButtonElement>('[data-apply]')!;
+    container.querySelector<HTMLInputElement>('[data-start]')!.value = '2026-01-01';
+    container.querySelector<HTMLInputElement>('[data-end]')!.value = '2026-02-02';
+    apply.click();
+    expect(queryCosts).toHaveBeenCalledOnce();
+    expect(container.querySelector('[role=alert]')!.textContent).toContain('32');
+    container.querySelector<HTMLInputElement>('[data-end]')!.value = '2026-02-01';
+    apply.click();
+    expect(queryCosts).toHaveBeenLastCalledWith({dateFrom:'2026-01-01',dateTo:'2026-02-01'});
+    container.querySelector<HTMLButtonElement>('[data-period=month]')!.click();
+    expect(queryCosts).toHaveBeenCalledTimes(3);
+});

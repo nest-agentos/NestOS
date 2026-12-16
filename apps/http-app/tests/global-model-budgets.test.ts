@@ -95,9 +95,9 @@ it('keeps a harness block through restart, duplicate receipts and budget edits u
     } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
 });
 
-function usageReader(budgets: GlobalModelBudgets, users: string[]) {
+function usageReader(budgets: GlobalModelBudgets, users: string[], vm: (id:string) => string | undefined = () => undefined) {
     const api = globalModelBudgetsApi(budgets, {write() {}, async close() {}}, async () => users,
-        async () => ({ensureReady: async () => {}, listConnections: () => []}) as never, () => undefined, async () => {});
+        async () => ({ensureReady: async () => {}, listConnections: () => []}) as never, vm, async () => {});
     return async (actor: string, target = actor) => {
         let result = '';
         const response = {writeHead() {}, end(body: Buffer) {result = body.toString();}};
@@ -133,7 +133,53 @@ it('isolates platform usage, deduplicates receipts and returns all balances only
         await expect(read('admin', 'alice&scope=self')).rejects.toMatchObject({code: 'EACCES'});
         const team = await read('admin');
         expect(team.summaries).toMatchObject([{userId: 'admin'}, {userId: 'alice', remaining: 460, remainingUsdMicros: 880},
-            {userId: 'bob', usage: {tokens: 12, unpriced: 1}, remaining: null, remainingUsdMicros: null}]);
+            {userId: 'bob', usage: {tokens: 12, unpriced: 1, requests: 1}, remaining: null, remainingUsdMicros: null}]);
         expect(JSON.stringify(team.summaries)).not.toContain('requestId');
     } finally {budgets.close(); await rm(directory, {recursive: true, force: true});}
+});
+
+it('limits daily platform details to authorized accounts and preserves the first receipt across restarts', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'nestos-usage-page-'));
+    let budgets = await GlobalModelBudgets.open(directory);
+    const users = ['alice', 'bob', 'admin'], enrolled = async () => users;
+    const detail = {sessionId:'session', modelId:'m', providerId:'p'};
+    try {
+        const alice = budgets.forUser('alice', enrolled);
+        alice.recordUsage!('original', 10, 2, detail);
+        alice.recordUsage!('original', 99, 90, {...detail, sessionId:'different'});
+        alice.recordUsage!('unpriced', 4, undefined, detail);
+        alice.recordUsage!('historical', 5, 5);
+        budgets.forUser('bob', enrolled).recordUsage!('original', 1, 1, detail);
+        budgets.close(); budgets = await GlobalModelBudgets.open(directory);
+        const day = new Date().toISOString().slice(0,10), read = usageReader(budgets, users);
+        const target = 'alice&scope=usage&from=' + day + '&to=' + day;
+        const page = await read('admin', target);
+        expect(page).toEqual({userId:'alice', more:false, rows:[{...detail,day,tokens:14,usdMicros:2,requests:2,unpriced:1}]});
+        expect(await read('alice', target)).toEqual(page);
+        await expect(read('bob', target)).rejects.toMatchObject({code:'EACCES'});
+        await expect(read('admin', target.replace('alice','former'))).rejects.toMatchObject({code:'ENOENT'});
+        await expect(read('alice', target + '&offset=-1')).rejects.toMatchObject({code:'EINVAL'});
+        expect((await read('alice', target + '&offset=1')).rows).toEqual([]);
+    } finally {budgets.close(); await rm(directory, {recursive:true, force:true});}
+});
+
+it('scopes managed budget rows to assigned VMs and distinguishes missing and zero receipts', async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), 'nestos-harness-summary-'));
+    const budgets = await GlobalModelBudgets.open(directory);
+    try {
+        const scope = {userId:'alice',vmId:'a',harness:'codex' as const};
+        const {period} = budgets.harnesses.save(scope, 200, 0);
+        budgets.harnesses.settle(scope, 'r', period, 0);
+        budgets.harnesses.settle({...scope, vmId:'old'}, 'r', period, 500);
+        const read = usageReader(budgets, ['admin','alice','bob'], id => id === 'admin' ? undefined : id[0]);
+        const team = await read('admin','admin&scope=summary');
+        expect(team.connections).toBeUndefined();
+        expect(team.harnessUsage).toHaveLength(6);
+        expect(team.harnessUsage.find((r:typeof scope) => r.harness === 'codex')).toMatchObject({
+            ...scope, hasReceipt:1, monthlyUsdMicros:200, settledUsdMicros:0, remainingUsdMicros:200});
+        const own = await read('bob','bob&scope=summary');
+        expect(own.users).toBeUndefined();
+        expect(own.harnessUsage).toHaveLength(3);
+        for (const row of own.harnessUsage) expect(row).toMatchObject({userId:'bob',vmId:'b',hasReceipt:0, remainingUsdMicros:null});
+    } finally {budgets.close(); await rm(directory, {recursive:true,force:true});}
 });

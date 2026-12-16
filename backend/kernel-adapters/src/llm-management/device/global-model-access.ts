@@ -18,7 +18,7 @@ export interface GlobalModelTicket {
     release(): Promise<void>;
 }
 export interface GlobalModelAccess {
-    recordUsage?(requestId: string, tokens: number, usdMicros?: number): void;
+    recordUsage?(requestId: string, tokens: number, usdMicros?: number, detail?: {sessionId: string; providerId: string; modelId: string}): void;
     canUse(connectionId: string): boolean;
     subscribe(listener: () => void): () => void;
     admit(request: GlobalModelRequest): Promise<GlobalModelTicket | undefined>;

@@ -31,7 +31,8 @@ export class CostManager {
             const rates = quote?.rates ?? source.rates(model);
             const micros = rates && usageCostMicros(usage, {protocol, rates});
             const total = tokens.inputTokens + tokens.outputTokens + tokens.cacheWriteTokens + tokens.cacheReadTokens;
-            try {source.recordUsage?.(requestId, total, micros);}
+            const detail = {sessionId: receipt.sessionId ?? source.sessionId, providerId: source.providerId, modelId: model};
+            try {source.recordUsage?.(requestId, total, micros, detail);}
             catch {report('failure', 'COST_PLATFORM_USAGE_FAILED');}
             const {connectionId, providerId} = source;
             await this.costStore.recordReceipt(requestId, {sessionId: receipt.sessionId ?? source.sessionId, connectionId,
