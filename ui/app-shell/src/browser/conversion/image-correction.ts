@@ -1,11 +1,11 @@
 import {createModuleLogger,getLocale,randomUUID,t} from '@nestos/common';
 import {pathUtils,type FSNode,type IFileSystem} from '@nestos/vfs-core';
-import type {ImageResizePolicy,ImageSpec,ImageProcessor,ImageSource} from '@nestos/image-parser';
+import type {DocumentDewarpMode,DocumentEnhanceMode,ImageResizePolicy,ImageSpec,ImageProcessor,ImageSource} from '@nestos/image-parser';
 import {checkSource,checkTarget} from './files';
 
 
 const log=createModuleLogger('conversion-image');
-export interface Correction {spec:ImageSpec;resize:ImageResizePolicy}
+export interface Correction {spec:ImageSpec;resize:ImageResizePolicy;enhance?:DocumentEnhanceMode;dewarp?:DocumentDewarpMode}
 export type Operation='left'|'right'|'scan'|'reset'|'copy';
 type Result={blob:Blob;correction?:Correction};
 const limits={maxInputBytes:32*1024*1024,maxOutputPixels:24_000_000};
@@ -53,7 +53,7 @@ export async function correctImage(file:Blob,name:string,current:Correction=orig
     try{
         if(action==='scan')return await editPage(source,processor,current,signal);
         const spec=action==='resume'?current.spec:rotateImageSpec(current.spec,action);
-        const output=await processor.process(source,spec,{signal,limits,resize:current.resize});
+        const output=await processor.process(source,spec,{signal,limits,resize:current.resize,enhance:current.enhance,dewarp:current.dewarp});
         return {blob:output.blob,correction:output.changed?{...current,spec}:undefined};
     }finally{await processor.dispose();}
 }
@@ -63,7 +63,8 @@ async function editPage(source:ImageSource,processor:ImageProcessor,current:Corr
     signal.throwIfAborted();
     const {dialog,mount,status,footer}=scanDialog();
     let resize=current.resize;
-    const editor=createImageEditor(mount,{processor,limits,resize,locale:getLocale(),onResize:value=>{resize=value;},
+    const editor=createImageEditor(mount,{processor,limits,resize,enhance:current.enhance,dewarp:current.dewarp,
+        locale:getLocale(),onResize:value=>{resize=value;},
         items:[{original:source,id:source.id,revision:1,spec:current.spec}]});
     document.body.append(dialog);
     const close=()=>dialog.close();
@@ -74,7 +75,7 @@ async function editPage(source:ImageSource,processor:ImageProcessor,current:Corr
         done.disabled=true;
         try{
             const [item]=await editor.prepare({signal});
-            if(item)result={blob:item.output.blob,correction:item.output.changed?{spec:item.spec,resize}:undefined};
+            if(item)result={blob:item.output.blob,correction:item.output.changed?{spec:item.spec,resize,enhance:item.enhance,dewarp:item.dewarp}:undefined};
             close();
         }catch{status.textContent=t('convert.imageError');done.disabled=false;}
     }
