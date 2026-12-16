@@ -157,9 +157,11 @@
 .document-conversion .conversion-preview-mode:not([hidden]) {display:flex;gap:4px}
 .document-conversion .conversion-preview-mode button[aria-pressed=true] {background:var(--primary-color,#245bcc);color:white}
 
-.document-conversion .conversion-image-tools {display:flex;gap:6px;flex-wrap:wrap}
-.document-conversion .conversion-image-tools button {padding:6px 9px}
-.conversion-scan {width:min(940px,96vw);box-sizing:border-box;max-height:92dvh;margin:auto;border-radius:14px;
+.document-conversion .conversion-image-tools {display:flex;gap:4px;flex-wrap:nowrap;align-items:center;overflow-x:auto;scrollbar-width:none}
+.document-conversion .conversion-image-tools::-webkit-scrollbar {display:none}
+.document-conversion .conversion-image-tools button {padding:5px 8px;white-space:nowrap;flex:0 0 auto;font-size:13px;min-height:32px}
+.document-conversion .conversion-image-tools button.conversion-image-icon {display:inline-flex;align-items:center;justify-content:center;width:32px;padding:0}
+.conversion-scan {width:min(940px,96vw);box-sizing:border-box;max-height:92dvh;padding:12px;margin:auto;border-radius:14px;
     border:1px solid var(--border-color,#aaa9);color:var(--text-primary,inherit);background:var(--bg-primary,white)}
 .conversion-scan::backdrop {background:#101b307a}
 .conversion-scan footer {display:flex;gap:8px;justify-content:flex-end}

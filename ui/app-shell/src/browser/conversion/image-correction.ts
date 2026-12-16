@@ -17,12 +17,28 @@ function control(text:string,run:()=>void){
     return button;
 }
 
+function iconControl(label:string,pathD:string,run:()=>void){
+    const button=document.createElement('button');
+    button.type='button';button.className='conversion-image-icon';
+    button.title=label;button.setAttribute('aria-label',label);
+    const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+    svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('width','16');svg.setAttribute('height','16');
+    svg.setAttribute('fill','none');svg.setAttribute('stroke','currentColor');svg.setAttribute('stroke-width','2');
+    svg.setAttribute('stroke-linecap','round');svg.setAttribute('stroke-linejoin','round');
+    const path=document.createElementNS('http://www.w3.org/2000/svg','path');
+    path.setAttribute('d',pathD);svg.append(path);button.append(svg);
+    button.onclick=run;
+    return button;
+}
+
 export function correctionTools(run:(action:Operation)=>void){
     const bar=document.createElement('fieldset');
     bar.className='conversion-image-tools';
     const reset=control(t('convert.imageReset'),()=>run('reset'));
     const copy=control(t('convert.imageCopy'),()=>run('copy'));
-    bar.append(control(t('convert.rotateLeft'),()=>run('left')),control(t('convert.rotateRight'),()=>run('right')),
+    bar.append(
+        iconControl(t('convert.rotateLeft'),'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5',()=>run('left')),
+        iconControl(t('convert.rotateRight'),'M21 12a9 9 0 1 1-3-6.7L21 8M21 3v5h-5',()=>run('right')),
         control(t('convert.imageScan'),()=>run('scan')),reset,copy);
     reset.disabled=copy.disabled=true;
     return {bar,update:(changed:boolean)=>{reset.disabled=copy.disabled=!changed;}};
