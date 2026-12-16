@@ -50,3 +50,14 @@ async function until(predicate: () => boolean): Promise<void> {
     for (let attempt = 0; attempt < 100; attempt++) {if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 0));}
     throw new Error('INPUT_ADMISSION_TIMEOUT');
 }
+
+it('keeps paused and explicitly queued instructions ahead of later corrections', () => {
+    const state = {canQueue: true, canSteer: true, supportsSteer: true, active: true,
+        observation: {activeTurnId: 'turn'}} as ConversationSnapshot;
+    const controls = {enqueue: async () => state, steer: async () => state} as unknown as ConversationControls;
+    const queue = {revision: 1, paused: false, acceptedIds: ['q'], items: [
+        {id: 'q', text: 'later', files: [], state: 'pending' as const, createdAt: 1}]};
+    expect(nativeInputPolicy({...state, instructionQueue: queue}, controls)).toEqual({route: 'queue', mode: 'queue'});
+    expect(nativeInputPolicy({...state, instructionQueue: {...queue, items: [], paused: true}}, controls).mode).toBe('queue');
+    expect(nativeInputPolicy({...state, supportsSteer: false, canSteer: false}, controls).mode).toBe('queue');
+});

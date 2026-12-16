@@ -20,7 +20,7 @@ import type { ChatSubmission } from '../domain/submission';
 import type { WorkspaceHandoff } from './drafts/workspace-handoff';
 import {isCommandInput} from '@nestos/llm-ui';
 import {resolveNativeCommand, submitNativeCommand} from '../independent/native-command';
-import {nativeInputPolicy, nativeCommandAvailable} from '../independent/native-input-policy';
+import {enqueueNative, matchesTurn, nativeInputPolicy, nativeCommandAvailable} from '../independent/native-input-policy';
 import {nativeBranchCommand, withNativeBranchCommands} from '../commands/native-branch-command';
 import {NativeExecutionNotice} from '../components/NativeExecutionNotice';
 
@@ -148,7 +148,7 @@ export class RemoteConversationEditor extends BaseSettingsEditor<ConversationCon
         this.instructionQueuePanel = new NativeInstructionQueuePanel(element, this.service, snapshot => this.show(snapshot));
     }
     private canSubmit(text = this.view.input.getConfig().text): boolean {
-        return !!this.snapshot && (nativeInputPolicy(this.snapshot, this.service, false).route !== 'blocked'
+        return !!this.snapshot && (nativeInputPolicy(this.snapshot, this.service).route !== 'blocked'
             || isCommandInput(text) && nativeCommandAvailable(this.snapshot, this.service, 'query'));
     }
     private persistImages(files: File[], resize: import('@nestos/image-parser').ImageResizePolicy): Promise<void> {
@@ -386,9 +386,13 @@ export class RemoteConversationEditor extends BaseSettingsEditor<ConversationCon
         } catch (error) {return this.submissionFailure(error, ready && !invoked);}
     }
     private sendPrepared(text: string, attachments: NonNullable<Parameters<ConversationControls['send']>[1]>, selection?: import('../contracts').ConversationModelSelection, submissionId?: string) {
-        if (this.snapshot && nativeInputPolicy(this.snapshot, this.service, false).route === 'queue') {
-            const id = submissionId ?? this.submission!.id;
-            return awaitNativeAdmission(this.service, id, () => this.service.enqueue!(text, attachments, selection, id), this.admissions.signal);
+        const id = submissionId ?? this.submission!.id;
+        const state = this.snapshot;
+        const policy = state && nativeInputPolicy(state, this.service, !isCommandInput(text) && matchesTurn(state, selection));
+        const turn = policy?.turnId;
+        if (turn) return awaitNativeAdmission(this.service, id, () => this.service.steer!(text, turn, attachments, id), this.admissions.signal);
+        if (policy?.route === 'queue') {
+            return awaitNativeAdmission(this.service, id, () => enqueueNative(this.service, policy, text, attachments, selection, id), this.admissions.signal);
         }
         if (this.composer) return this.service.send(text, attachments, selection, submissionId);
         return selection ? this.service.send(text, attachments, selection)

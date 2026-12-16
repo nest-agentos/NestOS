@@ -14,7 +14,7 @@ import { type ChatMessage, type ConversationActions,
 import {NativeComposerCapabilities, type NativeCommandProvider} from './native-composer';
 import {submitNativeCommand} from './native-command';
 import {awaitNativeAdmission} from './native-admission';
-import {nativeInputPolicy} from './native-input-policy';
+import {enqueueNative, nativeInputPolicy} from './native-input-policy';
 import {contextLabel} from '../shell/transcript-markup';
 import {nativeControlReceipt} from './native-control';
 import {createNativeQueuePort, nativeQueueToolbar} from './native-queue';
@@ -77,6 +77,7 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
             operationReceipts: nativeReceipts(state, options.operations, options.conversationId),
             operationMessages: [...(nativeQueueMessages(state, options.operations, options.conversationId) ?? []), ...nativeSteeringPreviews(state, options.operations, options.conversationId)],
             submissionMode: capabilities.submissionMode(state),
+            canQueueNext: !!(state.canQueue && options.controls.enqueue && !options.readOnly),
             messages: nativeMessages(state, options.operations, options.conversationId),
             interactions: state.requests.map(request => interaction(request, requests)),
             loading: false, executionRef: state.observation?.activeTurnId ?? undefined, execution: state.observation?.execution === 'waiting-approval' ? 'waiting-input' : state.observation?.execution ?? 'unknown',
@@ -165,7 +166,10 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
                 await startMetadata();
                 if (!valid(context.viewId)) return reject(context, 'STALE_VIEW', 'Observation binding expired');
             }
-            const policy = nativeInputPolicy(native!, options.controls, capabilities.canSteerSelection(input.selection));
+            const next = input.delivery === 'next-turn';
+            const follow = !next && !input.text.trimStart().startsWith('/') && capabilities.canSteerSelection(input.selection, native);
+            const policy = nativeInputPolicy(native!, options.controls, follow);
+            if (next && policy.route !== 'queue') return reject(context, 'EBUSY', t('harness.remoteBusy'));
             if (policy.route === 'blocked') return reject(context, 'EBUSY', 'Native input is not available');
             const steeringTurn = policy.turnId;
             let attachments: NonNullable<Parameters<ConversationControls['send']>[1]> = [];
@@ -186,7 +190,7 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
                 const state = await awaitNativeAdmission(options.controls, context.operationId, async () => steeringTurn
                     ? await options.controls.steer!(input.text, steeringTurn, attachments, context.operationId)
                     : policy.route === 'queue'
-                    ? await options.controls.enqueue!(input.text, attachments, selection, context.operationId, ...(native?.supportsSteer && !selection ? ['auto' as const] : []))
+                    ? await enqueueNative(options.controls, policy, input.text, attachments, selection, context.operationId)
                     : await options.controls.send(input.text, attachments, selection, context.operationId), lifetime.signal);
                 publishResponse(state, captured); return state;
             }, true);

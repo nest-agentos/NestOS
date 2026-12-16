@@ -34,7 +34,7 @@ export interface ConversationInstructionQueue {
     reason?: string;
     revision: number; paused: boolean; acceptedIds: string[];
     submissions?: Array<{id: string; turnId?: string; commandId?: string; kind?: 'steer'; createdAt?: number; dispatchedAt?: number; acceptedAt?: number}>;
-    items: Array<{id: string; text: string; files: Array<{name: string}>; createdAt: number; dispatchedAt?: number; acceptedAt?: number; state: 'pending' | 'dispatching' | 'failed' | 'uncertain'; error?: string}>;
+    items: Array<{selection?: ConversationModelSelection; commandKind?: string; allowSteer?: boolean; steerTurnId?: string; receipt?: {turnId?: string}; id: string; text: string; files: Array<{name: string}>; createdAt: number; dispatchedAt?: number; acceptedAt?: number; state: 'pending' | 'dispatching' | 'failed' | 'uncertain'; error?: string}>;
 }
 export type ConversationQueueEdit = {expectedRevision: number} & (
     {action: 'pause' | 'resume'} | {action: 'remove' | 'retry' | 'recover'; id: string} | {action: 'update'; id: string; text: string} | {action: 'reorder' | 'merge'; ids: string[]});

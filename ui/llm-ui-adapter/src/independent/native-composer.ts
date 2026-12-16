@@ -3,7 +3,7 @@ import {composeCommandCatalogs, type CommandCatalog, type CommandDefinition, typ
     type ComposerCommand, type SelectorView, type OperationContext, type OperationReceipt} from '@nestos/llm-ui';
 
 import {t} from '@nestos/common';
-import {nativeInputPolicy, nativeCommandAvailable} from './native-input-policy';
+import {nativeInputPolicy, nativeCommandAvailable, matchesTurn} from './native-input-policy';
 
 /** Hosts register UI, project, Flow or Agent contributions without exposing their services. */
 export interface NativeCommandProvider {
@@ -76,17 +76,20 @@ export class NativeComposerCapabilities {
             variants: {selectorId: 'modelId', values: Object.fromEntries(this.models.models.map(model => [model.id,
                 {value: '', choices: [auto, ...model.reasoningEfforts.map(effort => ({id: effort.id, label: effort.label}))]}]))}}];
     }
-    canSteerSelection(values?: Readonly<Record<string, string>>): boolean {
+    canSteerSelection(values?: Readonly<Record<string, string>>, state?: ConversationSnapshot): boolean {
         if (!values?.modelId && !values?.reasoningEffort) return true;
+        if (state && (state.instructionQueue?.items[0]?.selection || state.executedModel && state.observation?.activeTurnId))
+            return matchesTurn(state, {modelId: values.modelId, reasoningEffort: values.reasoningEffort});
         if (this.pending || this.modelScope !== this.scope) return false;
         try {
             const selected = this.selection(values), current = this.models.current;
+            if (state) return matchesTurn(state, selected, current);
             return !!selected && !!current && selected.modelId === current.modelId
                 && (selected.reasoningEffort === undefined || selected.reasoningEffort === current.reasoningEffort);
         } catch {return false;}
     }
     submissionMode(state: ConversationSnapshot, values?: Readonly<Record<string, string>>): 'steer' | 'queue' | 'send' {
-        return nativeInputPolicy(state, this.controls, this.canSteerSelection(values)).mode;
+        return nativeInputPolicy(state, this.controls, this.canSteerSelection(values, state)).mode;
     }
     catalog(state: ConversationSnapshot): CommandCatalog {
         return {source: {id: 'harness', label: t('harness.remoteAgents')}, commands: this.commands.map(command => ({

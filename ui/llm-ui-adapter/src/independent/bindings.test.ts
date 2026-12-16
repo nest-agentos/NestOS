@@ -763,3 +763,31 @@ it('keeps prepared metadata errors local to capabilities and clears them after e
     expect(binding.source.getSnapshot().error?.code).toBe('EACCES'); expect(binding.source.getSnapshot().allowed).toContain('send');
     await binding.source.refresh(); expect(binding.source.getSnapshot().error).toBeUndefined(); binding.dispose();
 });
+
+it('reuses the queued model for a rapid correction and preserves an explicit next-turn choice', async () => {
+    const host = fixture(), selection = {modelId: 'm', reasoningEffort: 'ultra'};
+    host.emit({supportsModels: true, canQueue: true, supportsSteer: true, pending: true, canSend: false,
+        instructionQueue: {revision: 1, paused: false, acceptedIds: ['first'], items: [
+            {id: 'first', text: 'Task', files: [], createdAt: 1, state: 'dispatching', selection}]}});
+    host.controls.models = vi.fn(async () => ({models: [{id: 'm', label: 'M', reasoningEfforts: [
+        {id: 'ultra', label: 'Ultra'}, {id: 'low', label: 'Low'}]}]}));
+    host.controls.steer = vi.fn();
+    host.controls.enqueue = vi.fn(async (_text, _files, _model, id) => ({...host.state(), submission: {id: id!, status: 'accepted' as const}}));
+    const binding = await createNativeChatBinding(host.options);
+    const context = (operationId: string) => ({operationId, viewId: binding.source.getSnapshot().viewId});
+    const input = {text: 'Correction', attachments: [], selection};
+    try {
+        expect(binding.resolveSubmissionMode(selection)).toBe('steer');
+        await binding.actions.send!(input, context('rapid'));
+        expect(host.controls.enqueue).toHaveBeenCalledWith('Correction', [], undefined, 'rapid', 'auto');
+        const changed = {...selection, reasoningEffort: 'low'};
+        expect(binding.resolveSubmissionMode(changed)).toBe('queue');
+        await binding.actions.send!({...input, selection: changed}, context('change'));
+        expect(host.controls.enqueue).toHaveBeenCalledWith('Correction', [], changed, 'change');
+        host.emit({pending: false, canSteer: true, active: true, instructionQueue: undefined,
+            observation: {execution: 'running', activeTurnId: 'active', observedAt: 1, source: 'events', connection: 'online', stale: false, receiptUnknown: false}});
+        await binding.actions.send!({...input, delivery: 'next-turn'}, context('later'));
+        expect(host.controls.enqueue).toHaveBeenCalledWith('Correction', [], selection, 'later');
+        expect(host.controls.steer).not.toHaveBeenCalled();
+    } finally {binding.dispose();}
+});
