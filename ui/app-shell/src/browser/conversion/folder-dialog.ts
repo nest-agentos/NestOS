@@ -20,7 +20,7 @@ class BatchDialog {
     private dialog=node('dialog');
     private fields=node('fieldset');
     private book=node('button',t('convert.cards.book'));
-    private mode=node('select');
+    private mode:'combined'|'multiple'|'book'='combined';
     private title=node('input');
     private mono=node('input');
     private help=node('p',t('convert.batchHelp'));
@@ -43,7 +43,7 @@ class BatchDialog {
     private results=false;
     private busy=false;
     constructor(private host:Host){}
-    private get combined(){return this.mode.value==='combined';}
+    private get combined(){return this.mode==='combined';}
     async show() {
         const {path,fs,signal}=this.host;
         this.dialog.className='document-conversion';
@@ -73,16 +73,30 @@ class BatchDialog {
     private close() {
         this.life.abort();this.dialog.close();this.dialog.remove();
     }
+    private outputModes() {
+        const group=node('fieldset');
+        group.className='document-conversion__modes';
+        group.append(node('legend',t('convert.batchMode')));
+        const add=(mode:BatchDialog['mode'],title:string)=>{
+            const radio=node('input');
+            radio.type='radio';
+            radio.name='output-'+this.operationId;
+            radio.value=mode;
+            radio.checked=this.mode===mode;
+            radio.onchange=()=>{this.mode=mode;this.describe();this.list();};
+            group.append(field(title,radio));
+        };
+        add('combined',t('convert.batchSingle'));
+        add('multiple',t('convert.batchMany'));
+        if(this.host.study)add('book',t('convert.cards.bookTitle'));
+        return group;
+    }
     private controls() {
-        this.mode.add(new Option(t('convert.batchSingle'),'combined'));
-        this.mode.add(new Option(t('convert.batchMany'),'multiple'));
-        if(this.host.study)this.mode.add(new Option(t('convert.cards.book'),'book'));
         this.title.value=(pathUtils.basename(this.host.path)||t('convert.batchRoot'))+'.md';
         this.mono.type='checkbox';
         const filter=field(t('convert.color'),this.mono);
         filter.append(node('small',t('convert.filterMode')));
-        this.fields.append(field(t('convert.batchMode'),this.mode),filter);
-        this.mode.onchange=()=>{this.describe();this.list();};
+        this.fields.append(this.outputModes(),filter);
         this.title.oninput=()=>this.describe();
         this.start.hidden=false;this.start.onclick=()=>void this.run();
         this.original=new SourcePreview(this.dialog,{
@@ -96,7 +110,7 @@ class BatchDialog {
         const {images,targets,occupied}=this.plan;
         this.title.disabled=false;this.title.readOnly=!this.combined;
         this.title.hidden=!this.combined;
-        const count=this.mode.value!=='multiple'?images.length:targets.size;
+        const count=this.mode!=='multiple'?images.length:targets.size;
         this.summary.textContent=t('convert.batchCount',{count,skip:images.length-count});
         this.start.disabled=count===0;
         this.status.textContent='';
@@ -116,7 +130,7 @@ class BatchDialog {
         this.files.replaceChildren(...images.slice(start,start+100).map((_,index)=>{
             const i=start+index+1,target=targets.get(i);
             const output=target ? pathUtils.basename(target):t('convert.batchSkipped');
-            return this.row(i,this.mode.value!=='multiple'?'':' → '+output);
+            return this.row(i,this.mode!=='multiple'?'':' → '+output);
         }));
     }
     private row(i:number,suffix:string) {
@@ -131,7 +145,7 @@ class BatchDialog {
         const {ocr,fs}=this.host;
         const target=this.combined?folderTarget(this.plan,this.title.value):undefined;
         const service=await ocr.documentService();
-        return new FolderJob({fs,plan:this.plan,target,book:this.mode.value==='book',monochrome:this.mono.checked,operationId:this.operationId,
+        return new FolderJob({fs,plan:this.plan,target,book:this.mode==='book',monochrome:this.mono.checked,operationId:this.operationId,
             recognize:async(image,signal)=>{
                 this.ready??=service.ready();
                 if(!await this.ready)throw new Error('OCR_NO_CONNECTION');
@@ -188,7 +202,7 @@ class BatchDialog {
 
         this.fields.hidden=this.bar.hidden=this.help.hidden=true;
         this.proof.show(job.sheets);
-        if(this.mode.value==='book'&&!failed)await this.cards();
+        if(this.mode==='book'&&!failed)await this.cards();
         if(!failed&&!job.sheets.has(this.selected))this.original.show(job.sheets.keys().next().value!);
         try {await this.host.refresh();}catch{this.status.textContent=t('convert.batchRefresh');}
     }
@@ -206,7 +220,7 @@ class BatchDialog {
         this.proof.locked=this.busy;
         this.open.hidden=!this.job.written.has(this.combined?0:this.selected);
         this.book.disabled=this.busy;
-        this.save.hidden=!this.proof.edits.size||this.mode.value==='book';
+        this.save.hidden=!this.proof.edits.size||this.mode==='book';
         this.open.disabled=this.start.disabled=this.busy||!this.save.hidden;
         this.save.disabled=this.busy;
     }

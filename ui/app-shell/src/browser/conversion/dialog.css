@@ -5,11 +5,12 @@
 .document-conversion small {overflow-wrap:anywhere;color:var(--text-secondary,#777)}
 .document-conversion fieldset {padding:0;margin:0;min-width:0;border:none}
 .document-conversion label {display:block;margin-top:14px;font-weight:500}
-.document-conversion :is(input:not([type=checkbox]),select,textarea) {display:block;box-sizing:border-box;width:100%;padding:9px;
+.document-conversion :is(input:not([type=checkbox],[type=radio]),select,textarea) {display:block;box-sizing:border-box;width:100%;padding:9px;
     border:1px solid var(--border-color,#aaa9);border-radius:7px;background:var(--bg-secondary,#8881);color:inherit;font:inherit;margin-top:5px}
 .document-conversion textarea {height:30dvh;resize:vertical;font-family:monospace}
 .document-conversion [hidden] {display:none!important}
-.document-conversion input[type=checkbox] {float:left;margin:4px 8px 0 0}
+.document-conversion .document-conversion__modes label {margin-top:6px;cursor:pointer}
+.document-conversion input:is([type=checkbox],[type=radio]) {float:left;margin:4px 8px 0 0}
 .document-conversion p {font-size:13px;color:var(--text-secondary,#777);overflow-wrap:anywhere}
 .document-conversion [role=status] {color:inherit;max-height:15dvh;overflow:auto}
 .document-conversion progress {width:100%}
@@ -66,7 +67,7 @@
 .document-conversion__heading span:first-of-type {min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .document-conversion__heading span:last-of-type {color:var(--text-secondary,#777)}
 .document-conversion__heading:has(input[hidden]) span:last-of-type {display:none}
-.document-conversion .document-conversion__heading input:not([type=checkbox]) {
+.document-conversion .document-conversion__heading input:not([type=checkbox],[type=radio]) {
     width:30ch;min-width:0;max-width:48%;padding:6px 8px;margin:0;text-overflow:ellipsis;
 }
 .document-conversion__heading input:disabled {opacity:1}
@@ -136,7 +137,7 @@
 .document-conversion__switches .page-actions{gap:2px}
 @media(max-width:530px){.page-actions button{font-size:12px}.document-conversion__switches .page-actions button{padding-inline:5px}}
 
-.document-conversion footer:has(.conversion-more){flex-wrap:nowrap;gap:6px;align-items:center}
+.document-conversion footer:has(.conversion-more){flex-wrap:wrap;gap:6px;align-items:center}
 .document-conversion footer:has(.conversion-more)>button,.conversion-more summary{padding:7px 9px;white-space:nowrap;font-size:13px}
 .conversion-more{position:relative;margin-right:auto}
 .conversion-more summary{cursor:pointer;list-style:none}
@@ -153,5 +154,3 @@
 
 .document-conversion label:has(input[type=checkbox])>small{display:none;margin-inline-start:6px;font-weight:400;color:var(--text-secondary,#777)}
 .document-conversion label:has(input:checked)>small{display:inline}
-.conversion-options{margin:8px 0;padding:8px 12px;border:1px solid var(--border-color,#aaa5);border-radius:10px}
-.conversion-options>summary{font-size:13px;font-weight:500;color:var(--text-secondary,#666)}

@@ -5799,7 +5799,7 @@ export const en: LocaleStrings = {
     'convert.cards.key': "Answer key or solutions only",
     'convert.cards.inferred': "Inferred question number. Edit if needed.",
     'convert.cards.reparse': "Changing the type will split the paper again and discard edits in this window. Continue?",
-    'convert.cards.paperMode': "Exam paper · Review before splitting",
+    'convert.cards.paperMode': "Make study cards (review before splitting)",
     'convert.cards.next': "Next: Split",
     'convert.cards.checkFirst': "Check the text, then split or save.",
     'convert.cards.missingFigure': "A diagram may be missing. Check the original page and drag to add it.",

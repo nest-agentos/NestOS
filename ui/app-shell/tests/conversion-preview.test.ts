@@ -6,12 +6,16 @@ let dialog:HTMLDialogElement;
 const revoke=vi.fn();
 beforeEach(()=>{
     dialog=document.createElement('dialog');
+    Object.defineProperty(HTMLDialogElement.prototype,'showModal',{configurable:true,value(){this.open=true;}});
+    Object.defineProperty(HTMLDialogElement.prototype,'close',{configurable:true,value(){this.open=false;}});
     vi.stubGlobal('URL',{createObjectURL:vi.fn(()=>'blob:preview'),revokeObjectURL:revoke});
     Object.defineProperty(HTMLImageElement.prototype,'decode',{configurable:true,value:async()=>{}});
 });
 afterEach(()=>{
     vi.unstubAllGlobals();
     vi.clearAllMocks();
+    Reflect.deleteProperty(HTMLDialogElement.prototype,'showModal');
+    Reflect.deleteProperty(HTMLDialogElement.prototype,'close');
     Reflect.deleteProperty(HTMLImageElement.prototype,'decode');
 });
 
@@ -88,4 +92,78 @@ it('jumps to the second identical line, table row, list item, figure, code and f
         proof.panel.querySelector('button')!.click();
     }
     life.abort();proof.panel.remove();
+});
+
+vi.mock('../src/browser/conversion/pdf-source',()=>({
+    pdfSource:async()=>({count:2,image:async()=>new Blob(),text:async(n:number)=>n+'. Example'}),
+}));
+
+async function openConversion(path:string,study:boolean,signal:AbortSignal){
+    const {convertDocument}=await import('../src/browser/conversion/dialog');
+    const source={path,name:path.slice(1),metadata:{},type:'file'};
+    const driver={getNode:vi.fn(async()=>source),readContent:vi.fn(async()=>new Uint8Array(2))};
+    await convertDocument({path,signal,study,fs:{driver,viewId:'test'},ocr:{documentService:vi.fn()},
+        open:vi.fn(),refresh:vi.fn()} as unknown as import('../src/browser/conversion/dialog').Host);
+    return document.querySelector<HTMLDialogElement>('dialog.document-conversion')!;
+}
+
+it.each(['/exam.pdf','/exam.jpg'])('shows study and recognition controls without expanding a menu for %s',async path=>{
+    const {t}=await import('@nestos/common');
+    const life=new AbortController();
+    try {
+        const view=await openConversion(path,true,life.signal);
+        const fields=view.querySelector('fieldset')!;
+        expect(fields.querySelector('details')).toBeNull();
+        expect(fields.textContent).toContain(t('convert.cards.paperMode'));
+        const checks=fields.querySelectorAll<HTMLInputElement>('input[type=checkbox]');
+        expect(checks).toHaveLength(2);
+        expect(checks[0]!.checked).toBe(false);
+        if(path.endsWith('.jpg'))return;
+        checks[0]!.click();
+        const mode=fields.querySelector('select')!;
+        mode.value='local';
+        mode.dispatchEvent(new Event('change'));
+        expect(fields.querySelector('input:not([type=checkbox])')).toBeTruthy();
+        view.querySelector<HTMLButtonElement>('footer > button:last-child')!.click();
+        await vi.waitFor(()=>expect(view.querySelector('footer > button:last-child')?.textContent).toBe(t('convert.cards.next')));
+    } finally {life.abort();}
+});
+
+it('keeps ordinary image conversion available without study capabilities',async()=>{
+    const life=new AbortController();
+    try {
+        const view=await openConversion('/photo.jpg',false,life.signal);
+        expect(view.querySelectorAll('fieldset input[type=checkbox]')).toHaveLength(1);
+        expect(view.querySelector('fieldset details')).toBeNull();
+    } finally {life.abort();}
+});
+
+it('exposes the media conversion action directly only for writable files',async()=>{
+    const {mediaHeader}=await import('../src/browser/conversion/entry');
+    const run=vi.fn(),item={type:'file',id:'/paper.pdf'} as Parameters<typeof mediaHeader>[1];
+    const container=document.createElement('div');
+    mediaHeader(container,item,run);
+    container.querySelector<HTMLButtonElement>('header > button[data-action=convert-markdown]')!.click();
+    expect(run).toHaveBeenCalledWith(item.id);
+    const readonly=document.createElement('div');
+    mediaHeader(readonly,{...item,metadata:{...item.metadata,custom:{_readOnly:true}}},run);
+    expect(readonly.querySelector('button')).toBeNull();
+});
+
+it('lists the mistake book alongside both Markdown outputs for a folder',async()=>{
+    const {convertFolder}=await import('../src/browser/conversion/folder-dialog');
+    const life=new AbortController(),file={path:'/files/1.png',name:'1.png',type:'file',metadata:{}};
+    const driver={getNode:async()=>file,getChildren:async()=>[file],readContent:async()=>new Uint8Array(2)};
+    const fs={driver,capabilitiesAt:async()=>({readonly:false})};
+    try {
+        await convertFolder({path:'/files',signal:life.signal,study:true,fs} as unknown as import('../src/browser/conversion/dialog').Host);
+        const view=document.querySelector('dialog.document-conversion')!;
+        const modes=view.querySelectorAll<HTMLInputElement>('input[type=radio]');
+        expect(Array.from(modes,m=>m.value)).toEqual(['combined','multiple','book']);
+        expect(modes[0]!.checked).toBe(true);
+        modes[2]!.click();
+        expect(view.querySelector<HTMLInputElement>('header input')!.hidden).toBe(true);
+        modes[0]!.click();
+        expect(view.querySelector<HTMLInputElement>('header input')!.hidden).toBe(false);
+    } finally {life.abort();}
 });

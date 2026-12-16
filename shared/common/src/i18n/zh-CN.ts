@@ -5799,7 +5799,7 @@ export const zhCN = {
     'convert.cards.key': "仅答案或解析",
     'convert.cards.inferred': "题号由系统推断，可直接修改。",
     'convert.cards.reparse': "切换类型会重新拆题，清除本窗口中的修改。继续吗？",
-    'convert.cards.paperMode': "试卷模式 · 先校对，再拆题",
+    'convert.cards.paperMode': "生成错题本（先校对，再拆题）",
     'convert.cards.next': "下一步：拆题",
     'convert.cards.checkFirst': "校对后可拆题或保存。",
     'convert.cards.missingFigure': "题干可能缺图。核对原页，可拖框补入题干。",
