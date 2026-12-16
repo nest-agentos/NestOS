@@ -186,3 +186,12 @@ CodeMCP 0.6.12 起，使用域名时在私有 `host.json` 同时配置 `probeOri
 同一入口可使用同时包含 `mcp.example.com` 和 `*.mcp.example.com` 的证书。后者只覆盖一级子域名，前者用于默认入口和探测。将 `*.mcp.example.com` 的 AAAA 或 A 记录指向实际入口，或分别创建项目记录。扩展仍按项目逐个批准 Host，泛解析不会开放未登记项目。
 
 使用 DNS-01 验证。默认入口和通配符可能同时要求在 `_acme-challenge.mcp.example.com` 设置两条 TXT，保留所有有效验证值直到验证完成。沿用 `codemcp-mcp.example.com` 证书名称时须先核对续期配置使用 DNS 验证并演练续期，原 HTTP-01 无法续签通配符。自动化应仅清理自己创建的验证记录。若手工验证，须在到期前再次手工续签。可将项目 `nkvm` 指定为 `qemu.mcp.example.com`，资源路径仍为 `/mcp/codemcp/nkvm`。
+
+### 使用 HTTP-01 自动同步项目域名
+
+使用 CodeMCP 0.6.26 或更高版本，在现有域名 cron 命令末尾添加 `--project-domains`，保留 `--if-approved`、`--domain`、`--public-port` 和 `--http-01-address`。IP 备用任务保持不变。将仓库的 `mcp/codemcp/deploy/nestos-codemcp-certificate` 安装至 `/usr/local/libexec/`，由 root 所有且不可由普通用户修改。使用已具备 `--renew-with-new-domains` 的 Certbot。无需 DNS API 密钥。
+
+- 先将 `*.mcp.example.com` 或所需的单个主机名解析到公网入口。保留默认入口的记录。所有名称的 HTTP-01 请求必须到达同一台验证服务器。泛解析不会使证书成为通配符证书。
+- cron 以宿主账号通过回环 mTLS 读取扩展管理接口。默认地址必须与命令行上的域名、端口一致。项目仅允许其直接子域名，使用相同 HTTPS 端口。默认入口和所有项目合计最多 100 个名称。证书的 SAN 会公开这些名称。
+- 任务按域名去重和排序，复用默认入口的证书名称。新增或移除域名会改变证书集合。集合相同时由 Certbot 判断是否到期。签发后再读一次配置，域名集合变化时停止部署。部署前校验证书链、全部域名和密钥，部署后检查每个公网 TLS 入口的指纹。检查 `journalctl -t nestos-codemcp-acme` 中的 `DOMAINS_READY` 和 `PUBLIC_TLS_OK`。遇到 `SAN_ISSUE_FAILED` 时仍尝试原证书的常规续期，并报告失败。
+- 已有用户的项目建议先在同一条命令后临时追加 `--prepare-domain x1.mcp.example.com --prepare-domain qemu.mcp.example.com` 预签。确认各入口通过 TLS 验证后，在下次 cron 运行前完成项目配置。仅保存项目配置时，需要等 cron 下次执行并签发证书，期间新地址可能出现证书错误。证书脚本不修改项目授权。
