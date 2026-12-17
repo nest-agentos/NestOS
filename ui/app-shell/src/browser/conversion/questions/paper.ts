@@ -4,7 +4,7 @@ import type {Draft,Sheet} from './draft';
 
 type Role='question'|'answer'|'attempt';
 const figureLine=/^!\[[^\n\]]*\]\(@asset\/[^\n)]+\)$/;
-const caption=/^\s*第\s*(\d{1,3})\s*题\s*$/;
+const caption=/^\s*[（(]?\s*第\s*(\d{1,3})\s*题\s*[）)]?\s*$/;
 const choices=/(?:^|\n)\s*A[.．、][\s\S]*?B[.．、][\s\S]*?C[.．、][\s\S]*?D[.．、]/;
 const exam=/[一二三四五六七八九十]+\s*[.．、]\s*(?:选择|填空|解答|判断|计算)题/;
 
@@ -54,7 +54,7 @@ export function guessNumber(previous:Draft|undefined,rows:Draft[],role:Role){
 
 /** A diagram labelled for a different question may appear above its stem. */
 export function attachFigures(rows:Draft[],role:Role){
-    const pattern=/^(!\[[^\n\]]*\]\(@asset\/[^\n)]+\)\s*第\s*(\d{1,3})\s*题)[ \t]*$/gm;
+    const pattern=/^(!\[[^\n\]]*\]\(@asset\/[^\n)]+\)\s*[（(]?\s*第\s*(\d{1,3})\s*题\s*[）)]?)[ \t]*$/gm;
     for(const row of rows){
         row[role]=row[role].replace(pattern,(all,figure:string,num:string)=>{
             const matches=rows.filter(d=>d.number===num);
