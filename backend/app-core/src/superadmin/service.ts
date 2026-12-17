@@ -28,6 +28,10 @@ import type {
     SuperadminActionProposalInput,
     SuperadminActionReceipt,
     SuperadminBatchProposalInput,
+    SuperadminBlackboardActionInput,
+    SuperadminBlackboardDataset,
+    SuperadminBlackboardItem,
+    SuperadminBlackboardSnapshot,
     SuperadminCapabilitySummary,
     SuperadminChangeEvent,
     SuperadminConfirmationFilter,
@@ -66,6 +70,16 @@ import { SuperadminStore, type SuperadminSessionBinding } from './store';
 import { isSuperadminToolId, isSuperadminWriteToolId, SUPERADMIN_READ_TOOL_IDS, SUPERADMIN_WRITE_TOOL_IDS } from './tools';
 import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit';
 import {latestAnalysis} from './analysis-progress';
+import {
+    createBlackboardMailScope,
+    loadCollectionSnapshotFromState,
+    pickCollectionHeaders,
+    projectToolOutputToBlackboard,
+    readBlackboardSnapshot,
+    resolveArchiveMailTargets,
+    saveBlackboardDataset,
+    selectBlackboardItems,
+} from './blackboard';
 import type {SuperadminAuditEntry} from './host-port';
 import {containsLegacyProjectContent, mailBodyTaskIds} from './model-data';
 import {MAIL_BODY_TOOL, MAIL_MATERIAL_TOOL, MATERIAL_REPORT_TOOL, readNoteActivity, type NoteActivityQuery, type MailArchiveRequest,
@@ -411,6 +425,131 @@ export class SuperadminService implements SuperadminPort {
         const result = await latestAnalysis(this.deps.kernel, sessionId, actor, branch);
         if (result) await this.requireResourceSession(actor, sessionId, branch, false);
         return result;
+    }
+
+    async readBlackboard(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined> {
+        const actor = this.hostPort.actorId;
+        await this.requireResourceSession(actor, sessionId, branch, false);
+        const result = await readBlackboardSnapshot(this.deps.kernel, sessionId, actor, branch);
+        if (result) await this.requireResourceSession(actor, sessionId, branch, false);
+        return result;
+    }
+
+    async recordBlackboardResult(
+        sessionId: string,
+        toolId: string,
+        args: Record<string, unknown>,
+        output: unknown,
+        execution?: Pick<EffectExecutionContext, 'sessionState'>,
+    ): Promise<void> {
+        const started = Date.now(), operationId = randomUUID();
+        try {
+            const actor = this.hostPort.actorId;
+            const manifest = await this.deps.sessionRepository.getManifest(sessionId);
+            if (!isSuperadminSessionFolder(manifest.folder) || manifest.archivedAt !== undefined) return;
+            const collectionId = output && typeof output === 'object' ? (output as {collectionId?: unknown}).collectionId : undefined;
+            const mailSnapshot = typeof collectionId === 'string' && execution?.sessionState
+                ? await loadCollectionSnapshotFromState(key => execution.sessionState!.get(key), collectionId, actor, sessionId)
+                : undefined;
+            const dataset = projectToolOutputToBlackboard(toolId, args, output, {actorId: actor, sessionId, mailSnapshot});
+            if (!dataset) return;
+            await saveBlackboardDataset(this.deps.kernel, sessionId, actor, manifest.currentBranch, dataset);
+            this.emit('blackboard', sessionId);
+        } catch (error) {
+            log.warn('superadmin.blackboard.record', {
+                ...diagnosticContext(), operation: 'superadmin.blackboard.record', operationId, sessionId,
+                toolId, stage: 'project', result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started,
+            });
+        }
+    }
+
+    async proposeBlackboardAction(input: SuperadminBlackboardActionInput): Promise<PendingConfirmationRecord> {
+        const started = Date.now(), operationId = randomUUID();
+        const actor = this.hostPort.actorId;
+        try {
+            await this.requireResourceSession(actor, input.sessionId, input.branch, true);
+            const snapshot = await readBlackboardSnapshot(this.deps.kernel, input.sessionId, actor, input.branch);
+            const {dataset, items} = selectBlackboardItems(snapshot, input.datasetId, input.itemIds, input.action);
+            const record = await this.dispatchBlackboardAction(input, dataset, items, operationId);
+            log.info('superadmin.blackboard.propose', {
+                ...diagnosticContext(), operation: 'superadmin.blackboard.propose', operationId, sessionId: input.sessionId,
+                action: input.action, count: items.length, requestId: record.requestId,
+                stage: 'propose', result: 'success', durationMs: Date.now() - started,
+            });
+            return record;
+        } catch (error) {
+            log.warn('superadmin.blackboard.propose', {
+                ...diagnosticContext(), operation: 'superadmin.blackboard.propose', operationId, sessionId: input.sessionId,
+                action: input.action, count: input.itemIds?.length ?? 0,
+                stage: 'propose', result: 'failure', code: auditErrorCode(error), durationMs: Date.now() - started,
+            });
+            throw error;
+        }
+    }
+
+    private async dispatchBlackboardAction(
+        input: SuperadminBlackboardActionInput,
+        dataset: SuperadminBlackboardDataset,
+        items: SuperadminBlackboardItem[],
+        operationId: string,
+    ): Promise<PendingConfirmationRecord> {
+        if (input.action === 'mail.delete') return this.proposeBlackboardMailDelete(input, dataset, items, operationId);
+        if (input.action === 'mail.google') return this.proposeBlackboardGmailTrash(input, dataset, items, operationId);
+        if (input.action === 'swarm.create' || input.action.endsWith('.archive')) {
+            throw new FSError('EACCES', 'This action cannot be proposed directly from the blackboard');
+        }
+        const targets = items.map(item => {
+            if (!item.ref) throw new FSError('EINVAL', 'Selected record has no actionable resource reference');
+            return item.ref;
+        });
+        return targets.length === 1
+            ? this.confirmation.propose({action: input.action, target: targets[0], sessionId: input.sessionId})
+            : this.confirmation.proposeBatch({action: input.action, targets, sessionId: input.sessionId, queryComplete: true});
+    }
+
+    private async proposeBlackboardMailDelete(
+        input: SuperadminBlackboardActionInput,
+        dataset: SuperadminBlackboardDataset,
+        items: SuperadminBlackboardItem[],
+        operationId: string,
+    ): Promise<PendingConfirmationRecord> {
+        const actor = this.hostPort.actorId;
+        await this.authorizeMailDelete(input.sessionId, true);
+        if (dataset.collectionId && dataset.collectionOrigin !== 'gmail') {
+            const scope = createBlackboardMailScope(this.deps.kernel, actor, input.sessionId, input.branch, operationId,
+                async () => {await this.mailAuthority(mailDelete.id, input.sessionId);});
+            const collection = await loadCollection(scope, dataset.collectionId);
+            const picked = pickCollectionHeaders(collection, items);
+            const targets = picked.map(item => ({
+                target: {kind: 'mail-message' as const, scope: 'user:' + actor, id: item.id, revision: item.revision},
+                revision: item.revision,
+                title: [item.from, item.subject, item.sourceId].join(' · '),
+            }));
+            await scope.authorize();
+            return this.confirmation.proposeMailSnapshot(input.sessionId, {}, targets, input.branch);
+        }
+        const targets = await resolveArchiveMailTargets(this.deps.localServices().vfs, actor, items);
+        await this.authorizeMailDelete(input.sessionId, true);
+        return this.confirmation.proposeMailSnapshot(input.sessionId, {}, targets);
+    }
+
+    private async proposeBlackboardGmailTrash(
+        input: SuperadminBlackboardActionInput,
+        dataset: SuperadminBlackboardDataset,
+        items: SuperadminBlackboardItem[],
+        operationId: string,
+    ): Promise<PendingConfirmationRecord> {
+        if (!dataset.collectionId || dataset.collectionOrigin !== 'gmail') {
+            throw mailFailure('GMAIL_SCOPE_INVALID');
+        }
+        const actor = this.hostPort.actorId;
+        const scope = createBlackboardMailScope(this.deps.kernel, actor, input.sessionId, input.branch, operationId,
+            async () => {await this.mailAuthority(mailDelete.id, input.sessionId);});
+        const collection = await loadCollection(scope, dataset.collectionId);
+        const picked = pickCollectionHeaders(collection, items);
+        const subset = {...collection, items: picked, total: picked.length};
+        const targets = await freezeTrash(scope, this.googleConnections(), subset);
+        return this.confirmation.proposeGmailTrash(input.sessionId, targets);
     }
 
     async prepareResourceJournal(actor: string, sessionId: string, branch: string) {

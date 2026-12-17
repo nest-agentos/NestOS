@@ -446,10 +446,52 @@ export function mailConfirmationMatch(params: Record<string, unknown>): {field: 
 }
 
 export interface SuperadminChangeEvent {
-    kind: 'session' | 'confirmation' | 'analysis' | 'schedule' | 'run' | 'permissions' | 'refresh';
+    kind: 'session' | 'confirmation' | 'analysis' | 'blackboard' | 'schedule' | 'run' | 'permissions' | 'refresh';
     resourceId?: string;
     revision: number;
     created?: true;
+}
+
+export interface SuperadminBlackboardItem {
+    id: string;
+    ref?: ResourceRef;
+    title: string;
+    subtitle?: string;
+    status?: string;
+    timestamp?: number;
+    url?: string;
+    source?: string;
+    availableActions?: SuperadminActionName[];
+    collectionIndex?: number;
+}
+
+export interface SuperadminBlackboardDataset {
+    id: string;
+    toolId: string;
+    kind: SuperadminResourceKind | 'note' | 'mixed';
+    title: string;
+    collectionId?: string;
+    collectionOrigin?: 'local' | 'gmail';
+    totalCount?: number;
+    complete: boolean;
+    createdAt: number;
+    items: SuperadminBlackboardItem[];
+}
+
+export interface SuperadminBlackboardSnapshot {
+    sessionId: string;
+    branch: string;
+    revision: number;
+    updatedAt: number;
+    datasets: SuperadminBlackboardDataset[];
+}
+
+export interface SuperadminBlackboardActionInput {
+    sessionId: string;
+    branch: string;
+    datasetId: string;
+    action: SuperadminActionName;
+    itemIds: string[];
 }
 
 /** Workbench projection. Child text, source identities and grant credentials stay on the host. */
@@ -483,6 +525,8 @@ export interface SuperadminSwarmProjectRequest {
 
 export interface SuperadminPort {
     readAnalysisProgress?(sessionId: string, branch: string): Promise<SuperadminAnalysisProgress | undefined>;
+    readBlackboard?(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined>;
+    proposeBlackboardAction?(input: SuperadminBlackboardActionInput): Promise<PendingConfirmationRecord>;
     capabilities(): Promise<SuperadminCapabilitySummary>;
     workbenchProject?(): Promise<import('./ports/projects').ProjectFolder>;
     overview(request?: SuperadminOverviewRequest): Promise<SuperadminOverview>;

@@ -422,6 +422,18 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         agentId: this.view?.getDraft().target?.id ?? 'default', settings: chatSettings(this.view?.getDraft().selection, this.settings)}), chatBindingIdentity: () => this.binding?.source.getSnapshot(), takeViewOwnership: () => {this.ownsView = true; this.handoff = undefined;},
         refreshCommittedResponse: (completedAt: number) => this.binding?.refreshCommittedResponse(completedAt),
         preparedSubmission: () => this.resolveSubmission(),
+        appendDraft: async (input: {text?: string; files?: File[]}) => {
+            if (this.closed || this.config.readOnly || !this.view) return;
+            const current = this.view.getDraft().text;
+            const addition = input.text?.trim() ?? '';
+            if (addition) {
+                const next = current.trim() ? `${current.replace(/\s+$/, '')}\n\n${addition}` : addition;
+                this.view.setText(next);
+            }
+            if (input.files?.length) await this.view.addFiles(input.files);
+            await this.view.flushDraft();
+            this.view.focus();
+        },
         sendMessage: async (input: {text: string; files?: File[]; target?: import('@nestos/llm-flow/contracts').TargetRef}) => {
         if (!this.active || this.closed || this.config.readOnly) throw new Error('Session input unavailable');
         this.view!.setText(input.text); if (input.files?.length) await this.view!.addFiles(input.files); await this.view!.submit();

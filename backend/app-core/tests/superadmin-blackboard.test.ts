@@ -1,0 +1,171 @@
+import {describe, expect, it} from 'vitest';
+import {KernelErrorCode, type Kernel} from '@nestos/durable-kernel';
+import {
+    pickCollectionHeaders,
+    projectToolOutputToBlackboard,
+    readBlackboardSnapshot,
+    saveBlackboardDataset,
+    selectBlackboardItems,
+} from '../src/superadmin/blackboard';
+
+function fakeKernel() {
+    const store = new Map<string, Map<string, unknown>>();
+    const kernel = {
+        async setShared(sessionId: string, key: string, value: unknown) {
+            let map = store.get(sessionId);
+            if (!map) {
+                map = new Map();
+                store.set(sessionId, map);
+            }
+            map.set(key, value);
+        },
+        async inspectSession(sessionId: string) {
+            const map = store.get(sessionId);
+            if (!map) {
+                throw Object.assign(new Error('Not found'), {code: KernelErrorCode.SESSION_NOT_FOUND});
+            }
+            return {
+                async getShared<T>(key: string) {
+                    return map.has(key) ? {value: map.get(key) as T} : undefined;
+                },
+            };
+        },
+    } as unknown as Kernel;
+    return {kernel, store};
+}
+
+describe('superadmin blackboard projection & persistence', () => {
+    it('projects mail_search local and gmail collections with stable indices and actions', () => {
+        const local = projectToolOutputToBlackboard('mail_search', {sender: 'billing@example.com'}, {
+            collectionId: 'mc-0123456789abcdef0123456789abcdef',
+            total: 2,
+            selectionComplete: true,
+            items: [
+                {index: 0, subject: 'Invoice #1', from: 'billing@example.com', date: '2026-12-01T00:00:00Z', sourceId: 'inbox', url: '#/emails/t1'},
+                {index: 1, subject: 'Invoice #2', from: 'billing@example.com', date: '2026-12-02T00:00:00Z', sourceId: 'inbox', url: '#/emails/t2'},
+            ],
+        });
+        expect(local).toBeDefined();
+        expect(local!.collectionOrigin).toBe('local');
+        expect(local!.items).toHaveLength(2);
+        expect(local!.items[0].availableActions).toEqual(['mail.delete']);
+        expect(local!.items[1].collectionIndex).toBe(1);
+
+        const gmail = projectToolOutputToBlackboard('mail_search', {connection: 'gmail-1', subject: 'Alert'}, {
+            collectionId: 'mc-abcdef0123456789abcdef0123456789',
+            total: 1,
+            selectionComplete: true,
+            items: [{index: 0, subject: 'Alert', from: 'ops@example.com'}],
+        });
+        expect(gmail!.collectionOrigin).toBe('gmail');
+        expect(gmail!.items[0].availableActions).toEqual(['mail.google']);
+    });
+
+    it('projects superadmin_list_resources, notes, kanban activity, schedules, and runs', () => {
+        const resources = projectToolOutputToBlackboard('superadmin_list_resources', {kind: 'session'}, {
+            complete: true,
+            totalCount: 1,
+            items: [{
+                ref: {kind: 'session', scope: 'local', id: 's-1'},
+                title: 'API audit',
+                status: 'running',
+                availableActions: ['session.stop'],
+                url: '#/workbench/local/session/s-1',
+            }],
+        });
+        expect(resources!.kind).toBe('session');
+        expect(resources!.items[0].ref?.id).toBe('s-1');
+        expect(resources!.items[0].availableActions).toEqual(['session.stop']);
+
+        const notes = projectToolOutputToBlackboard('superadmin_note_activity', {query: 'roadmap'}, {
+            complete: true,
+            total: 1,
+            items: [{title: 'Q4 Roadmap', path: '/roadmap.md', change: 'updated', url: '#/notes/roadmap.md'}],
+        });
+        expect(notes!.kind).toBe('note');
+        expect(notes!.items[0].title).toBe('Q4 Roadmap');
+
+        const schedules = projectToolOutputToBlackboard('superadmin_list_schedules', {}, [
+            {scheduleId: 'sch-1', title: 'Nightly DSH', status: 'active', nextRunAt: 1700000000000},
+        ]);
+        expect(schedules!.kind).toBe('schedule');
+        expect(schedules!.items[0].availableActions).toContain('schedule.pause');
+
+        const runs = projectToolOutputToBlackboard('superadmin_list_runs', {}, {
+            complete: true,
+            items: [{runId: 'run-1', stage: 'running', updatedAt: 1700000000000}],
+        });
+        expect(runs!.kind).toBe('run');
+        expect(runs!.items[0].availableActions).toContain('run.cancel');
+    });
+
+    it('persists snapshots per owner+branch, bounds dataset history to 8, and handles missing sessions', async () => {
+        const {kernel} = fakeKernel();
+        expect(await readBlackboardSnapshot(kernel, 'missing', 'admin', 'main')).toBeUndefined();
+
+        for (let i = 0; i < 10; i++) {
+            await saveBlackboardDataset(kernel, 'sess-1', 'admin', 'main', {
+                id: `ds-${i}`,
+                toolId: 'superadmin_list_resources',
+                kind: 'session',
+                title: `Query ${i}`,
+                complete: true,
+                createdAt: 1000 + i,
+                items: [{id: `item-${i}`, title: `Item ${i}`}],
+            });
+        }
+
+        const mainSnap = await readBlackboardSnapshot(kernel, 'sess-1', 'admin', 'main');
+        expect(mainSnap?.revision).toBe(10);
+        expect(mainSnap?.datasets).toHaveLength(8);
+        expect(mainSnap?.datasets[0].id).toBe('ds-9');
+        expect(await readBlackboardSnapshot(kernel, 'sess-1', 'admin', 'other-branch')).toBeUndefined();
+    });
+
+    it('validates item selection and collection header picking strictly', () => {
+        const snapshot = {
+            sessionId: 'sess-1',
+            branch: 'main',
+            revision: 1,
+            updatedAt: 1000,
+            datasets: [{
+                id: 'ds-1',
+                toolId: 'mail_search',
+                kind: 'mail-message' as const,
+                title: 'Mail',
+                collectionId: 'mc-0123456789abcdef0123456789abcdef',
+                collectionOrigin: 'local' as const,
+                complete: true,
+                createdAt: 1000,
+                items: [
+                    {id: 'm1', title: 'One', collectionIndex: 0, availableActions: ['mail.delete' as const]},
+                    {id: 'm2', title: 'Two', collectionIndex: 1, availableActions: ['mail.delete' as const]},
+                ],
+            }],
+        };
+
+        const selected = selectBlackboardItems(snapshot, 'ds-1', ['m2', 'm2'], 'mail.delete');
+        expect(selected.items.map(i => i.id)).toEqual(['m2']);
+
+        expect(() => selectBlackboardItems(snapshot, 'ds-1', [], 'mail.delete')).toThrow();
+        expect(() => selectBlackboardItems(snapshot, 'ds-1', ['m1'], 'session.stop')).toThrow();
+        expect(() => selectBlackboardItems(snapshot, 'ds-1', ['missing'], 'mail.delete')).toThrow();
+
+        const picked = pickCollectionHeaders({
+            collectionId: 'mc-0123456789abcdef0123456789abcdef',
+            owner: 'admin',
+            sessionId: 'sess-1',
+            branch: 'main',
+            createdAt: 1000,
+            revision: 1,
+            total: 2,
+            warnings: [],
+            membersDigest: 'x',
+            items: [
+                {id: 'h1', revision: 'r1', threadId: 't1', sourceId: 's1', subject: 'One', from: 'a@b.c', date: 1, url: '#/emails/t1'},
+                {id: 'h2', revision: 'r2', threadId: 't2', sourceId: 's1', subject: 'Two', from: 'a@b.c', date: 2, url: '#/emails/t2'},
+            ],
+        }, selected.items);
+        expect(picked.map(h => h.id)).toEqual(['h2']);
+    });
+});

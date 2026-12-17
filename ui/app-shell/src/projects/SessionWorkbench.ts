@@ -3642,8 +3642,22 @@ export class SessionWorkbench implements WorkspaceController {
         const api=this.backend.roomWorkflows,active=()=>this.visible && !this.closed && this.tabs.current===tab;
         const closeCards=api && mountSessionRunCards(tab.panel,api,{sessionId,branch},
             (run,id)=>void this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID,run,id)).catch(e=>this.report(e)),active);
-        const dock=mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error),
-            {isActive:active,branch});
+        const dock=mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error), {
+            isActive: active,
+            branch,
+            onInsertPrompt: async text => {
+                const editor = tab.value?.editor;
+                if (!editor || !active()) return;
+                if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
+                else {editor.setText?.(text); editor.focus?.();}
+            },
+            onSendPrompt: async text => {
+                const editor = tab.value?.editor;
+                if (!editor || !active()) return;
+                if (editor.commands.sendMessage) await editor.commands.sendMessage({text});
+                else if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
+            },
+        });
         return ()=>{closeCards?.();dock.close();};
     }
 

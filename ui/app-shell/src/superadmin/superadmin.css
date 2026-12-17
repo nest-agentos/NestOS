@@ -479,3 +479,373 @@
 }
 
 .superadmin__analysis-progress > div { max-height: 40dvh; overflow: auto; overflow-wrap: anywhere; }
+
+/* Superadmin collaborative blackboard (working set) */
+.superadmin__blackboard {
+    box-sizing: border-box;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--mm-sidebar-bg, Canvas);
+    border-bottom: 1px solid var(--border-color, #d0d5dd);
+    font-size: 0.84rem;
+}
+
+.superadmin__blackboard[hidden] {
+    display: none;
+}
+
+.superadmin__blackboard-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border-color, #d0d5dd);
+    background: var(--surface-card, rgba(0, 0, 0, 0.02));
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-title {
+    font-size: 0.85rem;
+    font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.superadmin__blackboard-toggle,
+.superadmin__blackboard-mini-btn {
+    padding: 3px 8px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font-size: 0.76rem;
+    cursor: pointer;
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-toggle:hover,
+.superadmin__blackboard-mini-btn:hover {
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.05));
+}
+
+.superadmin__blackboard-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: 42dvh;
+}
+
+.superadmin__blackboard-body[hidden] {
+    display: none;
+}
+
+.superadmin__blackboard-tabs {
+    display: flex;
+    gap: 4px;
+    padding: 6px 10px;
+    overflow-x: auto;
+    border-bottom: 1px solid var(--border-color, #d0d5dd);
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-tab {
+    padding: 4px 9px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-muted, #667085);
+    font-size: 0.76rem;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.superadmin__blackboard-tab[aria-selected="true"] {
+    color: inherit;
+    font-weight: 600;
+    border-color: var(--border-color, #d0d5dd);
+    background: var(--surface-card, rgba(0, 0, 0, 0.04));
+}
+
+.superadmin__blackboard-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border-color, #d0d5dd);
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-filter {
+    flex: 1 1 120px;
+    min-width: 0;
+    padding: 4px 8px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 6px;
+    background: var(--input-bg, transparent);
+    color: inherit;
+    font-size: 0.8rem;
+}
+
+.superadmin__blackboard-select-tools {
+    display: flex;
+    gap: 4px;
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-notice {
+    margin: 0;
+    padding: 5px 10px;
+    font-size: 0.75rem;
+    color: var(--warning-color, #b7791f);
+    background: rgba(180, 108, 0, 0.08);
+    border-bottom: 1px solid var(--border-color, #d0d5dd);
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-notice[hidden] {
+    display: none;
+}
+
+.superadmin__blackboard-list {
+    list-style: none;
+    margin: 0;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+}
+
+.superadmin__blackboard-empty {
+    padding: 16px 8px;
+    text-align: center;
+    font-size: 0.8rem;
+    color: var(--text-muted, #667085);
+}
+
+.superadmin__blackboard-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 7px 8px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 8px;
+    background: var(--surface-card, rgba(255, 255, 255, 0.03));
+    transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.superadmin__blackboard-item[data-selected="true"] {
+    border-color: var(--accent-color, #2563eb);
+    background: color-mix(in srgb, var(--accent-color, #2563eb) 8%, transparent);
+}
+
+.superadmin__blackboard-item[data-op-status="succeeded"],
+.superadmin__blackboard-item[data-op-status="executing"] {
+    opacity: 0.62;
+}
+
+.superadmin__blackboard-check {
+    display: inline-flex;
+    align-items: center;
+    padding-top: 2px;
+    cursor: pointer;
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-item-content {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.superadmin__blackboard-item-top {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.superadmin__blackboard-item-title {
+    font-weight: 500;
+    font-size: 0.82rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.superadmin__blackboard-status {
+    font-size: 0.72rem;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.06));
+    color: var(--text-muted, #667085);
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-item-meta {
+    font-size: 0.74rem;
+    color: var(--text-muted, #667085);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.superadmin__blackboard-item-tools {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted, #667085);
+    cursor: pointer;
+    text-decoration: none;
+}
+
+.superadmin__blackboard-icon-btn svg {
+    width: 15px;
+    height: 15px;
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-icon-btn:hover {
+    color: inherit;
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.06));
+}
+
+.superadmin__blackboard-icon-btn[data-pinned="true"] {
+    color: var(--accent-color, #2563eb);
+}
+
+.superadmin__blackboard-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 8px 10px;
+    border-top: 1px solid var(--border-color, #d0d5dd);
+    background: var(--surface-card, rgba(0, 0, 0, 0.02));
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-actions[hidden] {
+    display: none;
+}
+
+.superadmin__blackboard-act {
+    padding: 5px 10px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font-size: 0.78rem;
+    cursor: pointer;
+}
+
+.superadmin__blackboard-act:hover:not(:disabled) {
+    background: var(--surface-subtle, rgba(0, 0, 0, 0.05));
+}
+
+.superadmin__blackboard-act.is-primary {
+    border-color: var(--accent-color, #2563eb);
+    background: var(--accent-color, #2563eb);
+    color: #fff;
+}
+
+.superadmin__blackboard-act.is-danger {
+    border-color: var(--danger-color, #d92d20);
+    color: var(--danger-color, #d92d20);
+}
+
+.superadmin__blackboard-act:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.superadmin__blackboard-feedback {
+    margin: 0;
+    padding: 6px 10px;
+    font-size: 0.76rem;
+    border-top: 1px solid var(--border-color, #d0d5dd);
+    color: var(--text-muted, #667085);
+    flex: 0 0 auto;
+}
+
+.superadmin__blackboard-feedback[hidden] {
+    display: none;
+}
+
+.superadmin__blackboard-feedback[data-state="error"] {
+    color: var(--danger-color, #d92d20);
+}
+
+@media (max-width: 1023px) {
+    .superadmin__blackboard {
+        order: -1;
+    }
+}
+
+@media (min-width: 1024px) {
+    .superadmin__has-blackboard {
+        position: relative;
+        padding-inline-end: var(--superadmin-bb-width, 360px);
+    }
+
+    .superadmin__has-blackboard.superadmin__blackboard-collapsed {
+        padding-inline-end: 0;
+    }
+
+    .superadmin__has-blackboard > .superadmin__blackboard {
+        position: absolute;
+        inset-block: 0;
+        inset-inline-end: 0;
+        width: var(--superadmin-bb-width, 360px);
+        border-bottom: none;
+        border-inline-start: 1px solid var(--border-color, #d0d5dd);
+        z-index: 3;
+    }
+
+    .superadmin__has-blackboard > .superadmin__blackboard .superadmin__blackboard-body {
+        max-height: none;
+    }
+
+    .superadmin__has-blackboard.superadmin__blackboard-collapsed > .superadmin__blackboard {
+        inset-block-end: auto;
+        top: 8px;
+        inset-inline-end: 12px;
+        width: auto;
+        border: 1px solid var(--border-color, #d0d5dd);
+        border-radius: 999px;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
+    }
+
+    .superadmin__has-blackboard.superadmin__blackboard-collapsed > .superadmin__blackboard .superadmin__blackboard-header {
+        border-bottom: none;
+        padding: 4px 10px;
+    }
+}
+
+@media (min-width: 1440px) {
+    .superadmin__has-blackboard {
+        --superadmin-bb-width: 400px;
+    }
+}

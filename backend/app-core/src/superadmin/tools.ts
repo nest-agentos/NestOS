@@ -387,6 +387,9 @@ function toolDef(
             try {
                 const output = await run(args, service, context.sessionId, context.abortSignal, context);
                 context.abortSignal.throwIfAborted();
+                if (sideEffect === 'none') {
+                    await service.recordBlackboardResult(context.sessionId, id, args, output, context);
+                }
                 await service.auditTool({event: 'superadmin.tool', operation: id, operationId, sessionId: context.sessionId,
                     stage: 'execute', result: 'success', durationMs: Date.now() - started});
                 log.info('superadmin.tool.ok', {

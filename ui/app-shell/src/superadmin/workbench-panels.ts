@@ -5,6 +5,7 @@ import {bindConfirmationCards, confirmationStatus, decisionReviewTarget, renderC
 import {SchedulesView} from './SchedulesView';
 import {ViewRefresh} from '../lifecycle/view-refresh';
 import {analysisProgress} from './analysis-progress';
+import {mountManagementBlackboard} from './BlackboardView';
 
 const log = createModuleLogger('superadmin-confirmations');
 
@@ -50,25 +51,33 @@ export async function setManagementArchive(port: SuperadminPort, sessionId: stri
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
-    report: (error: unknown) => void, {initial, isActive,branch}: {initial?: PendingConfirmationRecord[]; isActive?: () => boolean;branch?:string} = {}) {
+    report: (error: unknown) => void, {initial, isActive, branch, onInsertPrompt, onSendPrompt}: {
+        initial?: PendingConfirmationRecord[]; isActive?: () => boolean; branch?: string;
+        onInsertPrompt?: (text: string) => Promise<void> | void; onSendPrompt?: (text: string) => Promise<void> | void;
+    } = {}) {
     const canAct = (record: PendingConfirmationRecord) => options.canOperate && (record.sessionId ?? null) === sessionId;
     const {dock, render} = confirmationDock(canAct, canAct);
     host.prepend(dock);
     let records = initial ?? [], revision = 0, closed = false;
+    let blackboard: ReturnType<typeof mountManagementBlackboard> | undefined;
+    const renderAll = (list: readonly PendingConfirmationRecord[]) => {
+        render(list);
+        blackboard?.syncConfirmations(list);
+    };
     const upsert = (record: PendingConfirmationRecord) => {
         if (closed) return;
         if (record.status === 'confirmed' && !record.receipt &&
             records.some(item => item.requestId === record.requestId && item.receipt)) return;
         ++revision;
         records = [record, ...records.filter(item => item.requestId !== record.requestId)];
-        render(records);
+        renderAll(records);
     };
     const refresh = new ViewRefresh({visible: () => !closed, report: error => {if (!closed) report(error);}, run: async () => {
         const started = revision;
         const next = await readConfirmations(options.port, sessionId);
         if (closed) return;
         if (started !== revision) {refresh.mark('receipt'); return;}
-        records = next; render(records);
+        records = next; renderAll(records);
     }});
     const release = bindConfirmationCards(dock, {superadmin: options.port, onOpenSession: options.openUrl,
         getRecord: id => records.find(item => item.requestId === id), onChanged: upsert,
@@ -78,15 +87,23 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         onDiscuss: record => discussDecision(options, record, canAct(record), () => !closed, upsert), onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
     const progress=sessionId&&branch&&options.port.readAnalysisProgress
         ? analysisProgress(host,sessionId,()=>options.port.readAnalysisProgress!(sessionId,branch),isActive) : undefined;
+    blackboard = sessionId && branch && options.port.readBlackboard
+        ? mountManagementBlackboard(host, {
+            port: options.port, sessionId, branch, canOperate: options.canOperate, isActive,
+            onProposed: upsert, onOpenUrl: options.openUrl, onInsertPrompt, onSendPrompt, report,
+        })
+        : undefined;
     const listen = (event: SuperadminChangeEvent) => {
         progress?.invalidate(event);
+        blackboard?.invalidate(event);
         if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
     };
     const stop = options.observe?.(listen) ?? options.port.onChange(listen);
     progress?.start();
-    if (initial) render(records);
+    blackboard?.start();
+    if (initial) renderAll(records);
     else void refresh.flush();
-    return {upsert, close: () => {closed = true; void refresh.close(); stop(); release();progress?.close();dock.remove();}};
+    return {upsert, close: () => {closed = true; void refresh.close(); stop(); release(); progress?.close(); blackboard?.close(); dock.remove();}};
 }
 
 async function requestDecisionReview(port: SuperadminPort, record: PendingConfirmationRecord, records: readonly PendingConfirmationRecord[], allowed: boolean) {
