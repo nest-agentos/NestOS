@@ -5,7 +5,7 @@ import type {MailExecution} from './mail-execution';
 import type {ResourceDelegation} from '../resource-gateway/contracts';
 import {collectionTool, mailScope} from './mail-collections';
 import {gmailActions, prepareGoogle, freezeTrash} from './google-mail';
-import {coverage,load as loadCollection,mailDelete,sessionTools, proposal, googleStatus, validate, failure as mailFailure} from '@nestos/mail-tools';
+import {coverage, google, googleBody, load as loadCollection, mailDelete, sessionTools, proposal, googleStatus, validate, failure as mailFailure} from '@nestos/mail-tools';
 import {matchMailOperation, MAX_MAIL_PREVIEW, queryMaterialMailMessages, snapshotMailDeletion} from './mail-deletion';
 import type {MailMessageMatch} from '@nestos/mail/contracts';
 import {mailConfirmationMatch} from '@nestos/app-contracts/superadmin';
@@ -23,6 +23,8 @@ import {mapConcurrent} from '../utils/map-concurrent';
 import type { LocalApplicationServices, SessionDeletionAcceptance } from '@nestos/app-contracts/services';
 import type { UserModuleAction } from '@nestos/app-contracts/user-permissions';
 import type {
+    BlackboardItemPreview,
+    BlackboardPreviewRequest,
     PendingConfirmationRecord,
     ResourceRef,
     SuperadminActionProposalInput,
@@ -72,14 +74,17 @@ import {auditSessionChange, recordSuperadminAudit, auditErrorCode} from './audit
 import {latestAnalysis} from './analysis-progress';
 import {
     createBlackboardMailScope,
+    formatResourceDetailPreview,
     loadCollectionSnapshotFromState,
     pickCollectionHeaders,
     projectToolOutputToBlackboard,
     readBlackboardSnapshot,
+    readLocalMailPreviewBody,
     resolveArchiveMailTargets,
     saveBlackboardDataset,
     selectBlackboardItems,
 } from './blackboard';
+import {SESSION_BLACKBOARD_TOOL_ID} from '../session/blackboard';
 import type {SuperadminAuditEntry} from './host-port';
 import {containsLegacyProjectContent, mailBodyTaskIds} from './model-data';
 import {MAIL_BODY_TOOL, MAIL_MATERIAL_TOOL, MATERIAL_REPORT_TOOL, readNoteActivity, type NoteActivityQuery, type MailArchiveRequest,
@@ -433,6 +438,48 @@ export class SuperadminService implements SuperadminPort {
         const result = await readBlackboardSnapshot(this.deps.kernel, sessionId, actor, branch);
         if (result) await this.requireResourceSession(actor, sessionId, branch, false);
         return result;
+    }
+
+    async previewBlackboardItem(input: BlackboardPreviewRequest): Promise<BlackboardItemPreview> {
+        const actor = this.hostPort.actorId, operationId = randomUUID();
+        await this.requireResourceSession(actor, input.sessionId, input.branch, false);
+        const snapshot = await readBlackboardSnapshot(this.deps.kernel, input.sessionId, actor, input.branch);
+        const dataset = snapshot?.datasets.find(ds => ds.id === input.datasetId);
+        const item = dataset?.items.find(row => row.id === input.itemId);
+        if (!dataset || !item) throw new FSError('ENOENT', 'Blackboard item not found');
+        const base = {title: item.title, subtitle: item.subtitle, status: item.status, source: item.source, timestamp: item.timestamp, url: item.url};
+        if (item.content) return {...base, content: item.content, format: 'markdown'};
+        if (dataset.collectionId && item.collectionIndex !== undefined) {
+            const scope = createBlackboardMailScope(this.deps.kernel, actor, input.sessionId, input.branch, operationId,
+                async () => {await this.requireResourceSession(actor, input.sessionId, input.branch, false);});
+            const collection = await loadCollection(scope, dataset.collectionId);
+            const [header] = pickCollectionHeaders(collection, [item]);
+            if (collection.origin) {
+                const connections = this.googleConnections();
+                if (!connections) throw mailFailure('GMAIL_CONNECTION_REQUIRED');
+                const client = await google(connections, collection.origin.connection, scope.signal);
+                const raw = await googleBody(client.request, header, 'full');
+                const truncated = raw.length > 32_768;
+                return {...base, content: truncated ? raw.slice(0, 32_768) : raw, format: 'text', truncated};
+            }
+            const mail = await readLocalMailPreviewBody(this.deps.localServices().vfs, header.id, header.revision);
+            return {...base, ...mail, format: 'text'};
+        }
+        if (item.ref?.kind === 'mail-message') {
+            const mail = await readLocalMailPreviewBody(this.deps.localServices().vfs, item.ref.id, item.ref.revision);
+            return {...base, ...mail, format: 'text'};
+        }
+        if (item.ref?.kind === 'session') {
+            const history = await this.readSessionHistory(item.ref.id, 6, new AbortController().signal, input.sessionId);
+            const turns = 'turns' in history && Array.isArray(history.turns) ? history.turns : [];
+            const text = turns.map((turn: {role?: string; text?: string}) => `**${turn.role ?? 'message'}**:\n${turn.text ?? ''}`).join('\n\n---\n\n');
+            return {...base, content: text || item.subtitle || item.title, format: 'markdown'};
+        }
+        if (item.ref) {
+            const detail = await this.inspectResource(item.ref);
+            return {...base, ...formatResourceDetailPreview(detail), format: 'markdown'};
+        }
+        return {...base, content: [item.subtitle, item.source, item.status].filter(Boolean).join('\n\n') || item.title, format: 'markdown'};
     }
 
     async recordBlackboardResult(
@@ -1276,7 +1323,7 @@ export class SuperadminService implements SuperadminPort {
             await this.authorizer.require({ capability, sessionId, operation: `superadmin.tool.${toolId}` });
             return;
         }
-        if (isSuperadmin && toolId !== 'WebSearch') {
+        if (isSuperadmin && toolId !== 'WebSearch' && toolId !== SESSION_BLACKBOARD_TOOL_ID) {
             throw Object.assign(new FSError('EACCES', `Tool ${toolId} is not permitted in a superadmin session`), { remoteCode: 'SUPERADMIN_TOOL_RESTRICTED' });
         }
     }
@@ -1287,7 +1334,7 @@ export class SuperadminService implements SuperadminPort {
         if (binding?.ownerId !== this.hostPort.actorId || binding.analysisOnly) return [];
         const caps = await this.capabilities();
         if (!caps.canView) return [];
-        const candidates: string[] = [...SUPERADMIN_READ_TOOL_IDS];
+        const candidates: string[] = [...SUPERADMIN_READ_TOOL_IDS, SESSION_BLACKBOARD_TOOL_ID];
         if (caps.canOperate) candidates.push(...SUPERADMIN_WRITE_TOOL_IDS);
         return candidates.filter(toolId => {
             if (!this.deps.swarm && ['superadmin_list_discussion_groups', 'superadmin_propose_swarm'].includes(toolId)) return false;

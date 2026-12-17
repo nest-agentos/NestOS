@@ -463,13 +463,19 @@ export interface SuperadminBlackboardItem {
     source?: string;
     availableActions?: SuperadminActionName[];
     collectionIndex?: number;
+    /** Optional inline content for quick floating preview in ordinary or custom datasets. */
+    content?: string;
 }
 
 export interface SuperadminBlackboardDataset {
     id: string;
     toolId: string;
-    kind: SuperadminResourceKind | 'note' | 'mixed';
+    kind: SuperadminResourceKind | 'note' | 'mixed' | 'document';
+    /** Display mode: structured records list/table (default) or interactive Markdown document. */
+    view?: 'records' | 'document';
     title: string;
+    /** Markdown body when view === 'document'. */
+    markdown?: string;
     collectionId?: string;
     collectionOrigin?: 'local' | 'gmail';
     totalCount?: number;
@@ -492,6 +498,36 @@ export interface SuperadminBlackboardActionInput {
     datasetId: string;
     action: SuperadminActionName;
     itemIds: string[];
+}
+
+export interface BlackboardPreviewRequest {
+    sessionId: string;
+    branch: string;
+    datasetId: string;
+    itemId: string;
+}
+
+export interface BlackboardItemPreview {
+    title: string;
+    subtitle?: string;
+    status?: string;
+    source?: string;
+    timestamp?: number;
+    url?: string;
+    content: string;
+    format: 'text' | 'markdown';
+    truncated?: boolean;
+}
+
+export interface SessionBlackboardChangeEvent {
+    sessionId: string;
+    revision: number;
+}
+
+export interface SessionBlackboardPort {
+    read(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined>;
+    previewItem(input: BlackboardPreviewRequest): Promise<BlackboardItemPreview>;
+    onChange(listener: (event: SessionBlackboardChangeEvent) => void): () => void;
 }
 
 /** Workbench projection. Child text, source identities and grant credentials stay on the host. */
@@ -526,6 +562,7 @@ export interface SuperadminSwarmProjectRequest {
 export interface SuperadminPort {
     readAnalysisProgress?(sessionId: string, branch: string): Promise<SuperadminAnalysisProgress | undefined>;
     readBlackboard?(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined>;
+    previewBlackboardItem?(input: BlackboardPreviewRequest): Promise<BlackboardItemPreview>;
     proposeBlackboardAction?(input: SuperadminBlackboardActionInput): Promise<PendingConfirmationRecord>;
     capabilities(): Promise<SuperadminCapabilitySummary>;
     workbenchProject?(): Promise<import('./ports/projects').ProjectFolder>;

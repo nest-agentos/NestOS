@@ -1,5 +1,5 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
-import type {PendingConfirmationRecord, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
+import type {PendingConfirmationRecord, SessionBlackboardPort, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
 import {openDecisionProposal, ResourcesView} from './ResourcesView';
 import {bindConfirmationCards, confirmationStatus, decisionReviewTarget, renderConfirmationCard} from './ConfirmationCard';
 import {SchedulesView} from './SchedulesView';
@@ -51,8 +51,9 @@ export async function setManagementArchive(port: SuperadminPort, sessionId: stri
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
-    report: (error: unknown) => void, {initial, isActive, branch, onInsertPrompt, onSendPrompt}: {
+    report: (error: unknown) => void, {initial, isActive, branch, sessionPort, onInsertPrompt, onSendPrompt}: {
         initial?: PendingConfirmationRecord[]; isActive?: () => boolean; branch?: string;
+        sessionPort?: SessionBlackboardPort;
         onInsertPrompt?: (text: string) => Promise<void> | void; onSendPrompt?: (text: string) => Promise<void> | void;
     } = {}) {
     const canAct = (record: PendingConfirmationRecord) => options.canOperate && (record.sessionId ?? null) === sessionId;
@@ -87,9 +88,9 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         onDiscuss: record => discussDecision(options, record, canAct(record), () => !closed, upsert), onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
     const progress=sessionId&&branch&&options.port.readAnalysisProgress
         ? analysisProgress(host,sessionId,()=>options.port.readAnalysisProgress!(sessionId,branch),isActive) : undefined;
-    blackboard = sessionId && branch && options.port.readBlackboard
+    blackboard = sessionId && branch && (options.port.readBlackboard || sessionPort)
         ? mountManagementBlackboard(host, {
-            port: options.port, sessionId, branch, canOperate: options.canOperate, isActive,
+            port: options.port, sessionPort, sessionId, branch, canOperate: options.canOperate, isActive,
             onProposed: upsert, onOpenUrl: options.openUrl, onInsertPrompt, onSendPrompt, report,
         })
         : undefined;

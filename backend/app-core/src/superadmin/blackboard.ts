@@ -18,6 +18,7 @@ const log = createModuleLogger('superadmin-blackboard');
 const MAX_DATASETS = 8;
 const MAX_ITEMS = 100;
 const MAX_ACTION_ITEMS = 50;
+const MAX_PREVIEW_CHARS = 32_768;
 const keyFor = (owner: string, branch: string) => 'superadmin.blackboard.' + sha256HexSync(JSON.stringify([owner, branch]));
 const cache = new WeakMap<Kernel, Map<string, SuperadminBlackboardSnapshot>>();
 
@@ -516,4 +517,36 @@ export async function readBlackboardSnapshot(
         if ((error as {code?: string}).code === KernelErrorCode.SESSION_NOT_FOUND) return undefined;
         throw error;
     }
+}
+
+/** Read a bounded plain-text preview body for one local archived mail message. */
+export async function readLocalMailPreviewBody(
+    vfs: FileSystemsPort,
+    mailHashId: string,
+    revision?: string,
+): Promise<{content: string; truncated: boolean}> {
+    const message = await withMailArchive(vfs, async archive => {
+        const version = revision ?? (await archive.inspectMessage(id => sha256HexSync(id) === mailHashId)).version;
+        return archive.readArchivedMessage(id => sha256HexSync(id) === mailHashId, version, 'body');
+    });
+    const body = message.body ?? '';
+    const truncated = body.length > MAX_PREVIEW_CHARS;
+    return {content: truncated ? body.slice(0, MAX_PREVIEW_CHARS) : body, truncated};
+}
+
+/** Format a SuperadminResourceDetail into readable Markdown for the floating preview modal. */
+export function formatResourceDetailPreview(detail: {
+    summary: {title: string; subtitle?: string; status?: string; source?: string; url?: string; updatedAt?: number; createdAt?: number};
+    details: Record<string, unknown>;
+}): {content: string; truncated: boolean} {
+    const lines: string[] = [];
+    if (detail.summary.subtitle) lines.push(detail.summary.subtitle);
+    for (const [key, value] of Object.entries(detail.details)) {
+        if (value === undefined || value === null || value === '') continue;
+        const formatted = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+        lines.push(`### ${key}\n${formatted}`);
+    }
+    const raw = lines.join('\n\n') || detail.summary.title;
+    const truncated = raw.length > MAX_PREVIEW_CHARS;
+    return {content: truncated ? raw.slice(0, MAX_PREVIEW_CHARS) : raw, truncated};
 }

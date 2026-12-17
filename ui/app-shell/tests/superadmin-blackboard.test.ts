@@ -2,10 +2,12 @@
 import {describe, expect, it, vi} from 'vitest';
 import type {
     PendingConfirmationRecord,
+    SessionBlackboardPort,
     SuperadminBlackboardSnapshot,
     SuperadminPort,
 } from '@nestos/app-contracts/superadmin';
 import {mountManagementConfirmations} from '../src/superadmin/workbench-panels';
+import {mountManagementBlackboard} from '../src/superadmin/BlackboardView';
 
 const mailSnapshot: SuperadminBlackboardSnapshot = {
     sessionId: 'sess-1',
@@ -184,6 +186,101 @@ describe('Superadmin collaborative blackboard UI', () => {
             expect(host.querySelector('[data-bb-prompt="reference"]')).toBeTruthy();
         } finally {
             dock.close();
+            host.remove();
+        }
+    });
+
+    it('opens a scrollable floating preview modal on record click and supports interactive Markdown documents in ordinary sessions', async () => {
+        const host = document.createElement('div');
+        document.body.append(host);
+        const onInsertPrompt = vi.fn();
+        const onSendPrompt = vi.fn();
+        const snapshot: SuperadminBlackboardSnapshot = {
+            sessionId: 'ordinary-1',
+            branch: 'main',
+            revision: 2,
+            updatedAt: 1_700_000_000_000,
+            datasets: [
+                {
+                    id: 'rec-1',
+                    toolId: 'session_blackboard_publish',
+                    kind: 'mail-message',
+                    view: 'records',
+                    title: 'Inbox',
+                    complete: true,
+                    createdAt: 1_700_000_000_001,
+                    items: [
+                        {id: 'm1', title: 'First Mail', subtitle: 'alice@test.com'},
+                        {id: 'm2', title: 'Second Mail', subtitle: 'bob@test.com'},
+                    ],
+                },
+                {
+                    id: 'doc-1',
+                    toolId: 'session_blackboard_publish',
+                    kind: 'document',
+                    view: 'document',
+                    title: 'Action Plan',
+                    markdown: '## Rollout\n- [ ] Verify backup\n- [ ] Switch traffic\n\n| Step | Owner |\n| --- | --- |\n| Deploy | Ops |',
+                    complete: true,
+                    createdAt: 1_700_000_000_000,
+                    items: [],
+                },
+            ],
+        };
+        const previewItem = vi.fn(async ({itemId}: {itemId: string}) => ({
+            title: itemId === 'm1' ? 'First Mail' : 'Second Mail',
+            content: itemId === 'm1' ? 'Full scrollable body of first mail.' : 'Body of second mail.',
+            format: 'text' as const,
+        }));
+        const sessionPort: SessionBlackboardPort = {
+            read: vi.fn(async () => snapshot),
+            previewItem,
+            onChange: () => () => {},
+        };
+
+        const board = mountManagementBlackboard(host, {
+            sessionPort,
+            sessionId: 'ordinary-1',
+            branch: 'main',
+            canOperate: false,
+            onInsertPrompt,
+            onSendPrompt,
+        });
+        board.start();
+
+        try {
+            await vi.waitFor(() => expect(host.querySelectorAll('.superadmin__blackboard-item')).toHaveLength(2));
+
+            // Click record row to open floating preview modal
+            host.querySelector<HTMLElement>('[data-bb-preview="m1"]')!.click();
+            await vi.waitFor(() => expect(document.querySelector('.superadmin__bb-preview-text')?.textContent).toContain('Full scrollable body of first mail.'));
+
+            // Navigate to next item in modal
+            document.querySelector<HTMLButtonElement>('[data-bb-preview-next]')!.click();
+            await vi.waitFor(() => expect(document.querySelector('.superadmin__bb-preview-text')?.textContent).toContain('Body of second mail.'));
+
+            // Close modal
+            document.querySelector<HTMLButtonElement>('[data-bb-preview-close]')!.click();
+            expect(document.querySelector('.superadmin__bb-preview-dialog')).toBeNull();
+
+            // Switch to Markdown document tab
+            host.querySelector<HTMLButtonElement>('[data-bb-tab="doc-1"]')!.click();
+            expect(host.querySelector('.superadmin__bb-md-table')).toBeTruthy();
+
+            // Check first Markdown task checkbox and run checked tasks
+            const taskBox = host.querySelector<HTMLInputElement>('[data-bb-md-task="0"]')!;
+            taskBox.checked = true;
+            taskBox.dispatchEvent(new Event('change', {bubbles: true}));
+            host.querySelector<HTMLButtonElement>('[data-bb-md-action="tasks-send"]')!.click();
+            await vi.waitFor(() => expect(onSendPrompt).toHaveBeenCalledTimes(1));
+            expect(onSendPrompt.mock.calls[0][0]).toContain('Verify backup');
+
+            // Click section quick-ask button
+            host.querySelector<HTMLButtonElement>('[data-bb-md-section="Rollout"]')!.click();
+            await vi.waitFor(() => expect(onInsertPrompt).toHaveBeenCalledTimes(1));
+            expect(onInsertPrompt.mock.calls[0][0]).toContain('Rollout');
+        } finally {
+            board.close();
             host.remove();
         }
     });

@@ -115,6 +115,7 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
+import {mountManagementBlackboard} from '../superadmin/BlackboardView';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
 
@@ -1832,6 +1833,9 @@ export class SessionWorkbench implements WorkspaceController {
                         if (this.management && prepared?.project?.project.id === SUPERADMIN_PROJECT_ID) {
                             load.check();
                             previewCleanup = this.mountSessionConfirmations(this.tabs.get(tabId)!, target.sessionId,branch ?? manifest.currentBranch);
+                        } else if (this.backend.blackboard) {
+                            load.check();
+                            previewCleanup = this.mountSessionBlackboard(this.tabs.get(tabId)!, target.sessionId, branch ?? manifest.currentBranch);
                         }
                     } else {
                         let revision: string | undefined;
@@ -3645,6 +3649,7 @@ export class SessionWorkbench implements WorkspaceController {
         const dock=mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error), {
             isActive: active,
             branch,
+            sessionPort: this.backend.blackboard,
             onInsertPrompt: async text => {
                 const editor = tab.value?.editor;
                 if (!editor || !active()) return;
@@ -3659,6 +3664,36 @@ export class SessionWorkbench implements WorkspaceController {
             },
         });
         return ()=>{closeCards?.();dock.close();};
+    }
+
+    private mountSessionBlackboard(tab: WorkbenchTab<RetainedEditor>, sessionId: string, branch: string): () => void {
+        const active = () => this.visible && !this.closed && this.tabs.current === tab;
+        const board = mountManagementBlackboard(tab.panel, {
+            sessionPort: this.backend.blackboard!,
+            sessionId,
+            branch,
+            canOperate: false,
+            isActive: active,
+            onOpenUrl: url => {
+                if (this.management?.openUrl) this.management.openUrl(url);
+                else if (url.startsWith('#/')) window.location.hash = url;
+            },
+            onInsertPrompt: async text => {
+                const editor = tab.value?.editor;
+                if (!editor || !active()) return;
+                if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
+                else {editor.setText?.(text); editor.focus?.();}
+            },
+            onSendPrompt: async text => {
+                const editor = tab.value?.editor;
+                if (!editor || !active()) return;
+                if (editor.commands.sendMessage) await editor.commands.sendMessage({text});
+                else if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
+            },
+            report: error => this.report(error),
+        });
+        board.start();
+        return () => board.close();
     }
 
     private managementSessionMenu(id: string, title: string, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {

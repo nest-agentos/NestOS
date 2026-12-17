@@ -61,6 +61,7 @@ import { taskDetails, taskEvents, sessionTasks } from './task-view';
 import { createSessionDraft } from '../session/create-session-draft';
 import { createChatConfigurationView } from '../configuration/chat-configuration';
 import { taskAttachment } from './task-attachment';
+import {createSessionBlackboardPort} from '../session/blackboard';
 import {openView} from './open-view';
 import {managementSessionViews} from './management-session-view';
 import {managedAgentConfiguration, managedAgentFiles} from './managed-agent-access';
@@ -119,6 +120,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         ...services.kanbanHarnessDefaults,
         ...services.dreamHarnessDefaults,
         events: services.events,
+        blackboard: createSessionBlackboardPort({kernel: kernel.kernel, repository: guardedRepository, superadmin: services.superadmin}),
         projectFileReadingPositions: projectFileReadingPositions(vfs),
         superadmin: services.superadmin,
         diagnostics: services.diagnostics,

@@ -7,6 +7,12 @@ import {
     saveBlackboardDataset,
     selectBlackboardItems,
 } from '../src/superadmin/blackboard';
+import {
+    createSessionBlackboardPort,
+    createSessionBlackboardTools,
+    SESSION_BLACKBOARD_TOOL_ID,
+} from '../src/session/blackboard';
+import type {ISessionRepository} from '@nestos/llm-session';
 
 function fakeKernel() {
     const store = new Map<string, Map<string, unknown>>();
@@ -167,5 +173,36 @@ describe('superadmin blackboard projection & persistence', () => {
             ],
         }, selected.items);
         expect(picked.map(h => h.id)).toEqual(['h2']);
+    });
+
+    it('publishes Markdown documents and records across all sessions without overwriting existing tabs', async () => {
+        const {kernel} = fakeKernel();
+        const repository = {
+            async getManifest(id: string) {
+                return {id, currentBranch: 'main', folder: '/local'};
+            },
+        } as unknown as ISessionRepository;
+        const [publishTool] = createSessionBlackboardTools(() => kernel, () => repository);
+        expect(publishTool.meta.id).toBe(SESSION_BLACKBOARD_TOOL_ID);
+        const port = createSessionBlackboardPort({kernel, repository});
+        const events: Array<{sessionId: string; revision: number}> = [];
+        const off = port.onChange(event => events.push(event));
+
+        try {
+            const ctx = {sessionId: 'ordinary-1', taskId: 't1', effectId: 'e1', abortSignal: new AbortController().signal} as never;
+            await publishTool.invoke({mode: 'document', id: 'plan-1', title: 'Release Plan', markdown: '## Steps\n- [ ] Check tests\n- [ ] Deploy'}, ctx);
+            await publishTool.invoke({mode: 'records', title: 'Candidates', items: [{id: 'c1', title: 'Item A', content: 'Detailed body A'}]}, ctx);
+
+            const snap = await port.read('ordinary-1', 'main');
+            expect(snap?.datasets).toHaveLength(2);
+            expect(snap?.datasets.some(ds => ds.id === 'plan-1' && ds.view === 'document')).toBe(true);
+            expect(events).toHaveLength(2);
+
+            const recDs = snap!.datasets.find(ds => ds.view === 'records')!;
+            const preview = await port.previewItem({sessionId: 'ordinary-1', branch: 'main', datasetId: recDs.id, itemId: 'c1'});
+            expect(preview.content).toBe('Detailed body A');
+        } finally {
+            off();
+        }
     });
 });

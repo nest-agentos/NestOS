@@ -88,6 +88,7 @@ import {
     type SuperadminHostPort,
 } from '../superadmin';
 import {isSuperadminSessionFolder, superadminInitialTitle} from '../superadmin/session-context';
+import {createSessionBlackboardTools} from '../session/blackboard';
 import {assertProjectSessionFolder} from '../superadmin/session-access';
 import {RoomExecution} from '../rooms/execution';
 import {RoomSpeech} from '../rooms/speech';
@@ -494,6 +495,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             additionalEffectTools: [
                 ...dreamSearchTools(() => kernel.kernel, () => dreamHost),
                 ...createSuperadminTools(() => superadmin),
+                ...createSessionBlackboardTools(() => kernel.kernel, () => sessionRepository),
             ],
             harnessExecution: createHarnessExecutionProvider(executionConnections, {
                 readTaskAsset: createTaskAssetReader(() => harnessKernel!.kernel, systemFS),

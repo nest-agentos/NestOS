@@ -59,6 +59,7 @@ export interface ApplicationBackend {
     remoteTerminals?: import('./server-terminal').RemoteTerminals;
     serverTerminals?: import('./server-terminal').ServerTerminals;
     events?: import('./events').ApplicationEvents;
+    blackboard?: import('../superadmin').SessionBlackboardPort;
     superadmin?: import('../superadmin').SuperadminPort;
     diagnostics?: import('./diagnostics').ApplicationDiagnostics;
     projectDiagnosticAccess?: import('./service-control').ProjectDiagnosticAccess;

@@ -1,6 +1,8 @@
 import {createModuleLogger, escapeHTML, randomUUID, t} from '@nestos/common';
 import type {
+    BlackboardItemPreview,
     PendingConfirmationRecord,
+    SessionBlackboardPort,
     SuperadminActionName,
     SuperadminBlackboardDataset,
     SuperadminBlackboardItem,
@@ -9,6 +11,8 @@ import type {
     SuperadminPort,
 } from '@nestos/app-contracts/superadmin';
 import {ViewRefresh} from '../lifecycle/view-refresh';
+import {extractMarkdownTasks, renderBlackboardMarkdown} from './blackboard-markdown';
+import {createBlackboardPreviewModal, type PreviewModalItem} from './BlackboardPreviewModal';
 
 const log = createModuleLogger('superadmin-blackboard');
 const PINNED_TAB = '__pinned__';
@@ -37,12 +41,13 @@ const ACTION_LABEL_KEYS: Partial<Record<SuperadminActionName, Parameters<typeof 
 };
 
 export interface ManagementBlackboardOptions {
-    port: SuperadminPort;
+    port?: SuperadminPort;
+    sessionPort?: SessionBlackboardPort;
     sessionId: string;
     branch: string;
     canOperate: boolean;
     isActive?: () => boolean;
-    onProposed: (record: PendingConfirmationRecord) => void;
+    onProposed?: (record: PendingConfirmationRecord) => void;
     onOpenUrl?: (url: string) => void;
     onInsertPrompt?: (text: string) => Promise<void> | void;
     onSendPrompt?: (text: string) => Promise<void> | void;
@@ -57,17 +62,11 @@ export interface ManagementBlackboardHandle {
     close(): void;
 }
 
-interface PinnedEntry {
-    datasetId: string;
-    collectionId?: string;
-    item: SuperadminBlackboardItem;
-}
-
 function refKey(ref: NonNullable<SuperadminBlackboardItem['ref']>): string {
     return `${ref.kind}:${ref.scope}:${ref.id}`;
 }
 
-function formatSelectionPrompt(header: string, entries: readonly PinnedEntry[]): string {
+function formatSelectionPrompt(header: string, entries: readonly PreviewModalItem[]): string {
     const lines = entries.map((entry, idx) => {
         const {item, collectionId} = entry;
         const locator = collectionId && item.collectionIndex !== undefined
@@ -110,7 +109,7 @@ function renderItemRow(item: SuperadminBlackboardItem, checked: boolean, pinned:
         <label class="superadmin__blackboard-check">
             <input type="checkbox" data-bb-select="${id}"${checked ? ' checked' : ''}>
         </label>
-        <div class="superadmin__blackboard-item-content">
+        <div class="superadmin__blackboard-item-content" data-bb-preview="${id}" role="button" tabindex="0" title="${escapeHTML(t('superadmin.blackboard.previewHint'))}">
             <div class="superadmin__blackboard-item-top">
                 <bdi class="superadmin__blackboard-item-title">${escapeHTML(item.title)}</bdi>
                 ${status ? `<span class="superadmin__blackboard-status">${escapeHTML(status)}</span>` : ''}
@@ -124,7 +123,7 @@ function renderItemRow(item: SuperadminBlackboardItem, checked: boolean, pinned:
     </li>`;
 }
 
-/** Mounts the collaborative superadmin blackboard panel inside a management session tab. */
+/** Mounts the collaborative session blackboard (records + interactive Markdown + floating preview). */
 export function mountManagementBlackboard(host: HTMLElement, options: ManagementBlackboardOptions): ManagementBlackboardHandle {
     const root = document.createElement('aside');
     root.className = 'superadmin__blackboard';
@@ -135,26 +134,81 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
     let activeTab = '';
     let collapsed = false;
     let filterText = '';
+    let selectedQuote = '';
     let busy = false;
     let closed = false;
     let revision = 0;
     let feedback: {text: string; error?: boolean} | undefined;
     const selectedByTab = new Map<string, Set<string>>();
-    const pinnedMap = new Map<string, PinnedEntry>();
+    const mdTasksByTab = new Map<string, Set<number>>();
+    const pinnedMap = new Map<string, PreviewModalItem>();
     const liveStatuses = new Map<string, string>();
 
     const visible = () => !closed && !document.hidden && !host.hidden && !host.inert && (options.isActive?.() ?? true);
+
+    async function readSnapshot(): Promise<SuperadminBlackboardSnapshot | undefined> {
+        if (options.sessionPort) return options.sessionPort.read(options.sessionId, options.branch);
+        return options.port?.readBlackboard?.(options.sessionId, options.branch);
+    }
+
+    async function fetchPreview(entry: PreviewModalItem): Promise<BlackboardItemPreview> {
+        if (entry.item.content) {
+            return {
+                title: entry.item.title, subtitle: entry.item.subtitle, status: entry.item.status,
+                source: entry.item.source, timestamp: entry.item.timestamp, url: entry.item.url,
+                content: entry.item.content, format: 'markdown',
+            };
+        }
+        const req = {sessionId: options.sessionId, branch: options.branch, datasetId: entry.datasetId, itemId: entry.item.id};
+        if (options.sessionPort) return options.sessionPort.previewItem(req);
+        if (options.port?.previewBlackboardItem) return options.port.previewBlackboardItem(req);
+        return {
+            title: entry.item.title, subtitle: entry.item.subtitle, status: entry.item.status,
+            source: entry.item.source, timestamp: entry.item.timestamp, url: entry.item.url,
+            content: [entry.item.subtitle, entry.item.source, entry.item.status].filter(Boolean).join('\n\n') || entry.item.title,
+            format: 'markdown',
+        };
+    }
+
+    const previewModal = createBlackboardPreviewModal({
+        loadPreview: fetchPreview,
+        isSelected: entry => selectionFor(activeTab).has(entry.item.id),
+        isPinned: entry => pinnedMap.has(entry.item.id),
+        actionsFor: entry => {
+            if (!options.canOperate || !options.port?.proposeBlackboardAction) return [];
+            return commonActions([entry.item]).map(action => ({
+                action, label: actionLabel(action), danger: DANGER_ACTIONS.has(action),
+            }));
+        },
+        onToggleSelect: entry => {
+            const sel = selectionFor(activeTab);
+            if (sel.has(entry.item.id)) sel.delete(entry.item.id);
+            else sel.add(entry.item.id);
+            render();
+        },
+        onTogglePin: entry => {
+            togglePin(entry.item.id, entry);
+            render();
+        },
+        onReference: entry => {
+            const prompt = formatSelectionPrompt(t('superadmin.blackboard.promptReferenceHeader', {count: 1}), [entry]);
+            void insertPrompt(prompt, t('superadmin.blackboard.promptInserted', {count: 1}));
+        },
+        onDirectAction: async (entry, action) => {
+            await proposeDirectAction(entry.datasetId, action, [entry.item.id]);
+        },
+        onOpenUrl: options.onOpenUrl,
+    });
 
     const refresh = new ViewRefresh({
         visible,
         delay: 150,
         report: () => {},
         run: async () => {
-            if (!options.port.readBlackboard) return;
             const started = performance.now(), operationId = randomUUID(), requested = revision;
             const fields = {operation: 'superadmin.blackboard.read', operationId, sessionId: options.sessionId, stage: 'read'};
             try {
-                const next = await options.port.readBlackboard(options.sessionId, options.branch);
+                const next = await readSnapshot();
                 if (closed || requested !== revision) return;
                 applySnapshot(next);
                 log.debug('blackboard.read', {...fields, result: 'success', count: next?.datasets.length ?? 0, durationMs: Math.round(performance.now() - started)});
@@ -169,11 +223,21 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         },
     });
 
+    const stopSessionSub = options.sessionPort?.onChange(event => {
+        if (event.sessionId === options.sessionId) refresh.mark('blackboard');
+    });
+
     function selectionFor(tabId: string): Set<string> {
         let set = selectedByTab.get(tabId);
+        if (!set) {set = new Set(); selectedByTab.set(tabId, set);}
+        return set;
+    }
+
+    function mdTasksFor(ds: SuperadminBlackboardDataset): Set<number> {
+        let set = mdTasksByTab.get(ds.id);
         if (!set) {
-            set = new Set();
-            selectedByTab.set(tabId, set);
+            set = new Set(extractMarkdownTasks(ds.markdown ?? '').filter(task => task.defaultChecked).map(task => task.index));
+            mdTasksByTab.set(ds.id, set);
         }
         return set;
     }
@@ -210,36 +274,77 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         return activeTab === PINNED_TAB ? undefined : snapshot?.datasets.find(ds => ds.id === activeTab);
     }
 
-    function currentEntries(): PinnedEntry[] {
+    function currentEntries(): PreviewModalItem[] {
         if (activeTab === PINNED_TAB) return [...pinnedMap.values()];
         const ds = currentDataset();
-        if (!ds) return [];
+        if (!ds || ds.view === 'document') return [];
         return ds.items.map(item => ({datasetId: ds.id, collectionId: ds.collectionId, item}));
     }
 
-    function visibleEntries(): PinnedEntry[] {
+    function visibleEntries(): PreviewModalItem[] {
         return currentEntries().filter(entry => matchesFilter(entry.item, filterText.trim()));
     }
 
-    function selectedEntries(): PinnedEntry[] {
+    function selectedEntries(): PreviewModalItem[] {
         const sel = selectionFor(activeTab);
         return currentEntries().filter(entry => sel.has(entry.item.id));
+    }
+
+    function togglePin(id: string, fallback?: PreviewModalItem): void {
+        if (pinnedMap.has(id)) {
+            pinnedMap.delete(id);
+            selectionFor(PINNED_TAB).delete(id);
+            return;
+        }
+        const entry = fallback ?? currentEntries().find(row => row.item.id === id);
+        if (entry) pinnedMap.set(id, entry);
     }
 
     function renderTabs(datasets: readonly SuperadminBlackboardDataset[]): string {
         const tabs = datasets.map(ds => {
             const active = activeTab === ds.id;
-            return `<button type="button" class="superadmin__blackboard-tab" data-bb-tab="${escapeHTML(ds.id)}" role="tab" aria-selected="${active}">${escapeHTML(ds.title)} (${ds.items.length})</button>`;
+            const suffix = ds.view === 'document' ? 'MD' : String(ds.items.length);
+            return `<button type="button" class="superadmin__blackboard-tab" data-bb-tab="${escapeHTML(ds.id)}" role="tab" aria-selected="${active}">${escapeHTML(ds.title)} (${escapeHTML(suffix)})</button>`;
         });
         const pinActive = activeTab === PINNED_TAB;
-        tabs.push(`<button type="button" class="superadmin__blackboard-tab" data-bb-tab="${PINNED_TAB}" role="tab" aria-selected="${pinActive}">${escapeHTML(t('superadmin.blackboard.pinnedTab', {count: pinnedMap.size}))}</button>`);
+        if (pinnedMap.size > 0 || datasets.some(ds => ds.view !== 'document')) {
+            tabs.push(`<button type="button" class="superadmin__blackboard-tab" data-bb-tab="${PINNED_TAB}" role="tab" aria-selected="${pinActive}">${escapeHTML(t('superadmin.blackboard.pinnedTab', {count: pinnedMap.size}))}</button>`);
+        }
         return `<div class="superadmin__blackboard-tabs" role="tablist">${tabs.join('')}</div>`;
     }
 
-    function renderActionBar(picked: readonly PinnedEntry[]): string {
+    function renderDocumentBody(ds: SuperadminBlackboardDataset): string {
+        const checked = mdTasksFor(ds);
+        const tasks = extractMarkdownTasks(ds.markdown ?? '');
+        const checkedCount = tasks.filter(task => checked.has(task.index)).length;
+        const quoteBar = selectedQuote
+            ? `<div class="superadmin__bb-selection-bar">
+                <span class="superadmin__bb-selection-label">${escapeHTML(t('superadmin.blackboard.selectionActive'))}</span>
+                <button type="button" class="superadmin__blackboard-act is-primary" data-bb-quote="ask">${escapeHTML(t('superadmin.blackboard.askSelection'))}</button>
+                <button type="button" class="superadmin__blackboard-act" data-bb-quote="refine">${escapeHTML(t('superadmin.blackboard.refineSelection'))}</button>
+                <button type="button" class="superadmin__blackboard-act" data-bb-quote="copy">${escapeHTML(t('superadmin.blackboard.copySelection'))}</button>
+            </div>` : '';
+        const taskButtons = checkedCount > 0 ? [
+            `<button type="button" class="superadmin__blackboard-act is-primary" data-bb-md-action="tasks-send"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.runCheckedTasks', {count: checkedCount}))}</button>`,
+            `<button type="button" class="superadmin__blackboard-act" data-bb-md-action="tasks-insert"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.insertCheckedTasks', {count: checkedCount}))}</button>`,
+        ] : [];
+        const docButtons = [
+            ...taskButtons,
+            `<button type="button" class="superadmin__blackboard-act${checkedCount ? '' : ' is-primary'}" data-bb-md-action="ask"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.askDocument'))}</button>`,
+            `<button type="button" class="superadmin__blackboard-act" data-bb-md-action="update"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.updateDocument'))}</button>`,
+            `<button type="button" class="superadmin__blackboard-act" data-bb-md-action="copy">${escapeHTML(t('superadmin.blackboard.copyMarkdown'))}</button>`,
+        ];
+        return `<div class="superadmin__bb-doc-wrap">
+            <article class="superadmin__bb-md" data-bb-md-body>${renderBlackboardMarkdown(ds.markdown ?? '', checked, true)}</article>
+        </div>
+        ${quoteBar}
+        <div class="superadmin__blackboard-actions">${docButtons.join('')}</div>`;
+    }
+
+    function renderRecordActionBar(picked: readonly PreviewModalItem[]): string {
         if (!picked.length) return '<div class="superadmin__blackboard-actions" hidden></div>';
         const ds = currentDataset();
-        const actions = ds && options.canOperate && options.port.proposeBlackboardAction
+        const actions = ds && options.canOperate && options.port?.proposeBlackboardAction
             ? commonActions(picked.map(entry => entry.item)) : [];
         const directButtons = actions.map(action => {
             const cls = DANGER_ACTIONS.has(action) ? ' is-danger' : ' is-primary';
@@ -253,48 +358,53 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         return `<div class="superadmin__blackboard-actions">${[...directButtons, ...promptButtons].join('')}</div>`;
     }
 
-    function render(): void {
-        const datasets = snapshot?.datasets ?? [];
-        const totalItems = datasets.reduce((sum, ds) => sum + ds.items.length, 0);
+    function renderRecordsBody(ds: SuperadminBlackboardDataset | undefined): string {
         const sel = selectionFor(activeTab);
         const picked = selectedEntries();
         const shown = visibleEntries();
-        const ds = currentDataset();
-
-        syncHostClasses();
-
         const partialText = ds && !ds.complete && ds.totalCount && ds.totalCount > ds.items.length
             ? t('superadmin.blackboard.partialNotice', {total: ds.totalCount}) : '';
-
         const listMarkup = shown.length
             ? `<ul class="superadmin__blackboard-list">${shown.map(entry => {
                 const status = entry.item.ref ? liveStatuses.get(refKey(entry.item.ref)) : undefined;
                 return renderItemRow(entry.item, sel.has(entry.item.id), pinnedMap.has(entry.item.id), status);
             }).join('')}</ul>`
             : `<div class="superadmin__blackboard-empty">${escapeHTML(t(activeTab === PINNED_TAB ? 'superadmin.blackboard.pinnedEmpty' : 'superadmin.blackboard.empty'))}</div>`;
+        return `<div class="superadmin__blackboard-controls">
+            <input type="search" class="superadmin__blackboard-filter" data-bb-filter value="${escapeHTML(filterText)}" placeholder="${escapeHTML(t('superadmin.blackboard.filterPlaceholder'))}" aria-label="${escapeHTML(t('superadmin.blackboard.filterPlaceholder'))}">
+            <div class="superadmin__blackboard-select-tools">
+                <button type="button" class="superadmin__blackboard-mini-btn" data-bb-bulk="all">${escapeHTML(t('superadmin.blackboard.selectAll'))}</button>
+                <button type="button" class="superadmin__blackboard-mini-btn" data-bb-bulk="invert">${escapeHTML(t('superadmin.blackboard.invert'))}</button>
+                <button type="button" class="superadmin__blackboard-mini-btn" data-bb-bulk="clear"${sel.size ? '' : ' disabled'}>${escapeHTML(t('superadmin.blackboard.clearSelection'))}</button>
+            </div>
+        </div>
+        <p class="superadmin__blackboard-notice"${partialText ? '' : ' hidden'}>${escapeHTML(partialText)}</p>
+        ${listMarkup}
+        ${renderRecordActionBar(picked)}`;
+    }
+
+    function render(): void {
+        const datasets = snapshot?.datasets ?? [];
+        const totalCount = datasets.reduce((sum, ds) => sum + (ds.view === 'document' ? 1 : ds.items.length), 0);
+        const ds = currentDataset();
+        const picked = selectedEntries();
+
+        syncHostClasses();
 
         const titleSuffix = picked.length ? ` · ${t('superadmin.blackboard.selectedCount', {count: picked.length})}` : '';
         const activeEl = document.activeElement;
         const preserveFilterFocus = activeEl instanceof HTMLInputElement && activeEl.dataset.bbFilter !== undefined;
         const selectionStart = preserveFilterFocus ? activeEl.selectionStart : null;
 
+        const bodyContent = ds?.view === 'document' ? renderDocumentBody(ds) : renderRecordsBody(ds);
+
         root.innerHTML = `<header class="superadmin__blackboard-header">
-            <span class="superadmin__blackboard-title">${escapeHTML(t('superadmin.blackboard.toggle', {count: totalItems}) + titleSuffix)}</span>
+            <span class="superadmin__blackboard-title">${escapeHTML(t('superadmin.blackboard.toggle', {count: totalCount}) + titleSuffix)}</span>
             <button type="button" class="superadmin__blackboard-toggle" data-bb-toggle aria-expanded="${!collapsed}">${escapeHTML(t(collapsed ? 'superadmin.blackboard.expand' : 'superadmin.blackboard.collapse'))}</button>
         </header>
         <div class="superadmin__blackboard-body"${collapsed ? ' hidden' : ''}>
             ${renderTabs(datasets)}
-            <div class="superadmin__blackboard-controls">
-                <input type="search" class="superadmin__blackboard-filter" data-bb-filter value="${escapeHTML(filterText)}" placeholder="${escapeHTML(t('superadmin.blackboard.filterPlaceholder'))}" aria-label="${escapeHTML(t('superadmin.blackboard.filterPlaceholder'))}">
-                <div class="superadmin__blackboard-select-tools">
-                    <button type="button" class="superadmin__blackboard-mini-btn" data-bb-bulk="all">${escapeHTML(t('superadmin.blackboard.selectAll'))}</button>
-                    <button type="button" class="superadmin__blackboard-mini-btn" data-bb-bulk="invert">${escapeHTML(t('superadmin.blackboard.invert'))}</button>
-                    <button type="button" class="superadmin__blackboard-mini-btn" data-bb-bulk="clear"${sel.size ? '' : ' disabled'}>${escapeHTML(t('superadmin.blackboard.clearSelection'))}</button>
-                </div>
-            </div>
-            <p class="superadmin__blackboard-notice"${partialText ? '' : ' hidden'}>${escapeHTML(partialText)}</p>
-            ${listMarkup}
-            ${renderActionBar(picked)}
+            ${bodyContent}
             <p class="superadmin__blackboard-feedback" role="status"${feedback ? '' : ' hidden'}${feedback?.error ? ' data-state="error"' : ''}>${escapeHTML(feedback?.text ?? '')}</p>
         </div>`;
 
@@ -307,68 +417,75 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         }
     }
 
-    async function runDirectAction(action: SuperadminActionName): Promise<void> {
-        const ds = currentDataset();
-        const picked = selectedEntries();
-        if (!ds || !picked.length || !options.port.proposeBlackboardAction || busy) return;
+    async function proposeDirectAction(datasetId: string, action: SuperadminActionName, itemIds: string[]): Promise<void> {
+        if (!itemIds.length || !options.port?.proposeBlackboardAction || busy) return;
         busy = true;
         feedback = undefined;
         render();
         const started = performance.now(), operationId = randomUUID();
         try {
             const record = await options.port.proposeBlackboardAction({
-                sessionId: options.sessionId,
-                branch: options.branch,
-                datasetId: ds.id,
-                action,
-                itemIds: picked.map(entry => entry.item.id),
+                sessionId: options.sessionId, branch: options.branch, datasetId, action, itemIds,
             });
-            options.onProposed(record);
+            options.onProposed?.(record);
             feedback = {text: t('superadmin.blackboard.actionProposed')};
             log.info('blackboard.action', {
                 operation: 'superadmin.blackboard.propose', operationId, sessionId: options.sessionId,
-                action, count: picked.length, requestId: record.requestId,
+                action, count: itemIds.length, requestId: record.requestId,
                 stage: 'propose', result: 'success', durationMs: Math.round(performance.now() - started),
             });
         } catch (error) {
             const reason = error instanceof Error ? error.message : String(error);
             feedback = {text: t('superadmin.blackboard.actionFailed', {reason}), error: true};
             options.report?.(error);
-            log.warn('blackboard.action', {
-                operation: 'superadmin.blackboard.propose', operationId, sessionId: options.sessionId,
-                action, count: picked.length, stage: 'propose', result: 'failure',
-                code: String((error as {code?: unknown})?.code ?? 'BLACKBOARD_ACTION_FAILED'),
-                durationMs: Math.round(performance.now() - started),
-            });
         } finally {
             busy = false;
             if (!closed) render();
         }
     }
 
-    async function runPromptAction(mode: 'reference' | 'summarize' | 'analyze'): Promise<void> {
-        const picked = selectedEntries();
-        if (!picked.length || busy) return;
-        const headerKey = mode === 'summarize' ? 'superadmin.blackboard.promptSummarizeHeader'
-            : mode === 'analyze' ? 'superadmin.blackboard.promptAnalyzeHeader'
-            : 'superadmin.blackboard.promptReferenceHeader';
-        const prompt = formatSelectionPrompt(t(headerKey, {count: picked.length}), picked);
+    async function insertPrompt(text: string, doneMessage: string, send = false): Promise<void> {
+        if (busy) return;
         busy = true;
         feedback = undefined;
         render();
         try {
-            if (mode === 'summarize' && options.onSendPrompt) {
-                await options.onSendPrompt(prompt);
-                feedback = {text: t('superadmin.blackboard.promptSent', {count: picked.length})};
-            } else if (options.onInsertPrompt) {
-                await options.onInsertPrompt(prompt);
-                feedback = {text: t('superadmin.blackboard.promptInserted', {count: picked.length})};
-            }
+            if (send && options.onSendPrompt) await options.onSendPrompt(text);
+            else if (options.onInsertPrompt) await options.onInsertPrompt(text);
+            feedback = {text: doneMessage};
         } catch (error) {
             options.report?.(error);
         } finally {
             busy = false;
             if (!closed) render();
+        }
+    }
+
+    async function handleDocumentAction(action: string, ds: SuperadminBlackboardDataset): Promise<void> {
+        if (action === 'copy') {
+            await navigator.clipboard?.writeText(ds.markdown ?? '').catch(() => {});
+            feedback = {text: t('superadmin.blackboard.copied')};
+            render();
+            return;
+        }
+        if (action === 'ask') {
+            const prompt = t('superadmin.blackboard.promptDocumentAsk', {title: ds.title, id: ds.id});
+            await insertPrompt(prompt, t('superadmin.blackboard.promptInserted', {count: 1}));
+            return;
+        }
+        if (action === 'update') {
+            const prompt = t('superadmin.blackboard.promptDocumentUpdate', {title: ds.title, id: ds.id});
+            await insertPrompt(prompt, t('superadmin.blackboard.promptInserted', {count: 1}));
+            return;
+        }
+        if (action === 'tasks-send' || action === 'tasks-insert') {
+            const checked = mdTasksFor(ds);
+            const picked = extractMarkdownTasks(ds.markdown ?? '').filter(task => checked.has(task.index));
+            if (!picked.length) return;
+            const list = picked.map((task, idx) => `${idx + 1}. ${task.text}`).join('\n');
+            const header = t('superadmin.blackboard.promptCheckedTasks', {title: ds.title, count: picked.length});
+            const send = action === 'tasks-send';
+            await insertPrompt(`${header}\n${list}`, t(send ? 'superadmin.blackboard.promptSent' : 'superadmin.blackboard.promptInserted', {count: picked.length}), send);
         }
     }
 
@@ -381,64 +498,89 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
             options.onOpenUrl(link.hash || link.getAttribute('href') || '');
             return;
         }
-        if (target.closest('[data-bb-toggle]')) {
-            collapsed = !collapsed;
-            render();
-            return;
-        }
+        if (target.closest('[data-bb-toggle]')) {collapsed = !collapsed; render(); return;}
         const tabBtn = target.closest<HTMLButtonElement>('[data-bb-tab]');
-        if (tabBtn?.dataset.bbTab) {
-            activeTab = tabBtn.dataset.bbTab;
-            feedback = undefined;
-            render();
-            return;
-        }
+        if (tabBtn?.dataset.bbTab) {activeTab = tabBtn.dataset.bbTab; selectedQuote = ''; feedback = undefined; render(); return;}
         const pinBtn = target.closest<HTMLButtonElement>('[data-bb-pin]');
-        if (pinBtn?.dataset.bbPin) {
-            const id = pinBtn.dataset.bbPin;
-            if (pinnedMap.has(id)) {
-                pinnedMap.delete(id);
-                selectionFor(PINNED_TAB).delete(id);
-            } else {
-                const entry = currentEntries().find(row => row.item.id === id);
-                if (entry) pinnedMap.set(id, entry);
-            }
-            render();
+        if (pinBtn?.dataset.bbPin) {togglePin(pinBtn.dataset.bbPin); render(); return;}
+        const previewTrigger = target.closest<HTMLElement>('[data-bb-preview]');
+        if (previewTrigger?.dataset.bbPreview) {
+            const list = visibleEntries();
+            const idx = list.findIndex(entry => entry.item.id === previewTrigger.dataset.bbPreview);
+            if (idx >= 0) previewModal.open(list, idx);
             return;
         }
         const bulkBtn = target.closest<HTMLButtonElement>('[data-bb-bulk]');
         if (bulkBtn?.dataset.bbBulk) {
-            const sel = selectionFor(activeTab);
-            const shown = visibleEntries();
+            const sel = selectionFor(activeTab), shown = visibleEntries();
             if (bulkBtn.dataset.bbBulk === 'all') shown.forEach(entry => sel.add(entry.item.id));
             else if (bulkBtn.dataset.bbBulk === 'clear') sel.clear();
-            else if (bulkBtn.dataset.bbBulk === 'invert') {
-                for (const entry of shown) {
-                    if (sel.has(entry.item.id)) sel.delete(entry.item.id);
-                    else sel.add(entry.item.id);
-                }
-            }
+            else if (bulkBtn.dataset.bbBulk === 'invert') shown.forEach(e => sel.has(e.item.id) ? sel.delete(e.item.id) : sel.add(e.item.id));
             render();
             return;
         }
         const actionBtn = target.closest<HTMLButtonElement>('[data-bb-action]');
         if (actionBtn?.dataset.bbAction) {
-            void runDirectAction(actionBtn.dataset.bbAction as SuperadminActionName);
+            const ds = currentDataset(), picked = selectedEntries();
+            if (ds && picked.length) void proposeDirectAction(ds.id, actionBtn.dataset.bbAction as SuperadminActionName, picked.map(e => e.item.id));
             return;
         }
         const promptBtn = target.closest<HTMLButtonElement>('[data-bb-prompt]');
         if (promptBtn?.dataset.bbPrompt) {
-            void runPromptAction(promptBtn.dataset.bbPrompt as 'reference' | 'summarize' | 'analyze');
+            const mode = promptBtn.dataset.bbPrompt as 'reference' | 'summarize' | 'analyze';
+            const picked = selectedEntries();
+            if (!picked.length) return;
+            const headerKey = mode === 'summarize' ? 'superadmin.blackboard.promptSummarizeHeader'
+                : mode === 'analyze' ? 'superadmin.blackboard.promptAnalyzeHeader' : 'superadmin.blackboard.promptReferenceHeader';
+            const prompt = formatSelectionPrompt(t(headerKey, {count: picked.length}), picked);
+            void insertPrompt(prompt, t(mode === 'summarize' ? 'superadmin.blackboard.promptSent' : 'superadmin.blackboard.promptInserted', {count: picked.length}), mode === 'summarize');
+            return;
+        }
+        const sectionBtn = target.closest<HTMLButtonElement>('[data-bb-md-section]');
+        if (sectionBtn?.dataset.bbMdSection) {
+            const ds = currentDataset();
+            if (ds) void insertPrompt(t('superadmin.blackboard.promptSectionAsk', {title: ds.title, section: sectionBtn.dataset.bbMdSection}), t('superadmin.blackboard.promptInserted', {count: 1}));
+            return;
+        }
+        const mdAct = target.closest<HTMLButtonElement>('[data-bb-md-action]');
+        if (mdAct?.dataset.bbMdAction) {
+            const ds = currentDataset();
+            if (ds) void handleDocumentAction(mdAct.dataset.bbMdAction, ds);
+            return;
+        }
+        const quoteBtn = target.closest<HTMLButtonElement>('[data-bb-quote]');
+        if (quoteBtn?.dataset.bbQuote && selectedQuote) {
+            const ds = currentDataset();
+            const q = selectedQuote;
+            selectedQuote = '';
+            if (quoteBtn.dataset.bbQuote === 'copy') {
+                void navigator.clipboard?.writeText(q).catch(() => {});
+                feedback = {text: t('superadmin.blackboard.copied')};
+                render();
+            } else {
+                const key = quoteBtn.dataset.bbQuote === 'refine' ? 'superadmin.blackboard.promptRefineExcerpt' : 'superadmin.blackboard.promptAskExcerpt';
+                void insertPrompt(t(key, {title: ds?.title ?? '', excerpt: q}), t('superadmin.blackboard.promptInserted', {count: 1}));
+            }
         }
     };
 
     const onChange = (event: Event) => {
         const input = event.target;
-        if (!(input instanceof HTMLInputElement) || !input.dataset.bbSelect) return;
-        const sel = selectionFor(activeTab);
-        if (input.checked) sel.add(input.dataset.bbSelect);
-        else sel.delete(input.dataset.bbSelect);
-        render();
+        if (!(input instanceof HTMLInputElement)) return;
+        if (input.dataset.bbSelect) {
+            const sel = selectionFor(activeTab);
+            if (input.checked) sel.add(input.dataset.bbSelect);
+            else sel.delete(input.dataset.bbSelect);
+            render();
+        } else if (input.dataset.bbMdTask !== undefined) {
+            const ds = currentDataset();
+            if (!ds) return;
+            const set = mdTasksFor(ds);
+            const idx = Number(input.dataset.bbMdTask);
+            if (input.checked) set.add(idx);
+            else set.delete(idx);
+            render();
+        }
     };
 
     const onInput = (event: Event) => {
@@ -448,21 +590,30 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         render();
     };
 
+    const onMouseUp = () => {
+        const mdBody = root.querySelector('[data-bb-md-body]');
+        if (!mdBody) return;
+        const sel = window.getSelection();
+        const text = sel?.toString().trim() ?? '';
+        const inside = Boolean(text && sel?.anchorNode && mdBody.contains(sel.anchorNode));
+        const nextQuote = inside ? text.slice(0, 600) : '';
+        if (nextQuote !== selectedQuote) {
+            selectedQuote = nextQuote;
+            render();
+        }
+    };
+
     root.addEventListener('click', onClick);
     root.addEventListener('change', onChange);
     root.addEventListener('input', onInput);
+    root.addEventListener('mouseup', onMouseUp);
     host.append(root);
 
     return {
         element: root,
         invalidate(event: SuperadminChangeEvent) {
-            if (event.kind === 'permissions') {
-                revision++;
-                refresh.mark('permissions');
-                return;
-            }
-            if ((event.kind === 'blackboard' && (!event.resourceId || event.resourceId === options.sessionId))
-                || event.kind === 'refresh') {
+            if (event.kind === 'permissions') {revision++; refresh.mark('permissions'); return;}
+            if ((event.kind === 'blackboard' && (!event.resourceId || event.resourceId === options.sessionId)) || event.kind === 'refresh') {
                 refresh.mark(event.kind);
             }
         },
@@ -473,10 +624,7 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
                 for (const item of record.items) {
                     const key = refKey(item.target);
                     const nextStatus = item.status === 'pending' && record.receipt?.status === 'executing' ? 'executing' : item.status;
-                    if (liveStatuses.get(key) !== nextStatus) {
-                        liveStatuses.set(key, nextStatus);
-                        changed = true;
-                    }
+                    if (liveStatuses.get(key) !== nextStatus) {liveStatuses.set(key, nextStatus); changed = true;}
                     if (nextStatus === 'succeeded') {
                         for (const ds of snapshot?.datasets ?? []) {
                             const match = ds.items.find(row => row.ref && refKey(row.ref) === key);
@@ -485,17 +633,18 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
                     }
                 }
             }
-            if (changed && !closed && !root.hidden) render();
+            if (changed && !closed && !root.hidden) {render(); previewModal.refreshMeta();}
         },
-        start() {
-            refresh.mark('open');
-        },
+        start() {refresh.mark('open');},
         close() {
             closed = true;
+            stopSessionSub?.();
+            previewModal.close();
             void refresh.close();
             root.removeEventListener('click', onClick);
             root.removeEventListener('change', onChange);
             root.removeEventListener('input', onInput);
+            root.removeEventListener('mouseup', onMouseUp);
             host.classList.remove('superadmin__has-blackboard', 'superadmin__blackboard-collapsed');
             root.remove();
         },

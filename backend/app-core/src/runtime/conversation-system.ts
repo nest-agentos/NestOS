@@ -25,6 +25,7 @@ import { t, createModuleLogger, traceBoot } from '@nestos/common';
 import { registerFlowLibraryRecovery } from '../presets/restore-flows';
 import {includeDreamMemory} from '../dream/conversation-memory';
 import { isSuperadminToolId, type SuperadminService } from '../superadmin';
+import {SESSION_BLACKBOARD_INSTRUCTIONS, SESSION_BLACKBOARD_TOOL_ID} from '../session/blackboard';
 import { FSError } from '@nestos/vfs-core';
 import type {ManagedAgentDirectory} from '../configuration/managed-agent-directory';
 import {assertManagedAgentSession, managedAgentName} from '../kanban/managed-agent-ownership';
@@ -125,7 +126,10 @@ export async function createConversationSystem(
         workspaceManager: options.flowWorkspaceManager ? withWorkspaceScopeCleanup(options.flowWorkspaceManager, kernel, options.ensureWritable) : undefined,
         canWriteSession: options.ensureWritable,
         prepareSessionExecution: options.prepareSessionExecution,
-        resolveSessionContext: (sessionId, userMessage) => resolveSessionSkillContext(kernel.kernel, kernel.sessions, sessionId, userMessage),
+        resolveSessionContext: async (sessionId, userMessage) => {
+            const base = await resolveSessionSkillContext(kernel.kernel, kernel.sessions, sessionId, userMessage);
+            return {...base, skillInstructions: [base.skillInstructions, SESSION_BLACKBOARD_INSTRUCTIONS].filter(Boolean).join('\n\n')};
+        },
         resolveManagedSessionContext: async sessionId => options.superadmin?.()?.conversationContext(sessionId),
         resolveSessionSkills: (sessionId, ids) => resolveSessionSelectedSkills(kernel.kernel, kernel.sessions, sessionId, ids),
         resolveTools: async (sessionId, ids) => {
@@ -144,7 +148,8 @@ export async function createConversationSystem(
                 }
                 return capabilities.resolveTools(sessionId, filtered);
             }
-            return {...await capabilities.resolveTools(sessionId, ids), sessionToolPermissions: !isSuperadmin};
+            const nextIds = ids.length && !ids.includes(SESSION_BLACKBOARD_TOOL_ID) ? [...ids, SESSION_BLACKBOARD_TOOL_ID] : ids;
+            return {...await capabilities.resolveTools(sessionId, nextIds), sessionToolPermissions: !isSuperadmin};
         },
         resolveHarnessToolIds: capabilities.resolveHarnessToolIds,
         resolveMCPToolIds: capabilities.resolveMCPToolIds,
