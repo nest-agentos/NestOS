@@ -38,14 +38,21 @@ async function instrument(browser) {
     await cdp.send('Network.enable');
     const main = (await cdp.send('Page.getFrameTree')).frameTree.frame.id;
     const rows = [];
-    let loader;
+    let loader, documentId, htmlStatus;
     cdp.on('Network.requestWillBeSent', event => {
         if (!event.request.url.startsWith(origin+'/')) return;
         const child = event.frameId !== main;
-        if (!child && event.type === 'Document') loader = event.loaderId;
+        if (!child && event.type === 'Document') {
+            loader = event.loaderId;
+            documentId = event.requestId;
+            htmlStatus = undefined;
+        }
         rows.push({...record(event.request),time:event.wallTime*1000,loader:event.loaderId,child});
     });
-    return {page, reset:()=>{rows.length=0;}, summary:(start,end)=>{
+    cdp.on('Network.responseReceivedExtraInfo', event => {
+        if (event.requestId === documentId) htmlStatus = event.statusCode;
+    });
+    return {page, status:()=>htmlStatus, reset:()=>{rows.length=0;}, summary:(start,end)=>{
         const items = rows.filter(row=>row.time>=start && row.time<=end && (row.child || row.loader===loader));
         const sum = key => items.reduce((n,row)=>n+(row[key]??0),0);
         return {httpRequests:items.length,apiHttp:items.filter(row=>row.apiCalls!==undefined).length,
@@ -91,7 +98,8 @@ async function readiness(page, name, before) {
                 const path = new URL(entry.name, location.href).pathname;
                 return path === '/api/application' || path.startsWith('/api/v1/bus/pages/');
             });
-            network = {htmlFirstByteMs:Math.round(nav.responseStart),apiStartMs:Math.round(api?.startTime) || null,
+            network = {htmlFirstByteMs:Math.round(nav.responseStart),htmlConnectMs:Math.round(nav.connectEnd-nav.connectStart),
+                htmlWaitMs:Math.round(nav.responseStart-nav.requestStart),htmlBytes:nav.transferSize,apiStartMs:Math.round(api?.startTime) || null,
                 apiEndMs:Math.round(api?.responseEnd) || null,apiBytes:api?.transferSize};
         }
         return {readyAt,editorAt,completed,paintAt,network,newDocument:start!==doc};
@@ -106,6 +114,7 @@ async function measure(probe, name, state) {
     try {
         await open(page,name,state);
         const {readyAt,editorAt,paintAt,completed,newDocument,network} = await readiness(page,name,before);
+        if (network) network.htmlStatus = probe.status();
         await page.waitForTimeout(1000);
         const beforeReady = summary(before.start,readyAt);
         const sample = {...summary(before.start,paintAt),completed,durationMs:Math.ceil(paintAt-before.start)};
