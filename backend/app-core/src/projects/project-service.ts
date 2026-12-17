@@ -29,6 +29,7 @@ import type { DirectoryMountService } from '@nestos/app-contracts/services';
 import type { SessionFilesService } from '@nestos/app-contracts/services';
 
 export type ProjectFolder = SessionFolder & { displayName?: string; protected?: boolean } & { project: NonNullable<SessionFolder['project']> };
+interface FolderResolution { project?: ProjectFolder; catalog?: readonly ProjectFolder[] }
 export type ProjectFileSource = { kind: 'local'; directory: string } | { kind: 'remote'; reference: string };
 const favoritesLog = createModuleLogger('project-favorites');
 
@@ -146,13 +147,11 @@ export class ProjectService {
         files.beforeAcquire = async id => {
             await acquireGuard?.(id);
             if (!await this.sessionMoves.ready(id)) throw new FSError('EBUSY', 'Session project move requires recovery');
-            const project = await this.sessionProject(id);
-            if (project) await this.assertIndependent(project);
+            await this.checkedSessionProject(id);
         };
         directories.workspaceGuard = async id => {
-            const project = await this.sessionProject(id);
+            const project = await this.checkedSessionProject(id);
             if (!project) return;
-            await this.assertIndependent(project);
             if (this.fileSource(project).kind === 'remote') throw new FSError('EACCES', 'Remote projects cannot use local process directories');
             const grant = (await files.inspect(id))?.mounts.find(mount => mount.at === WORKSPACE_PATH);
             if (grant && directories.describe(grant) !== project.project.directory)
@@ -163,9 +162,8 @@ export class ProjectService {
         const { files } = this;
         const previousComposer = files.workspaceComposer;
         files.workspaceProvider = async (id, mount) => {
-            const project = await this.sessionProject(id);
+            const project = await this.checkedSessionProject(id);
             if (!project) return undefined;
-            await this.assertIndependent(project);
             if (this.fileSource(project).kind === 'remote') return this.openFiles(project.path);
             if (this.directories.describe(mount) === project.project.directory) return undefined;
             if (!project.project.directory.startsWith('/home/admin/')) throw new FSError('EACCES', 'Project workspace grant requires migration');
@@ -174,7 +172,7 @@ export class ProjectService {
             return { fs, dispose: () => fs.dispose() };
         };
         files.workspaceComposer = async (id, mount) => {
-            const project = await this.sessionProject(id);
+            const {project} = await this.sessionProject(id);
             if (!project || this.fileSource(project).kind === 'remote' || !this.remote?.list(project.project.id).length) return previousComposer?.(id, mount);
             const fs = createFileSystemView({ viewId: `project-base:${id}`, mounts: [{ ...mount, at: '/' }] });
             return this.remote.compose(project.project.id, { fs, dispose: () => fs.dispose() });
@@ -182,9 +180,14 @@ export class ProjectService {
     }
 
     get canSelectDirectory(): boolean { return this.directories.canSelectHost; }
-    private async sessionProject(id: string): Promise<ProjectFolder | undefined> {
-        try { return this.forFolder((await this.repository.getManifest(id)).folder); }
-        catch (error) { if (error instanceof FSError && error.code === 'ENOENT') return undefined; throw error; }
+    private async sessionProject(id: string): Promise<FolderResolution> {
+        try { return this.resolveFolder((await this.repository.getManifest(id)).folder); }
+        catch (error) { if (error instanceof FSError && error.code === 'ENOENT') return {}; throw error; }
+    }
+    private async checkedSessionProject(id: string): Promise<ProjectFolder | undefined> {
+        const {project, catalog} = await this.sessionProject(id);
+        if (project) await this.assertIndependent(project, undefined, catalog);
+        return project;
     }
     dispose(): void { this.projectRepository.dispose(); }
     chooseDirectory() { return this.directories.chooseDirectory(); }
@@ -287,19 +290,24 @@ export class ProjectService {
         if (!project) throw new FSError('ENOENT', 'Project not found');
         return project;
     }
-    private readonly folderReads = new Map<string | null | undefined, Promise<ProjectFolder | undefined>>();
-    forFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<ProjectFolder | undefined> {
+    private readonly folderReads = new Map<string | null | undefined, Promise<FolderResolution>>();
+    async forFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<ProjectFolder | undefined> {
+        return (await this.resolveFolder(path, folders)).project;
+    }
+    private resolveFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<FolderResolution> {
         if (folders) return this.lookupFolder(path, folders);
         const current = this.folderReads.get(path); if (current) return current;
         const work = this.lookupFolder(path); this.folderReads.set(path, work);
         void work.finally(() => {if (this.folderReads.get(path) === work) this.folderReads.delete(path);}).catch(() => {});
         return work;
     }
-    private async lookupFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<ProjectFolder | undefined> {
-        const projects = this.navigationFromIndex
-            ? this.listNavigation(folders ?? await this.repository.listFolders()) : await this.list(folders);
-        return projects.filter(folder => path === folder.path || path?.startsWith(folder.path + '/'))
+    private async lookupFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<FolderResolution> {
+        // A navigation index may omit conflicting roots. Only the full catalog can serve the access check.
+        const catalog = this.navigationFromIndex ? undefined : await this.list(folders);
+        const projects = catalog ?? this.listNavigation(folders ?? await this.repository.listFolders());
+        const project = projects.filter(folder => path === folder.path || path?.startsWith(folder.path + '/'))
             .sort((a, b) => b.path.length - a.path.length)[0];
+        return {project, catalog};
     }
     async current(): Promise<ProjectFolder | undefined> {
         const projects = this.navigationFromIndex ? this.listNavigation(await this.repository.listFolders()) : await this.list();

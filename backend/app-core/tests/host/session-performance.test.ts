@@ -7,6 +7,7 @@ import type {ApplicationBackend,ApplicationServices,LocalApplicationServices} fr
 import {createApplicationRuntime} from '../../src/runtime/create-application-runtime';
 import {openApplicationView} from '../../src/host/application-view';
 import {openSessionView} from '../../src/host/session-view';
+import {SUPERADMIN_SESSIONS_FOLDER} from '../../src/superadmin/session-context';
 import {readStartup} from '../../src/host/startup-read';
 import {createLocalKanbanSessionSource} from '../../src/kanban/session-source';
 import {coldQuery} from '../helpers/cold-query';
@@ -60,6 +61,38 @@ it('overlaps execution preparation with project and workspace reads before acqui
     execution.resolve(true);
     const view = await work; await view.dispose();
     expect(getManifest).toHaveBeenCalledOnce(); expect(acquireFiles).toHaveBeenCalledOnce(); expect(release).toHaveBeenCalledOnce();
+});
+it('skips a redundant management workspace lookup without bypassing activation authorization', async () => {
+    const getManifest = vi.fn(async () => ({id: 'managed', folder: SUPERADMIN_SESSIONS_FOLDER}));
+    const fixedWorkspace = vi.fn(), execute = vi.fn(), release = vi.fn();
+    const openSession = vi.fn().mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('revoked'));
+    const view = await openSessionView({sessionRepository: {getManifest}, directoryMounts: {fixedWorkspace},
+        superadmin: {openSession, capabilities: async () => ({canView: true, canOperate: true})},
+        sessionFiles: {acquireFiles: async () => ({context: {}, release})}, commandBus: {execute},
+    } as unknown as LocalApplicationServices, 'managed');
+    try {
+        expect(getManifest).toHaveBeenCalledOnce(); expect(fixedWorkspace).not.toHaveBeenCalled();
+        expect(view.workspaceReadOnly).toBe(false);
+        await expect(view.activate()).rejects.toThrow('revoked');
+        expect(openSession).toHaveBeenCalledTimes(2); expect(execute).not.toHaveBeenCalled();
+    } finally {await view.dispose();}
+    expect(release).toHaveBeenCalledOnce();
+});
+it.each([false, true])('checks session file roots against one full catalog per acquisition (index=%s)', async indexed => {
+    const {runtime} = await fixture(), projects = runtime.projects;
+    const project = await projects.create('Scoped', null);
+    const id = await runtime.sessionRepository.createSession('Nested', await projects.sessionFolder(project));
+    const catalog = await projects.list();
+    projects.navigationFromIndex = indexed;
+    if (indexed) vi.spyOn(projects, 'listNavigation').mockReturnValue([project]);
+    const list = vi.spyOn(projects, 'list').mockResolvedValue(catalog);
+    const check = vi.spyOn(projects, 'assertIndependent');
+    await runtime.sessionFiles.beforeAcquire!(id);
+    expect(list).toHaveBeenCalledOnce(); expect(check.mock.calls[0][0].project.id).toBe(project.project.id);
+    const overlap = {...project, path: '/conflict', project: {...project.project, id: 'conflict'}};
+    list.mockResolvedValue([...catalog, overlap]);
+    await expect(runtime.sessionFiles.beforeAcquire!(id)).rejects.toMatchObject({code: 'EACCES', reason: 'PROJECT_ROOT_OVERLAP'});
+    expect(list).toHaveBeenCalledTimes(2);
 });
 it('reads a running Session summary without waiting for its business Effect or opening another execution', async () => {
     const {runtime, id} = await fixture(), kernel = runtime.kernel.kernel, entered = deferred<void>(), finish = deferred<number>();

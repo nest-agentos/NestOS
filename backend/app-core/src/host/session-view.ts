@@ -12,10 +12,11 @@ export async function openSessionView(services: LocalApplicationServices, sessio
     const managed = isSuperadminSessionFolder(manifest.folder), management = managed ? services.superadmin : undefined;
     if (scope === 'superadmin' && !managed) throw new FSError('ENOENT', 'Management session is unavailable');
     if (managed && !management) throw new FSError('EACCES', 'Superadmin session is unavailable');
-    const [, capabilities] = await Promise.all([management?.openSession(sessionId), management?.capabilities()]);
+    const [, capabilities] = management ? await measure('management.authorize',
+        () => Promise.all([management.openSession(sessionId), management.capabilities()])) : [];
     const [project, fixed] = await Promise.all([
         measure('project.resolve', async () => services.projects?.forFolder(manifest.folder)),
-        measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
+        managed ? undefined : measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
         measure('execution.prepare', async () => services.prepareSession?.(sessionId)),
     ]);
     const conversation = await measure('conversation.acquire', async () => services.acquireConversation?.(sessionId));
@@ -49,8 +50,9 @@ function activationLease(services: LocalApplicationServices, sessionId: string, 
     return {
         activate: async branch => {
             if (closed) throw new FSError('EIO', 'Session view is closed');
-            await authorize?.();
-            const pending = sessionOpenMetrics(sessionId, randomUUID())('editor.activate', () => activateSession(services, sessionId, branch)); activations.add(pending);
+            const measure = sessionOpenMetrics(sessionId, randomUUID());
+            if (authorize) await measure('editor.authorize', authorize);
+            const pending = measure('editor.activate', () => activateSession(services, sessionId, branch)); activations.add(pending);
             try {
                 const initial = await pending;
                 if (closed) throw new FSError('EIO', 'Session view is closed');
