@@ -121,7 +121,7 @@ export class SessionExecution {
         try {await action(); trace(stage, context.operationId, started); void this.refresh(); return {operationId: context.operationId, status: 'accepted'};}
         catch (error) {trace(stage, context.operationId, started, error); throw error;}
     }
-    setActive(active: boolean): void {this.active = active; clearTimeout(this.timer); if (active) void this.refresh();}
+    setActive(active: boolean): void {if (this.active === active) return; this.active = active; clearTimeout(this.timer); if (active) void this.refresh();}
     dispose(): void {this.closed = true; clearTimeout(this.timer); this.tasks = [];}
 }
 function samePending(left: TaskRecord['interactions'], right: TaskRecord['interactions']): boolean {

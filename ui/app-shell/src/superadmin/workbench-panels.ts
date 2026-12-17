@@ -127,12 +127,23 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         if (host.hidden || host.inert || isActive?.() === false) dialog.dismiss();
     });
     visibility.observe(host, {attributes:true, attributeFilter:['hidden','inert']});
-    const stop = options.observe?.(listen) ?? options.port.onChange(listen,undefined,sessionId ?? undefined);
-    progress?.start();
-    blackboard?.start();
-    if (initial) renderAll(records);
-    else void refresh.flush();
-    return {upsert, close: () => {closed = true; visibility.disconnect(); dialog.dismiss(); void refresh.close(); stop(); release(); progress?.close(); blackboard?.close(); dock.remove();}};
+    let stop: (() => void) | undefined;
+    const startAuxiliary = () => {
+        if (closed) return;
+        stop = options.observe?.(listen) ?? options.port.onChange(listen,undefined,sessionId ?? undefined);
+        progress?.start();
+        blackboard?.start();
+        if (!initial) void refresh.flush();
+    };
+    let deferTimer: ReturnType<typeof setTimeout> | undefined;
+    if (initial) {
+        renderAll(records);
+        startAuxiliary();
+    } else {
+        // Defer secondary superadmin panels so the primary session editor renders without API contention.
+        deferTimer = setTimeout(startAuxiliary, 150);
+    }
+    return {upsert, close: () => {closed = true; clearTimeout(deferTimer); visibility.disconnect(); dialog.dismiss(); void refresh.close(); stop?.(); release(); progress?.close(); blackboard?.close(); dock.remove();}};
 }
 
 async function requestDecisionReview(port: SuperadminPort, record: PendingConfirmationRecord, records: readonly PendingConfirmationRecord[], allowed: boolean) {

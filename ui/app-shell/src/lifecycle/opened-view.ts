@@ -15,6 +15,7 @@ export class OpenedViewProjection {
     private flushConnections?: () => void;
     private prepared?: WorkbenchView;
     private recovery?: SessionPresentationState['taskAttachment'];
+    private hasRecovery = false;
     private flows?: SessionPresentationState['flowInvocations'];
     private skills?: SessionPresentationState['skills'];
     readonly services: ApplicationServices;
@@ -22,7 +23,7 @@ export class OpenedViewProjection {
     readonly opening?: OpenedApplicationView['conversationWorkbench'];
     constructor(private readonly view: OpenedApplicationView, services: ApplicationServices, backend: ApplicationBackend) {
         this.cursor = view.cursor;
-        this.recovery = view.initial?.taskAttachment; this.flows = view.initial?.flowInvocations; this.skills = view.initial?.skills;
+        this.recovery = view.initial?.taskAttachment; this.hasRecovery = Boolean(view.initial && 'taskAttachment' in view.initial && view.initial.taskAttachment !== undefined); this.flows = view.initial?.flowInvocations; this.skills = view.initial?.skills;
         this.services = this.bindServices(services);
         this.prepared = view.conversationWorkbench ? undefined : this.bindWorkbench(view.workbench);
         const opening = view.conversationWorkbench;
@@ -34,9 +35,10 @@ export class OpenedViewProjection {
             workbenchView: settings => {const ready = this.prepared; this.prepared = undefined; return ready ? Promise.resolve(ready) : backend.workbenchView(settings);},
             taskAttachment: async (id, key) => {
                 const matches = id === view.initial?.sessionId && key === view.taskAttachmentKey;
-                const ready = matches ? this.recovery : undefined;
-                if (matches) this.recovery = undefined;
-                return ready ?? backend.taskAttachment(id, key);
+                const hit = matches && this.hasRecovery && this.recovery !== undefined;
+                const ready = hit ? this.recovery! : undefined;
+                if (matches) {this.recovery = undefined; this.hasRecovery = false;}
+                return ready !== undefined ? ready : backend.taskAttachment(id, key);
             },
         });
     }
@@ -76,7 +78,7 @@ export class OpenedViewProjection {
         this.cursor = event.sequence;
         const currentKernel = event.topic === 'kernel' && event.value.sessionId === this.view.initial?.sessionId;
         const currentRepository = event.topic === 'repository' && (!event.value?.sessionId || event.value.sessionId === this.view.initial?.sessionId);
-        if (currentKernel || event.topic === 'session') this.recovery = undefined;
+        if (currentKernel || event.topic === 'session') {this.recovery = undefined; this.hasRecovery = false;}
         if (currentKernel || currentRepository) this.flows = undefined;
         if (event.topic === 'skills' || event.topic === 'agents') this.skills = undefined;
         if (this.hydrating) {
