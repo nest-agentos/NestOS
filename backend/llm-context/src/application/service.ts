@@ -1,3 +1,4 @@
+import {projectPages} from './read-page';
 import type { ChatMessage } from '../domain/message';
 import type {
     ContextPrepareInput, ContextRequestSnapshot, ContextServicePorts, IContextService,
@@ -47,8 +48,7 @@ async function buildSnapshot(ports: ContextServicePorts, input: ContextPrepareIn
     const projection = await boundToolBatch(ports, input);
     const messages = mergeMessages(previous?.request.messages ?? [], projection.messages);
     if (!previous) pinObjective(messages);
-    const selection = engine.select(messages, input.request, input.notes
-        ? { ...input.policy, maxMessages: 1, keepRecent: 1, strategy: 'checkpoint-reset' } : input.policy);
+    const selection = selectWindow(engine, input, messages, previous?.notes, !!ports.summarize);
     const notes = await resolveNotes(ports, input, previous, selection.removed, history);
     if (notes) applyNotes(engine, input, selection, notes);
     const request = { ...input.request, messages: selection.messages };
@@ -65,6 +65,42 @@ async function buildSnapshot(ports: ContextServicePorts, input: ContextPrepareIn
         request, digest: await sha256Hex(JSON.stringify(request)), explanation: selection.explanation };
 }
 
+type Engine = NonNullable<ContextServicePorts['engine']>;
+
+function selectWindow(engine: Engine, input: ContextPrepareInput, messages: ChatMessage[],
+    notes: WorkingNotes | null | undefined, canSummarize: boolean) {
+    const {policy, request} = input;
+    if (input.notes) return engine.select(messages, request, {...policy, maxMessages: 1, keepRecent: 1, strategy: 'checkpoint-reset'});
+    const selection = engine.select(messages, request, policy);
+    if (!notes && !selection.removed.length) return selection;
+    const measured = notes ? insertNotes(selection.messages, notes) : selection.messages;
+    const budget = measureContext(engine, {...request, messages: measured}, policy);
+    const overflow = budget.inputTokens > budget.maxInputTokens;
+    const summarize = canSummarize && (!policy?.strategy || policy.strategy === 'summary-tail');
+    if (!overflow && (!selection.removed.length || !summarize)) return selection;
+    const reserve = summarize ? (policy?.summaryTokens ?? 1024) * 4 + 256
+        : budget.inputTokens - selection.explanation.inputTokens;
+    const available = budget.maxInputTokens - reserve;
+    // Leave room for the next exchange only when rotating an overflowing window.
+    const headroom = summarize ? Math.floor(budget.maxInputTokens / 4) : 0;
+    const targets = [available - headroom, available];
+    return fitWindow(engine, input, messages, selection, targets);
+}
+
+function fitWindow(engine: Engine, input: ContextPrepareInput, messages: ChatMessage[],
+    selection: ReturnType<Engine['select']>, targets: number[]) {
+    for (const maxInputTokens of new Set(targets)) {
+        if (maxInputTokens < 1) continue;
+        if (selection.explanation.inputTokens <= maxInputTokens) break;
+        try {
+            return engine.select(messages, input.request, {maxMessages: messages.length || 1, ...input.policy, maxInputTokens});
+        } catch (error) {
+            if (!(error instanceof ContextError) || error.code !== 'CONTEXT_REQUIRED_INPUT_TOO_LARGE') throw error;
+        }
+    }
+    return selection;
+}
+
 async function boundToolBatch(ports: ContextServicePorts, input: ContextPrepareInput) {
     const refs: NonNullable<ContextRequestSnapshot['toolOutputRefs']> = [];
     const results = input.messages.filter(message => message.role === 'tool' && typeof message.content === 'string');
@@ -72,22 +108,31 @@ async function boundToolBatch(ports: ContextServicePorts, input: ContextPrepareI
     if (!results.length || !Array.isArray(tools) || !tools.some(tool => tool.function?.name === 'context_read')) {
         return {messages: input.messages, refs};
     }
-    const encoder = new TextEncoder();
-    const bytes = results.reduce((total, message) => total + encoder.encode(JSON.stringify(message.content)).length, 0);
     const budget = measureContext(ports.engine!, {...input.request, messages: input.messages}, input.policy);
-    const limit = Math.floor(Math.min(12_288, budget.maxInputTokens / 4));
-    if (bytes <= limit && budget.inputTokens <= budget.maxInputTokens) return {messages: input.messages, refs};
+    const limit = Math.floor(budget.maxInputTokens / 4);
+    const messages = projectPages(input.messages, Math.floor(limit / results.length));
+    const projected = messages.filter(message => message.role === 'tool' && typeof message.content === 'string');
+    const encoder = new TextEncoder();
+    const bytes = projected.reduce((total, message) => total + encoder.encode(JSON.stringify(message.content)).length, 0);
+    const size = messages === input.messages ? budget : measureContext(ports.engine!, {...input.request, messages}, input.policy);
+    if (bytes <= limit && size.inputTokens <= size.maxInputTokens) return {messages, refs};
+    return boundResults(ports, messages, projected, limit);
+}
+
+async function boundResults(ports: ContextServicePorts, messages: ChatMessage[], results: ChatMessage[], limit: number) {
+    const refs: NonNullable<ContextRequestSnapshot['toolOutputRefs']> = [];
+    const encoder = new TextEncoder();
     const perResult = Math.floor(limit / results.length / 2);
-    if (perResult < 512) return storeToolBatch(ports, input.messages, results);
+    if (perResult < 512) return storeToolBatch(ports, messages, results);
     const replacements = await Promise.all(results.map(async message => {
         const result = await admitOutput(ports, message.content as string, perResult);
         return {message, result};
     }));
     const projectedBytes = replacements.reduce((total, {result}) => total + encoder.encode(JSON.stringify(result.output)).length, 0);
-    if (projectedBytes > limit) return storeToolBatch(ports, input.messages, results);
+    if (projectedBytes > limit) return storeToolBatch(ports, messages, results);
     const byMessage = new Map(replacements.map(({message, result}) => [message, result]));
     for (const {result} of replacements) if (result.contentRef) refs.push(result.contentRef);
-    return {messages: input.messages.map(message => {
+    return {messages: messages.map(message => {
         const result = byMessage.get(message);
         return result?.contentRef ? {...message, content: result.output} : message;
     }), refs};
@@ -141,12 +186,12 @@ async function resolveNotes(ports: ContextServicePorts, input: ContextPrepareInp
         return notes;
     }
     if (!removed.length) return previous?.notes ?? null;
-    if (input.policy?.strategy !== 'summary-tail') return previous?.notes ?? null;
+    if (input.policy?.strategy === 'prune' || (!input.policy?.strategy && !ports.summarize)) return previous?.notes ?? null;
     if (!ports.summarize) throw new ContextError('CONTEXT_SUMMARIZER_UNAVAILABLE', 'No context summarizer is configured');
-    const tokens = input.policy.summaryTokens ?? 1024;
+    const tokens = input.policy?.summaryTokens ?? 1024;
     requirePositive(tokens);
     const sources: ChatMessage[] = previous?.notes ? [{ role: 'user', content: previous.notes.text }, ...removed] : removed;
-    const budget = measureContext(ports.engine!, { ...input.request, messages: sources }, input.policy);
+    const budget = measureContext(ports.engine!, { messages: sources }, input.policy);
     if (budget.inputTokens > budget.maxInputTokens) {
         throw new ContextError('CONTEXT_REQUIRED_INPUT_TOO_LARGE', 'Summary source exceeds the input budget; checkpoint notes are required');
     }

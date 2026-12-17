@@ -219,7 +219,7 @@ function fiftyMailFixture(failOnce?:string) {
         groups.push(evidence);
         counts.peak=Math.max(counts.peak,++counts.active);
         await new Promise(resolve=>setTimeout(resolve,220));counts.active--;
-        return completion(request,'Batch findings '+evidence[0]?.slice(6));
+        return completion(request,'Batch findings '+evidence[0]?.slice(6)+' '+ '证据🙂'.repeat(160)+'x'.repeat(740)+' END');
     }
     return {gmail,groups,child,trashed,counts,changed};
 }
@@ -266,6 +266,8 @@ it('delegates the frozen fifty to five isolated child sessions before confirmati
         for(const group of report.groups) {
             expect((await run.runtime.sessionRepository.getManifest(group.childSessionId)).parentSessionId).toBe(sessionId);
             expect(group.summary).toContain('Batch findings');
+            expect(group.summary.endsWith(' END')).toBe(true);
+            expect(group.summaryTruncated).toBe(false);
         }
     } finally {await run.close();}
 },35000);

@@ -88,7 +88,7 @@ export async function inspectBatch(store:ReadBatch,batchId:string,owner:string,s
 function checkGroup(group:Group,record:Group) {
     if(record.shardDigest!==group.shardDigest||record.index!==group.index||record.offset!==group.offset||record.count!==group.count)
         throw fail('SESSION_BATCH_MEMBERS_CHANGED');
-    if(record.summary!==undefined&&(typeof record.summary!=='string'||Array.from(record.summary).length>900))
+    if(record.summary!==undefined&&typeof record.summary!=='string')
         throw fail('SESSION_BATCH_RESULT_INVALID');
     const refs=record.conflicts?.map(c=>c.index)??[];
     if(new Set(refs).size!==refs.length||refs.some(i=>!Number.isInteger(i)||i<group.offset||i>=group.offset+group.count))
@@ -166,9 +166,8 @@ async function observeGroup({group,call}:Admission,signal:AbortSignal):Promise<G
     if(!call)return group;
     let result:Group;
     try {
-        const text=await call.read(signal);
-        const summary=Array.from(text).slice(0,900).join('');
-        result={...group,state:'completed',summary,summaryTruncated:text.length>summary.length};
+        const summary=await call.read(signal);
+        result={...group,state:'completed',summary,summaryTruncated:false};
     } catch(error) {
         signal.throwIfAborted();
         result={...group,state:'unknown',code:codeOf(error)};
@@ -191,7 +190,7 @@ async function commitGroup(run:Run,result:Group,started:number) {
     checkGroup(result,saved);
     await run.update(saved);
     log.info('session.batch.group',{operation:'session.batch',operationId:plan.batchId,sessionId:plan.sessionId,
-        childSessionId:saved.childSessionId,stage:'settled',index,result:saved.state,code:saved.code,durationMs:Date.now()-started});
+        childSessionId:saved.childSessionId,summaryChars:saved.summary?.length,stage:'settled',index,result:saved.state,code:saved.code,durationMs:Date.now()-started});
 }
 
 /** MCP has no parent observation lease. Refill each slot as soon as its own receipt is durable. */

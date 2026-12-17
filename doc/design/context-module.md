@@ -412,7 +412,7 @@ Agent/Chat v2 使用 `context.prepare@1` 与 `llm.chat@2`，head/receipt 写集�
 - 使用既有 ChatMessage 作为中立 DTO，没有引入第 5 节完整 ContextItem/provenance 或 provider codec 层。初始规则/目标固定，Skill 规则每轮重建；memory/artifact/notes 使用引用材料身份。
 - 使用完整请求 JSON 的 UTF-8 字节估算预算，可替换 engine；未实现 provider tokenizer、多模态准确计量及自动模型窗口推导。
 - 历史为不可变 linked segments，Notes 保存在请求快照中；没有独立 notes 编辑/搜索索引服务。检索为有界文本扫描，工具面合并为三个工具。
-- 默认 prune；显式 summary-tail/checkpoint-reset 已接入。摘要在可取消的 prepare Effect 内完成，不单独设摘要 Effect；prepare 结果落盘后恢复不重复摘要，结果落盘前中断可能重新摘要并产生额外费用。
+- 有摘要端口时默认按需 summary-tail，无端口时默认 prune。显式策略优先。摘要在可取消的 prepare Effect 内完成，不单独设摘要 Effect；prepare 结果落盘后恢复不重复摘要，结果落盘前中断可能重新摘要并产生额外费用。
 - 默认自动回收终态且 Effect 清理确认 Task 中超过保留期的不可达新内容；已引用历史与旧文件继续保留。没有活跃 Task 发布租约 GC、native compaction、跨 Task/Session fork 或旧 context.seq 数据迁移。旧 Kernel 通用 Context API 继续兼容，新 Context 不使用该 head。
 - 只移出不断累积的工作 messages 与大工具正文；最初 Task input、当前批次、Effect 小元数据和已保存历史仍占空间，不能声称消除了全部写放大。
 

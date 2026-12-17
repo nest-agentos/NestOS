@@ -93,7 +93,7 @@ export class ContextToolEffect implements EffectAdapter<ContextToolRequest, Tool
         const started = Date.now();
         const service = await this.resolve(context);
         try {
-            const result = await invokeContextTool(service, context.taskId, request.toolId, request.args);
+            const result = await invokeContextTool(service, context.taskId, request.toolId, request.args, request.maxOutputBytes);
             const bounded = await service.admitOutput(result.output, request.maxOutputBytes);
             context.abortSignal.throwIfAborted();
             return { toolId: request.toolId, success: true, durationMs: Date.now() - started, ...result, ...bounded };

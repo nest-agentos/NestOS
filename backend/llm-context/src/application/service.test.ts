@@ -111,6 +111,59 @@ describe('durable context', () => {
         expect(await f.content.read(snapshot.history)).toContain(outputs[0].content);
     });
 
+    it('summarizes only on overflow and retains the complete latest exchange', async () => {
+        const f = fixture(), service = f.service();
+        const first = await service.prepare({...initial, messages: [...initial.messages, {role: 'assistant', content: 'old'.repeat(3200)}]});
+        f.commit(first);
+        expect((await service.request(first.cursor)).notes).toBeNull();
+        const next: ContextPrepareInput = {...initial, previous: first.cursor, operationId: 'auto',
+            policy: {maxMessages: 100, maxInputTokens: 11000}, messages: [
+                {role: 'assistant', content: '', tool_calls: [{id: 'a', type: 'function', function: {name: 'read', arguments: '{}'}}]},
+                {role: 'tool', tool_call_id: 'a', content: 'new'.repeat(600)}]};
+        const auto = await service.prepare(next);
+        expect(auto.explanation.strategy).toBe('summary-tail');
+        const snapshot = await service.request(auto.cursor);
+        expect(snapshot.notes?.revision).toBe(1);
+        expect(snapshot.request.messages.slice(-2)).toEqual(next.messages);
+        expect(snapshot.request.messages.some(m => m.content === 'Original goal')).toBe(true);
+        const manual = await service.prepare({...next, operationId: 'manual', policy: {...next.policy!, strategy: 'prune'}});
+        expect(manual.explanation.strategy).toBe('prune');
+        expect((await service.request(manual.cursor)).notes).toBeNull();
+    });
+
+    it('leaves room after automatic compaction so the next exchange needs no second summary', async () => {
+        const f = fixture(), service = f.service();
+        let previous: PreparedContext['cursor'] | undefined;
+        const rotations = [];
+        for (let i = 0; i < 9; i++) {
+            const step: PreparedContext = await service.prepare({...initial, previous, operationId: String(i),
+                policy: {maxMessages: 100, maxInputTokens: 16000, summaryTokens: 100},
+                messages: [...(i ? [] : initial.messages), {role: 'assistant', content: 'x'.repeat(2000)}]});
+            f.commit(step);
+            previous = step.cursor;
+            if (step.explanation.strategy === 'summary-tail') rotations.push(i);
+        }
+        expect(rotations).toEqual([7]);
+    });
+
+    it('projects parallel reads as raw text with an offset into each original, without nested references', async () => {
+        const f = fixture(), service = f.service(), names = ['a','b','c','d'];
+        const text = JSON.stringify({data: '邮件🙂'.repeat(1000)});
+        const output = JSON.stringify({text, nextOffset: null});
+        const messages: ContextPrepareInput['messages'] = [...initial.messages, {role: 'assistant', content: '',
+            tool_calls: names.map(id => ({id, type: 'function', function: {name: 'context_read', arguments: '{"offset":20}'}}))},
+            ...names.map(id => ({role: 'tool' as const, tool_call_id: id, content: output}))];
+        const result = await service.prepare({...initial, messages, request: {tools: [{function: {name: 'context_read'}}]}});
+        const snapshot = await service.request(result.cursor);
+        expect(snapshot.toolOutputRefs).toBeUndefined();
+        for (const message of snapshot.request.messages.slice(-4)) {
+            const [,offset,body] = /^\[context_read nextOffset=(\d+)\]\n(.*)$/.exec(String(message.content))!;
+            expect(body).toBe(text.slice(0, Number(offset) - 20));
+            expect(body.startsWith('{"data":')).toBe(true);
+        }
+        expect(JSON.parse(await f.content.read(snapshot.history)).messages.at(-1).content).toBe(output);
+    });
+
     it('archives a large final answer without making it the next model request', async () => {
         const f = fixture(); const first = await f.service().prepare(initial); f.commit(first);
         const final = await f.service().prepare({ ...initial, previous: first.cursor, operationId: 'final', archiveOnly: true,

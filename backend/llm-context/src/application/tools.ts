@@ -1,3 +1,5 @@
+import {MissingContextContent} from '../content/store';
+import {encodePage} from './read-page';
 import type { ToolDefinition } from '../domain/message';
 import type { ContentRef, IContextService, WorkingNotes } from '../domain/durable';
 import { ContextError } from '../window/engine';
@@ -14,7 +16,7 @@ export function contextToolDefinitions(): ToolDefinition[] {
         tool('context_history', 'List recent task history or search it. Results are bounded. Pass the returned cursor unchanged to continue.', {
             query: { type: 'string' }, cursor: { type: 'object' }, limit: { type: 'integer', minimum: 1, maximum: 100 },
         }),
-        tool('context_read', 'Read a bounded portion of stored output using the complete content reference printed in a truncation notice. Session attachment links and file paths are unsupported.', {
+        tool('context_read', 'Read a bounded portion of stored output using the complete content reference printed in a truncation notice. Continue with the same ref and nextOffset only when needed. Stop at null. No attachment links or paths.', {
             ref: contentRefSchema, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 32768 },
         }, ['ref']),
         tool('context_checkpoint', 'Propose working notes for a new context window. Include progress, unresolved issues and next actions. This never completes the task or authorizes tools.', {
@@ -27,10 +29,20 @@ function tool(name: string, description: string, properties: Record<string, unkn
     return { type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } };
 }
 
-export async function invokeContextTool(service: IContextService, contextId: string, name: string, args: Record<string, unknown>) {
+export async function invokeContextTool(service: IContextService, contextId: string, name: string, args: Record<string, unknown>, maxBytes = 16_384) {
     const ref = name === 'context_read' ? parseContentRef(args.ref) : undefined;
+    if (ref) {
+        const offset = (args.offset ?? 0) as number;
+        const page = await service.read(ref, offset, args.limit as number).catch(async error => {
+            if (!(error instanceof MissingContextContent)) throw error;
+            const snapshot = await service.inspect(contextId);
+            if (snapshot && JSON.stringify(snapshot).includes(ref.id)) throw error;
+            throw new ContextError('CONTEXT_INVALID_REFERENCE',
+                'Unknown output reference. Do not guess or retry it. Use available evidence and report any gaps.');
+        });
+        return {output: encodePage(page, offset, maxBytes)};
+    }
     const current = await service.inspect(contextId);
-    if (ref) return { output: JSON.stringify(await service.read(ref, args.offset as number, args.limit as number)) };
     if (name === 'context_history') return { output: JSON.stringify({ revision: current?.revision, ...await service.history(contextId, args) }) };
     if (name !== 'context_checkpoint') throw new ContextError('CONTEXT_UNKNOWN_TOOL', 'Unknown context tool');
     if (!current || args.revision !== current.revision || typeof args.text !== 'string' || !args.text.trim()

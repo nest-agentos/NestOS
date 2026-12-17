@@ -69,7 +69,7 @@ const contextCompaction = {
 };
 ```
 
-默认使用 prune。保留 system/developer、最初用户目标、最新用户消息、最后消息及完整工具调用组；消息数上限因此是软限制。预算覆盖请求 JSON 与工具 schema，默认以 UTF-8 字节保守估算文本 token，`estimated=true`；不替代 provider tokenizer 或图片/音频计费。`IContextEngine` 可由宿主替换。必需内容超限则失败，不静默丢掉规则或目标。
+宿主提供摘要服务时，窗口超限默认使用 summary-tail，未超限不请求摘要。未提供摘要服务时默认使用 prune。显式指定的策略优先。自动摘要在窗口满时尽量为下一轮留出四分之一的输入预算，若目标和最新工具组需要更多空间则优先保留这些必需消息。保留 system/developer、最初用户目标、最新用户消息、最后消息及完整工具调用组；消息数上限因此是软限制。预算覆盖请求 JSON 与工具 schema，默认以 UTF-8 字节保守估算文本 token，`estimated=true`；不替代 provider tokenizer 或图片/音频计费。`IContextEngine` 可由宿主替换。必需内容超限则失败，不静默丢掉规则或目标。
 
 summary-tail 通过注入端口生成有界笔记；摘要源和请求也检查预算。checkpoint-reset 要求笔记基于当前 revision、版本连续且 evidence 可读取；没有有效笔记就失败。Notes 作为派生观察插入 user 消息，不能改变执行权限。模型显式 checkpoint 即使未超限也会生效。Skill 规则每轮从持久 Skill 状态重建，其他初始规则固定在接受的请求中。
 
@@ -84,7 +84,7 @@ v2 Agent 有工具授权时增加三个内建工具：
 | 工具 | 行为 |
 |---|---|
 | `context_history` | 有界历史分页与文本搜索，返回当前 revision 和续页 cursor |
-| `context_read` | 按截断提示中的完整 ref 分段读取，offset 和 limit 分别为字符串位置和字符数。传入附件链接或其他格式错误的引用返回可恢复错误，模型可继续当前轮 |
+| `context_read` | 按截断提示中的完整 ref 分段读取，模型直接看到原文片段和 nextOffset，沿用原 ref 翻页，null 表示结束。未知引用提示停止重试，已知内容损坏仍报错。offset 和 limit 分别为字符串位置和字符数。传入附件链接或其他格式错误的引用返回可恢复错误，模型可继续当前轮 |
 | `context_checkpoint` | 提交工作笔记提案，在整个工具批次完成后应用 |
 
 `tool.call@2` 在工具驱动原有截断前注入宿主 `admitOutput` 回调，先发布完整模型可读文本，再生成头尾预览与引用。未注入回调的旧工具调用保持旧限制。工具自身或远端服务已经截断的内容无法还原。工具外部效果未知时仍返回 indeterminate，不能因为需要补存输出而自动重做副作用。

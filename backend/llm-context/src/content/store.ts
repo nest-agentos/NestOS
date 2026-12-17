@@ -25,8 +25,11 @@ export function createContextContentStore(port: ImmutableContentPort): IContextC
     };
 }
 
+export class MissingContextContent extends ContextError {}
+
 async function verifyContent(ref: ContentRef, content: string | null): Promise<string> {
-    if (content === null || await sha256Hex(content) !== ref.sha256
+    if (content === null) throw new MissingContextContent('CONTEXT_CONTENT_UNAVAILABLE', `Context content missing or corrupt: ${ref.id}`);
+    if (await sha256Hex(content) !== ref.sha256
         || new TextEncoder().encode(content).length !== ref.bytes) {
         throw new ContextError('CONTEXT_CONTENT_UNAVAILABLE', `Context content missing or corrupt: ${ref.id}`);
     }

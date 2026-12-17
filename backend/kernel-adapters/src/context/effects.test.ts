@@ -76,6 +76,16 @@ describe('durable context effects', () => {
         const ref = await f.content.publish('stored evidence', 'text/plain');
         await expect(effect.execute({...request, args: {ref, limit: 6}}, context))
             .resolves.toMatchObject({success: true, output: '{"text":"stored","nextOffset":6}'});
+        const missing = {...ref, id: 'a'.repeat(64), sha256: 'a'.repeat(64)};
+        await expect(effect.execute({...request, args: {ref: missing}}, context))
+            .resolves.toMatchObject({success: false, recoverable: true, errorCode: 'CONTEXT_INVALID_REFERENCE'});
+        const source = '材料🙂'.repeat(3000);
+        const large = await f.content.publish(source);
+        const result = await effect.execute({...request, args: {ref: large, offset: 4}, maxOutputBytes: 1024}, context);
+        const page = JSON.parse(result.output);
+        expect(page.text).toBe(source.slice(4, page.nextOffset));
+        expect(page.nextOffset).toBeGreaterThan(4);
+        expect(result.contentRef).toBeUndefined();
         f.blobs.set(ref.id, 'tampered content');
         await expect(effect.execute({...request, args: {ref}}, context)).rejects.toThrow('missing or corrupt');
     });
