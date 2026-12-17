@@ -52,7 +52,7 @@ it('opens a cold Session with read-only files when its node cannot enforce proce
 it('releases a late file lease if the client closes while preparation is in flight', async () => {
     let resolve!: (owner: FileSystemContextOwner) => void;
     const release = vi.fn(async () => {});
-    const services = { sessionRepository: { getManifest: async () => ({ id: 's' }) },
+    const services = { kernel: {kernel: {}}, sessionRepository: { getManifest: async () => ({ id: 's' }) },
         sessionFiles: { acquireFiles: () => new Promise<FileSystemContextOwner>(done => { resolve = done; }) } } as unknown as LocalApplicationServices;
     const scope = new ViewScope(), backend = bindApplicationBackend(services, {}, scope);
     const client = { backend, close: () => scope.close() };
@@ -64,7 +64,7 @@ it('releases a late file lease if the client closes while preparation is in flig
 it('does not acquire files when preparing a missing Session fails', async () => {
     const acquireFiles = vi.fn(), execute = vi.fn();
     const scope = new ViewScope();
-    const backend = bindApplicationBackend({ sessionRepository: { getManifest: async () => { throw new Error('missing'); } },
+    const backend = bindApplicationBackend({ kernel: {kernel: {}}, sessionRepository: { getManifest: async () => { throw new Error('missing'); } },
         sessionFiles: { acquireFiles }, commandBus: { execute } } as unknown as LocalApplicationServices, {}, scope);
     const client = { backend, close: () => scope.close() };
     await expect(client.backend.openSessionView('s')).rejects.toThrow('missing');
