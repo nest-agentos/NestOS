@@ -1,4 +1,6 @@
 import { t } from '@nestos/common';
+import { conversationResourcePath, projectConversationsPath } from '@nestos/app-contracts';
+import { SUPERADMIN_PROJECT_ID } from '@nestos/app-contracts/superadmin';
 import { afterEach, expect, it, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 import { IndexedDBBackend } from '@nestos/vfsdriver-indexeddb';
@@ -259,13 +261,17 @@ it('restores the default project after reopening persistent storage', async () =
     const backend = new IndexedDBBackend({ dbName });
     const first = await createApplicationRuntime({ backend, ownerKind: 'web' });
     const project = (await first.projects.current())!;
+    const original = (await first.projects.list()).map(row => row.project);
     const id = await first.sessionRepository.createSession('Remember me');
     const owner = await first.projects.openFiles(project.path);
     await owner.fs.driver.createFile({ parentPath: '/', name: 'remember.md', content: 'persisted' });
     await owner.dispose(); await first.dispose();
     const second = await setup(new IndexedDBBackend({ dbName }));
     expect((await second.projects.current())?.project).toEqual(project.project);
-    expect((await second.projects.list()).length).toBe(1);
+    const restored = await second.projects.list();
+    expect(restored.map(row => row.project.id).sort()).toEqual([project.project.id, SUPERADMIN_PROJECT_ID].sort());
+    expect(new Set(restored.map(row => row.project))).toEqual(new Set(original));
+    expect(restored.find(row => row.project.id === SUPERADMIN_PROJECT_ID)?.protected).toBe(true);
     expect((await second.sessionRepository.getManifest(id)).folder).toBe(project.path + '/@sessions');
     expect(await readSession(second, id, 'remember.md')).toBe('persisted');
 });
@@ -579,6 +585,7 @@ it('recovers an old data directory and its conversation during IndexedDB applica
 it('projects an empty Sessions section when a discovered project has no organization record', async () => {
     const runtime = await setup(), project = await runtime.projects.create('learn');
     const section = project.path + '/@sessions', route = folderBrowserPath(section);
+    const recent = projectConversationsPath(project.path, {recent: true});
     await runtime.sessionRepository.deleteFolder(section);
     const writes = vi.spyOn(runtime.sessionRepository, 'createFolder');
     try {
@@ -587,7 +594,7 @@ it('projects an empty Sessions section when a discovered project has no organiza
             expect.objectContaining({ name: '@sessions', parentPath: project.path }),
         ]);
         const listing = await runtime.browser.fs.driver.getChildren(folderBrowserPath(project.path));
-        expect(listing.some(node => node.metadata.navigationTransparent === true)).toBe(true);
+        expect(listing.find(node => node.path === recent)?.metadata.navigationTransparent).toBe(true);
         expect((await runtime.browser.fs.driver.getNode(route))?.type).toBe('directory');
         expect(await runtime.browser.fs.driver.getChildren(route)).toEqual([]);
         expect((await runtime.sessionRepository.listFolders()).some(folder => folder.path === section)).toBe(false);
@@ -596,7 +603,11 @@ it('projects an empty Sessions section when a discovered project has no organiza
         expect((await runtime.projects.sessions.navigation()).folders.filter(folder => folder.path === section)).toHaveLength(1);
         runtime.browser.invalidateNavigation();
         const id = await runtime.sessionRepository.createSession('First', section);
-        expect((await runtime.browser.fs.driver.getChildren(route)).map(node => node.path)).toContain(route + '/' + id);
+        expect(await runtime.browser.fs.driver.getChildren(route)).toEqual([]);
+        for (const directory of [recent, projectConversationsPath(project.path)]) {
+            const rows = await runtime.browser.fs.driver.getChildren(directory);
+            expect(rows.filter(row => conversationResourcePath(row.path) === route + '/' + id)).toHaveLength(1);
+        }
     } finally { writes.mockRestore(); }
 });
 
