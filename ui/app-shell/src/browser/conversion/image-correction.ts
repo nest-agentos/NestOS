@@ -59,7 +59,7 @@ export async function correctImage(file:Blob,name:string,current:Correction=orig
 }
 
 async function editPage(source:ImageSource,processor:ImageProcessor,current:Correction,signal:AbortSignal){
-    const {createImageEditor}=await import('@nestos/image-parser/ui');
+    const [{createImageEditor}]=await Promise.all([import('@nestos/image-parser/ui'),import('@nestos/image-parser/style.css')]);
     signal.throwIfAborted();
     const {dialog,mount,status,footer}=scanDialog();
     let resize=current.resize;

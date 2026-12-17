@@ -32,7 +32,7 @@ function bindActions({dialog, host, error, cancel, apply, done}: ReturnType<type
 }
 /** The host owns modal focus and durable handoff; the library owns only its panel. */
 export async function openImageDialog(options: Options): Promise<void> {
-    const {createImageEditor} = await import('@nestos/image-parser/ui'); options.signal.throwIfAborted();
+    const [{createImageEditor}] = await Promise.all([import('@nestos/image-parser/ui'), import('@nestos/image-parser/style.css')]); options.signal.throwIfAborted();
     const {dialog, host, error, cancel, apply, done} = dialogElements(); document.body.append(dialog);
     const focus = document.activeElement as HTMLElement | null, task = new AbortController();
     let resize = options.resize, changed = false, settled = false;
