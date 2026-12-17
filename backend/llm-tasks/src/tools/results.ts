@@ -44,6 +44,10 @@ function complete(state: ToolState, index: number, result: ToolInvokeResult): Ke
         state.skillContexts.push(skill);
     }
     const actions = [outcome(state, index, result.success ? result.output : result.error ?? result.output, result.success)];
+    if (result.contentRef && state.context?.type === 'ready') {
+        const id = state.pendingCalls[index].id;
+        state.context = {...state.context, toolOutputs: {...state.context.toolOutputs, [id]: result.contentRef}};
+    }
     const results = { ...state.toolBatch.results, [index]: result.output };
     const end = state.toolBatch.end!;
     if (Object.keys(results).length < end - state.callIndex) {

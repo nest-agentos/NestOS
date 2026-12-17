@@ -16,7 +16,7 @@ export function contextToolDefinitions(): ToolDefinition[] {
         tool('context_history', 'List recent task history or search it. Results are bounded. Pass the returned cursor unchanged to continue.', {
             query: { type: 'string' }, cursor: { type: 'object' }, limit: { type: 'integer', minimum: 1, maximum: 100 },
         }),
-        tool('context_read', 'Read a bounded portion of stored output using the complete content reference printed in a truncation notice. Continue with the same ref and nextOffset only when needed. Stop at null. No attachment links or paths.', {
+        tool('context_read', 'Read a bounded portion of stored output using the complete content reference printed in a truncation notice. Continue with the same ref and nextOffset only when needed. Stop at null. Never reread a range already in view. No attachment links or paths.', {
             ref: contentRefSchema, offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: 32768 },
         }, ['ref']),
         tool('context_checkpoint', 'Propose working notes for a new context window. Include progress, unresolved issues and next actions. This never completes the task or authorizes tools.', {
@@ -29,7 +29,7 @@ function tool(name: string, description: string, properties: Record<string, unkn
     return { type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } };
 }
 
-export async function invokeContextTool(service: IContextService, contextId: string, name: string, args: Record<string, unknown>, maxBytes = 16_384) {
+export async function invokeContextTool(service: IContextService, contextId: string, name: string, args: Record<string, unknown>, maxBytes = Number.MAX_SAFE_INTEGER) {
     const ref = name === 'context_read' ? parseContentRef(args.ref) : undefined;
     if (ref) {
         const offset = (args.offset ?? 0) as number;
@@ -43,7 +43,10 @@ export async function invokeContextTool(service: IContextService, contextId: str
         return {output: encodePage(page, offset, maxBytes)};
     }
     const current = await service.inspect(contextId);
-    if (name === 'context_history') return { output: JSON.stringify({ revision: current?.revision, ...await service.history(contextId, args) }) };
+    if (name === 'context_history') {
+        const page = await service.history(contextId, {...args, maxBytes: Math.min(maxBytes, 8192)});
+        return {output: JSON.stringify({revision:current?.revision, ...page})};
+    }
     if (name !== 'context_checkpoint') throw new ContextError('CONTEXT_UNKNOWN_TOOL', 'Unknown context tool');
     if (!current || args.revision !== current.revision || typeof args.text !== 'string' || !args.text.trim()
         || new TextEncoder().encode(args.text).length > 8192) throw new ContextError('CONTEXT_CHECKPOINT_REQUIRED', 'Checkpoint requires current revision and bounded non-empty notes');

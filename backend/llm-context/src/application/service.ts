@@ -1,4 +1,4 @@
-import {projectPages} from './read-page';
+import {selectToolWindow} from './tool-window';
 import type { ChatMessage } from '../domain/message';
 import type {
     ContextPrepareInput, ContextRequestSnapshot, ContextServicePorts, IContextService,
@@ -15,7 +15,7 @@ export function createContextService(ports: ContextServicePorts): IContextServic
     const reader = createContextReader(ports);
     return { ...reader, request: cursor => loadRequest(ports, cursor),
         prepare: input => prepare(ports, input),
-        admitOutput: (output, maxBytes = 16_384) => admitOutput(ports, output, maxBytes) };
+        admitOutput: (output, maxBytes) => admitOutput(ports, output, maxBytes) };
 }
 
 async function prepare(ports: ContextServicePorts, input: ContextPrepareInput): Promise<PreparedContext> {
@@ -45,10 +45,12 @@ async function buildSnapshot(ports: ContextServicePorts, input: ContextPrepareIn
     previous: ContextRequestSnapshot | null, history: ContextRequestSnapshot['history']): Promise<ContextRequestSnapshot> {
     if (input.archiveOnly && previous) return { ...previous, history, revision: previous.revision + 1 };
     const engine = ports.engine ?? createContextEngine();
-    const projection = await boundToolBatch(ports, input);
-    const messages = mergeMessages(previous?.request.messages ?? [], projection.messages);
-    if (!previous) pinObjective(messages);
-    const selection = selectWindow(engine, input, messages, previous?.notes, !!ports.summarize);
+    const projection = await selectToolWindow(ports, input, incoming => {
+        const messages = mergeMessages(previous?.request.messages ?? [], incoming);
+        if (!previous) pinObjective(messages);
+        return selectWindow(engine, input, messages, previous?.notes, !!ports.summarize);
+    }, previous?.request.messages ?? []);
+    const {selection} = projection;
     const notes = await resolveNotes(ports, input, previous, selection.removed, history);
     if (notes) applyNotes(engine, input, selection, notes);
     const request = { ...input.request, messages: selection.messages };
@@ -83,7 +85,7 @@ function selectWindow(engine: Engine, input: ContextPrepareInput, messages: Chat
     const available = budget.maxInputTokens - reserve;
     // Leave room for the next exchange only when rotating an overflowing window.
     const headroom = summarize ? Math.floor(budget.maxInputTokens / 4) : 0;
-    const targets = [available - headroom, available];
+    const targets = [available - headroom, available - Math.floor(headroom / 2), available];
     return fitWindow(engine, input, messages, selection, targets);
 }
 
@@ -99,53 +101,6 @@ function fitWindow(engine: Engine, input: ContextPrepareInput, messages: ChatMes
         }
     }
     return selection;
-}
-
-async function boundToolBatch(ports: ContextServicePorts, input: ContextPrepareInput) {
-    const refs: NonNullable<ContextRequestSnapshot['toolOutputRefs']> = [];
-    const results = input.messages.filter(message => message.role === 'tool' && typeof message.content === 'string');
-    const tools = input.request.tools as Array<{function?: {name?: string}}> | undefined;
-    if (!results.length || !Array.isArray(tools) || !tools.some(tool => tool.function?.name === 'context_read')) {
-        return {messages: input.messages, refs};
-    }
-    const budget = measureContext(ports.engine!, {...input.request, messages: input.messages}, input.policy);
-    const limit = Math.floor(budget.maxInputTokens / 4);
-    const messages = projectPages(input.messages, Math.floor(limit / results.length));
-    const projected = messages.filter(message => message.role === 'tool' && typeof message.content === 'string');
-    const encoder = new TextEncoder();
-    const bytes = projected.reduce((total, message) => total + encoder.encode(JSON.stringify(message.content)).length, 0);
-    const size = messages === input.messages ? budget : measureContext(ports.engine!, {...input.request, messages}, input.policy);
-    if (bytes <= limit && size.inputTokens <= size.maxInputTokens) return {messages, refs};
-    return boundResults(ports, messages, projected, limit);
-}
-
-async function boundResults(ports: ContextServicePorts, messages: ChatMessage[], results: ChatMessage[], limit: number) {
-    const refs: NonNullable<ContextRequestSnapshot['toolOutputRefs']> = [];
-    const encoder = new TextEncoder();
-    const perResult = Math.floor(limit / results.length / 2);
-    if (perResult < 512) return storeToolBatch(ports, messages, results);
-    const replacements = await Promise.all(results.map(async message => {
-        const result = await admitOutput(ports, message.content as string, perResult);
-        return {message, result};
-    }));
-    const projectedBytes = replacements.reduce((total, {result}) => total + encoder.encode(JSON.stringify(result.output)).length, 0);
-    if (projectedBytes > limit) return storeToolBatch(ports, messages, results);
-    const byMessage = new Map(replacements.map(({message, result}) => [message, result]));
-    for (const {result} of replacements) if (result.contentRef) refs.push(result.contentRef);
-    return {messages: messages.map(message => {
-        const result = byMessage.get(message);
-        return result?.contentRef ? {...message, content: result.output} : message;
-    }), refs};
-}
-
-async function storeToolBatch(ports: ContextServicePorts, messages: ChatMessage[], results: ChatMessage[]) {
-    const ref = await ports.content.publish(JSON.stringify(results.map(message => ({
-        toolCallId: message.tool_call_id, content: message.content,
-    }))), 'application/json');
-    const first = results[0], batch = new Set(results);
-    const notice = `Tool results stored as a JSON array indexed by toolCallId. Use context_read with ref=${JSON.stringify(ref)}`;
-    return {messages: messages.map(message => batch.has(message)
-        ? {...message, content: message === first ? notice : ''} : message), refs: [ref]};
 }
 
 function applyNotes(engine: import('../domain/durable').IContextEngine, input: ContextPrepareInput,
@@ -210,7 +165,13 @@ function insertNotes(messages: ChatMessage[], notes: WorkingNotes): ChatMessage[
     return result;
 }
 
-async function admitOutput(ports: ContextServicePorts, output: string, maxBytes: number) {
+async function admitOutput(ports: ContextServicePorts, output: string, maxBytes?: number) {
+    if (maxBytes === undefined) {
+        const budget = measureContext(ports.engine!, {messages: [{role:'tool', content:output}]});
+        if (budget.inputTokens <= budget.maxInputTokens) return {output};
+        const contentRef = await ports.content.publish(output, 'text/plain');
+        return {contentRef, output: `[Original output: context_read ref=${JSON.stringify(contentRef)}]`};
+    }
     requirePositive(maxBytes);
     const bytes = new TextEncoder().encode(output);
     if (bytes.length <= maxBytes) return { output };

@@ -82,10 +82,14 @@ export class ContextToolEffect implements EffectAdapter<ContextToolRequest, Tool
             return this.runContextTool(request, context);
         }
         const service = await this.resolve(context);
-        const admit = (output: string) => service.admitOutput(output, request.maxOutputBytes);
+        let admitted: Awaited<ReturnType<IContextService['admitOutput']>> | undefined;
+        const admit = async (output: string) => {
+            admitted = await service.admitOutput(output, request.maxOutputBytes);
+            return admitted;
+        };
         const result = this.tool.executeWithOutputAdmission
             ? await this.tool.executeWithOutputAdmission(request, context, admit) : await this.tool.execute(request, context);
-        const bounded = await admit(result.output);
+        const bounded = admitted?.output === result.output ? admitted : result.contentRef ? {} : await admit(result.output);
         context.abortSignal.throwIfAborted();
         return { ...result, ...bounded };
     }
@@ -94,7 +98,7 @@ export class ContextToolEffect implements EffectAdapter<ContextToolRequest, Tool
         const service = await this.resolve(context);
         try {
             const result = await invokeContextTool(service, context.taskId, request.toolId, request.args, request.maxOutputBytes);
-            const bounded = await service.admitOutput(result.output, request.maxOutputBytes);
+            const bounded = request.toolId === 'context_read' ? {} : await service.admitOutput(result.output, request.maxOutputBytes);
             context.abortSignal.throwIfAborted();
             return { toolId: request.toolId, success: true, durationMs: Date.now() - started, ...result, ...bounded };
         } catch (error) {

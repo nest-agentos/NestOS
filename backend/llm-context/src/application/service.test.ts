@@ -94,6 +94,43 @@ describe('durable context', () => {
         await expect(f.service().read(result.contentRef!)).rejects.toThrow('missing or corrupt');
     });
 
+    it('delivers a 33 KB result inline when the full request fits, including its schemas and history', async () => {
+        const f = fixture(), service = f.service();
+        const text = '信'.repeat(11087);
+        const result = await service.admitOutput(text);
+        expect(result).toEqual({output:text});
+        const first = await service.prepare({...initial, messages:[...initial.messages, {role:'assistant',content:'x'.repeat(9500)}]});
+        f.commit(first);
+        const next = await service.prepare({...initial, operationId:'result', previous:first.cursor,
+            request:{tools:[{function:{name:'context_read',description:'x'.repeat(10000)}}]},
+            messages:[{role:'assistant', content:'', tool_calls:[{id:'a',type:'function',function:{name:'batch',arguments:'{}'}}]},
+                {role:'tool', tool_call_id:'a', content:result.output}]});
+        const snapshot = await service.request(next.cursor);
+        expect(snapshot.request.messages.at(-1)?.content).toBe(text);
+        expect(snapshot.toolOutputRefs).toBeUndefined();
+        expect(snapshot.explanation.strategy).toBe('retain');
+    });
+
+    it('uses the original reference once for oversized results and respects explicit preview limits', async () => {
+        const f = fixture(), service = f.service();
+        const text = '文'.repeat(35000);
+        for (const maxToolOutputBytes of [undefined, 2048]) {
+            const {output,contentRef} = await service.admitOutput(text, maxToolOutputBytes);
+            const next = await service.prepare({...initial, operationId:String(maxToolOutputBytes),
+                policy:{maxMessages:100,maxToolOutputBytes}, toolOutputs:{a:contentRef!},
+                request:{tools:[{function:{name:'context_read'}}]},
+                messages:[...initial.messages,{role:'assistant',content:'',tool_calls:[
+                    {id:'a',type:'function',function:{name:'batch',arguments:'{}'}}]},
+                    {role:'tool',tool_call_id:'a',content:output}]});
+            const snapshot = await service.request(next.cursor);
+            expect(snapshot.toolOutputRefs).toEqual([contentRef]);
+            expect(await f.content.read(contentRef!)).toBe(text);
+            const modelText = String(snapshot.request.messages.at(-1)?.content);
+            if (maxToolOutputBytes) expect(modelText).toBe(output);
+            else expect(modelText).toContain('Derived batch summary');
+        }
+    });
+
     it('bounds a batch of individually small tool results while retaining the original exchange', async () => {
         const f = fixture(), service = f.service();
         const names = Array.from({length: 10}, (_, i) => `call-${i}`);
@@ -107,6 +144,8 @@ describe('durable context', () => {
         expect(projected.map(message => message.tool_call_id)).toEqual(names);
         expect(projected.every(message => String(message.content).includes('context_read'))).toBe(true);
         expect(snapshot.explanation.externalizedToolOutputs).toBe(names.length);
+        expect(snapshot.explanation.summarizedToolOutputs).toBe(names.length);
+        expect(projected[0].content).toContain('Derived batch summary');
         expect(await f.content.read(snapshot.toolOutputRefs![0])).toBe(outputs[0].content);
         expect(await f.content.read(snapshot.history)).toContain(outputs[0].content);
     });
@@ -148,7 +187,7 @@ describe('durable context', () => {
 
     it('projects parallel reads as raw text with an offset into each original, without nested references', async () => {
         const f = fixture(), service = f.service(), names = ['a','b','c','d'];
-        const text = JSON.stringify({data: '邮件🙂'.repeat(1000)});
+        const text = JSON.stringify({data: '邮件🙂'.repeat(2000)});
         const output = JSON.stringify({text, nextOffset: null});
         const messages: ContextPrepareInput['messages'] = [...initial.messages, {role: 'assistant', content: '',
             tool_calls: names.map(id => ({id, type: 'function', function: {name: 'context_read', arguments: '{"offset":20}'}}))},
@@ -162,6 +201,22 @@ describe('durable context', () => {
             expect(body.startsWith('{"data":')).toBe(true);
         }
         expect(JSON.parse(await f.content.read(snapshot.history)).messages.at(-1).content).toBe(output);
+    });
+
+    it('omits a repeated range only while the preceding original is still visible', async () => {
+        const f = fixture(), service = f.service();
+        const request = {tools:[{function:{name:'context_read'}}]};
+        const page = (id:string, offset:number): ContextPrepareInput['messages'] => [
+            {role:'assistant',content:'',tool_calls:[{id,type:'function',function:{name:'context_read',
+                arguments:JSON.stringify({ref:{id:'original'},offset})}}]},
+            {role:'tool',tool_call_id:id,content:JSON.stringify({text:'evidence'.slice(offset), nextOffset:null})}];
+        const first = await service.prepare({...initial,request,messages:[...initial.messages,...page('first',0)]});
+        f.commit(first);
+        const next = {...initial,request,previous:first.cursor,operationId:'repeat',messages:page('second',2)};
+        const visible = await service.prepare(next);
+        expect((await service.request(visible.cursor)).request.messages.at(-1)?.content).toContain('already visible');
+        const pruned = await service.prepare({...next,policy:{maxMessages:2,keepRecent:1,strategy:'prune'}});
+        expect((await service.request(pruned.cursor)).request.messages.at(-1)?.content).toContain('idence');
     });
 
     it('archives a large final answer without making it the next model request', async () => {

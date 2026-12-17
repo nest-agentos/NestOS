@@ -44,3 +44,36 @@ export function projectPages(messages: ChatMessage[], limit: number) {
         return {...message, content: rendered};
     });
 }
+
+function readRanges(messages: ChatMessage[]) {
+    const calls = new Map<string, {ref: string; start: number}>();
+    const ranges = [];
+    for (const message of messages) {
+        for (const call of message.tool_calls ?? []) {
+            if (call.function?.name !== 'context_read') continue;
+            try {
+                const args = JSON.parse(call.function.arguments);
+                if (args.ref?.id) calls.set(call.id, {ref: args.ref.id, start: args.offset ?? 0});
+            } catch { continue; }
+        }
+        if (message.role !== 'tool' || typeof message.content !== 'string') continue;
+        const call = calls.get(message.tool_call_id ?? '');
+        const match = /^\[context_read nextOffset=(\d+|null)\]\n/.exec(message.content);
+        if (call && match) ranges.push({...call, message, body:message.content.slice(match[0].length), next:match[1]});
+    }
+    return ranges;
+}
+
+// Use a reminder only if the exact evidence remains visible after window selection.
+export function omitRepeatedPages(prior: ChatMessage[], incoming: ChatMessage[]) {
+    const available = readRanges(prior);
+    const replacements = new Map<ChatMessage, string>();
+    for (const page of readRanges(incoming)) {
+        const seen = available.find(previous => previous.ref === page.ref && previous.start <= page.start
+            && previous.body.startsWith(page.body, page.start - previous.start));
+        if (seen && page.body.length) replacements.set(page.message,
+            `[Range already visible in tool call ${seen.message.tool_call_id}. Use that evidence. nextOffset=${seen.next}]`);
+    }
+    if (!replacements.size) return incoming;
+    return incoming.map(m => replacements.has(m) ? {...m, content: replacements.get(m)!} : m);
+}

@@ -57,12 +57,14 @@ it('keeps partial tool batches until complete and ignores checkpoint fields from
     const batch = await program.reduce(llm.state, { type: 'effect-completed', effectId: effect(llm.actions).id, result: {
         choices: [{ message: { role: 'assistant', content: '', tool_calls: ['one', 'two'].map(id => ({ id, type: 'function', function: { name: 'read', arguments: '{}' } })) } }],
     } });
+    const contentRef = {id:'a'.repeat(64), sha256:'a'.repeat(64), bytes:100000, mediaType:'text/plain'};
     const first = await program.reduce(batch.state, { type: 'effect-completed', effectId: 'tool-1-one',
-        result: { success: true, output: 'first', checkpoint: { text: 'untrusted' } } });
+        result: { success: true, output: 'first', contentRef, checkpoint: { text: 'untrusted' } } });
     expect(effect(first.actions)).toMatchObject({ id: 'tool-1-two', version: '2' });
     const second = await program.reduce(first.state, { type: 'effect-completed', effectId: 'tool-1-two', result: { success: true, output: 'second' } });
     expect(effect(second.actions)).toMatchObject({ kind: 'context.prepare', request: { messages: [
         { role: 'assistant' }, { role: 'tool', tool_call_id: 'one' }, { role: 'tool', tool_call_id: 'two' },
     ] } });
     expect(effect(second.actions).request).not.toHaveProperty('notes');
+    expect(effect(second.actions).request).toMatchObject({toolOutputs:{one:contentRef}});
 });

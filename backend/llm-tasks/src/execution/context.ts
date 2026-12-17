@@ -1,12 +1,12 @@
 import type { Decision, EffectRequest, JsonValue, KernelAction, TaskInputEvent } from '@nestos/durable-kernel';
-import { contextToolDefinitions, type ContextCursor, type PreparedContext, type ToolDefinition, type WorkingNotes } from '@nestos/llm-context';
+import { contextToolDefinitions, type ContentRef, type ContextCursor, type PreparedContext, type ToolDefinition, type WorkingNotes } from '@nestos/llm-context';
 import type { DurableAgentState as State } from '../durable/types';
 import { emit, roundEvent } from '../events/lifecycle';
 import type { llmEffect } from '../model/exchange';
 
 type Completion = { next: Extract<Decision['next'], {type: 'complete'}>; actions: KernelAction[] };
 export type ContextStep =
-    | { type: 'ready'; cursor?: ContextCursor; notes?: WorkingNotes }
+    | { type: 'ready'; cursor?: ContextCursor; notes?: WorkingNotes; toolOutputs?: Record<string, ContentRef> }
     | { type: 'preparing'; id: string; model: EffectRequest; started?: boolean }
     | { type: 'archiving'; id: string; completion: Completion };
 
@@ -21,7 +21,7 @@ export function contextTools(state: State, tools: ToolDefinition[]) {
 
 export function prepare<O>(state: State, model: ReturnType<typeof llmEffect>['effect']): Decision<State, O> {
     if (state.context?.type !== 'ready') throw new Error('Context is not ready');
-    const { cursor, notes } = state.context;
+    const { cursor, notes, toolOutputs } = state.context;
     const { request, ...source } = model.request;
     const { messages, ...parameters } = request;
     const id = 'context-' + model.id;
@@ -29,7 +29,7 @@ export function prepare<O>(state: State, model: ReturnType<typeof llmEffect>['ef
     state.messages = [];
     const effect = { ...model, id, kind: 'context.prepare', idempotencyKey: model.idempotencyKey + ':context',
         request: { ...source, messages, request: parameters, ...(cursor && { previous: cursor }),
-            ...(notes && { notes }), ...(state.input.contextCompaction && { policy: state.input.contextCompaction }) } };
+            ...(toolOutputs && {toolOutputs}), ...(notes && { notes }), ...(state.input.contextCompaction && { policy: state.input.contextCompaction }) } };
     return { state, actions: [{ type: 'effect', effect }], next: { type: 'wait', on: { type: 'effect', id } } };
 }
 

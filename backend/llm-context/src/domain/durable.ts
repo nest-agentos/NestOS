@@ -32,6 +32,7 @@ export interface WindowExplanation {
     estimated: boolean;
     removedMessages: number;
     externalizedToolOutputs?: number;
+    summarizedToolOutputs?: number;
 }
 export interface ContextPrepareInput {
     contextId: string;
@@ -41,6 +42,8 @@ export interface ContextPrepareInput {
     request: Record<string, unknown>;
     policy?: ContextCompactionPolicy;
     notes?: WorkingNotes;
+    /** Original results published by the tool adapter, keyed by tool call ID. */
+    toolOutputs?: Record<string, ContentRef>;
     archiveOnly?: boolean;
 }
 export interface ContextRecordWrite { key: string; value: unknown; expectedVersion: number | null }

@@ -50,10 +50,12 @@ async function readHistory(ports: ContextServicePorts, head: ContentRef, options
             if (options.query && !serialized.includes(options.query)) continue;
             const source = typeof message.content === 'string' && !message.tool_calls?.length ? message.content : serialized;
             const preview = source.slice(0, Math.max(1, Math.floor(maxBytes / 4)));
-            if (items.length && (items.length >= limit || bytes + new TextEncoder().encode(preview).length > maxBytes)) return { items, next: { segment, offset } };
             const rendered = preview.length < source.length ? { role: message.role, content: `${preview}\n[truncated]` } : message;
-            items.push({ id: page.id, index: offset, message: rendered });
-            bytes += new TextEncoder().encode(preview).length;
+            const item = {id: page.id, index: offset, message: rendered};
+            const size = new TextEncoder().encode(JSON.stringify(item)).length;
+            if (items.length && (items.length >= limit || bytes + size > maxBytes)) return {items, next: {segment, offset}};
+            items.push(item);
+            bytes += size;
         }
         segment = page.previous; offset = 0;
     }

@@ -50,6 +50,24 @@ describe('durable context effects', () => {
         release(); await failed; await cancellation; expect(stopped).toBe(true);
     });
 
+    it('admits each adapter result once and preserves its original reference', async () => {
+        const f = fixture();
+        const admitOutput = vi.fn(f.service.admitOutput);
+        const effect = new ContextToolEffect(async () => ({...f.service, admitOutput}), {
+            kind:'tool.call', version:'1', execute:vi.fn(),
+            executeWithOutputAdmission:async (request, _context, admit) => ({
+                toolId:request.toolId, success:true, durationMs:1, ...await admit!('x'.repeat(33261)),
+            }),
+        });
+        const context = {...f.context, grants:[{...f.context.grants[0],resource:{...f.context.grants[0].resource,kind:'tool'}}]};
+        const request = {resourceHandleId:'llm',toolId:'read',args:{}};
+        const full = await effect.execute(request,context);
+        expect(full.output.length).toBe(33261);
+        const limited = await effect.execute({...request,maxOutputBytes:1024},context);
+        expect(await f.content.read(limited.contentRef!)).toBe(full.output);
+        expect(admitOutput).toHaveBeenCalledTimes(2);
+    });
+
     it('preserves indeterminate external effects when output storage fails', async () => {
         const f = fixture();
         const execute = vi.fn(async () => ({ toolId: 'write', success: true, durationMs: 1, output: 'changed' }));
