@@ -6,22 +6,20 @@ import type {VirtualView} from '../browser/editor-connector';
 import type {ListNavigationLink} from '@nestos/vfs-ui';
 import type {GameHarness} from './game-harness';
 import {openGameStorage} from './game-storage';
+import {gameResource, gameSaveSeed, XIANGQI_ID, type GameStartup, type GameSaveSeed} from './startup';
 
 const log = createModuleLogger('entertainment');
-const resource = (id: string) => 'games/' + id;
 export const isGameResource = (path: string) => /^games\/[a-z0-9-]+$/.test(path);
 
-export function entertainmentGames(backend: ApplicationBackend, slug: string, navigate: (path: string) => Promise<void>, harness?: GameHarness & {commandBus?: ICommandBus}):
-    {navigationLinks: ListNavigationLink[]; virtualViews: VirtualView[]} {
-    const registry = new GamePluginRegistry([{
-        manifest: {id: 'xiangqi', version: '0.1.0', apiVersion: GAME_PLUGIN_API_VERSION,
+function gameRegistry(commands?: ICommandBus) {
+    return new GamePluginRegistry([{
+        manifest: {id: XIANGQI_ID, version: '0.1.0', apiVersion: GAME_PLUGIN_API_VERSION,
             menu: {label: t('application.xiangqi')}, usesLlm: true, savesGame: true},
         async load() {
             const [module, {sessionReferenceCandidates, sessionReferenceExcerpt}] = await Promise.all([
                 import('@nestos/cchess'), import('@nestos/llm-ui-adapter/independent'), import('@nestos/cchess/style.css'),
             ]);
             const scope = {navigation: 'projects'};
-            const commands = harness?.commandBus;
             return module.createXiangqiGame(input => ({
                 onMention: sessionReferenceCandidates(commands, scope, true),
                 onChange: () => input.input.setCustomValidity(''),
@@ -37,25 +35,32 @@ export function entertainmentGames(backend: ApplicationBackend, slug: string, na
             }));
         },
     }]);
+}
+
+export function entertainmentGames(backend: ApplicationBackend, slug: string, navigate: (path: string) => Promise<void>,
+    harness?: GameHarness & {commandBus?: ICommandBus}, startup?: GameStartup):
+    {navigationLinks: ListNavigationLink[]; virtualViews: VirtualView[]} {
+    const takeSave = gameSaveSeed(startup), registry = gameRegistry(harness?.commandBus);
     const entries = registry.list().map(manifest => {
-        const path = resource(manifest.id);
+        const path = gameResource(manifest.id);
         const link: ListNavigationLink = {href: '#/' + slug + '/' + path, resourceId: path, label: manifest.menu.label,
             icon: ACTION_ICONS.entertainmentView, open: () => navigate(path)};
-        const view: VirtualView = {id: path, title: link.label, icon: ACTION_ICONS.entertainmentView, preview: false, floatingMobileWindows: manifest.id === 'xiangqi',
-            mount: (container, signal) => mountGame(registry, manifest.id, backend, container, signal, harness)};
+        const view: VirtualView = {id: path, title: link.label, icon: ACTION_ICONS.entertainmentView, preview: false, floatingMobileWindows: manifest.id === XIANGQI_ID,
+            mount: (container, signal) => mountGame(registry, manifest.id, backend, container, signal, harness, takeSave(manifest.id))};
         return {link, view};
     });
     return {navigationLinks: entries.map(entry => entry.link), virtualViews: entries.map(entry => entry.view)};
 }
 
-async function mountGame(registry: GamePluginRegistry, id: string, backend: ApplicationBackend, root: HTMLElement, signal: AbortSignal, harness?: GameHarness) {
+async function mountGame(registry: GamePluginRegistry, id: string, backend: ApplicationBackend, root: HTMLElement,
+    signal: AbortSignal, harness?: GameHarness, seed?: GameSaveSeed) {
     const operationId = randomUUID(), started = performance.now();
     let stage = 'load';
     try {
         const registration = registry.get(id)!;
         const folderSegments = [t('application.entertainment'), registration.manifest.menu.label];
         const [{gameLlm}, game, storage] = await Promise.all([import('./game-llm'), registration.load(),
-            registration.manifest.savesGame ? openGameStorage(backend, id, signal, folderSegments) : undefined]);
+            registration.manifest.savesGame ? openGameStorage(backend, id, signal, folderSegments, seed) : undefined]);
         signal.throwIfAborted(); stage = 'mount';
         const gameTitle = folderSegments.join('-');
         const view = game.mount({root, signal, storage, icons: {microphone: CHAT_ICONS.microphone, settings: TOOLBOX_ICONS.settings, review: CHAT_ICONS.thinking}, locale: getLocale(), llm: registration.manifest.usesLlm

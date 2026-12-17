@@ -19,7 +19,7 @@ import {mountApplicationNavigation, revealWorkspaceNavigation} from './navigatio
 import {t as translate} from '@nestos/common';
 import {rememberPagePresentation, writePageHistory, type PagePresentation} from './navigation/page-history';
 import { FlowCommand } from '@nestos/llm-flow/contracts';
-import {withInitialDirectory} from './browser/initial-directory';
+import {withInitialDirectory, withInitialFile} from './browser/initial-directory';
 import {OpenedViewProjection} from './lifecycle/opened-view';
 import {overlay} from './lifecycle/view-sources';
 import {openInitialView} from './lifecycle/initial-view';
@@ -562,13 +562,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         ]);
         if (navigation) uiDocs.seed(navigation.documents, [elementId + '.ui']);
         if (initialResource && !wsConfig.files && prepared && 'files' in prepared)
-            workspaceFiles.set(elementId, prepared.files);
+            workspaceFiles.set(elementId, withInitialFile(prepared.files, initialResource, prepared.metadata));
         const [files, uiPersistence, workbenchState] = await Promise.all([
             navigation ? {...navigation.files, fs: withInitialDirectory(navigation.files.fs, navigation.directory)} : filesForWorkspace(wsConfig),
             uiState.port(elementId), windowState.port(elementId),
         ]);
         const games = wsConfig.slug === 'entertainment'
-            ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services)
+            ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services,
+                () => navigationRevision === 1 && startupWorkspace === wsConfig ? options.initialRead : undefined)
             : undefined;
         const manager = new Workbench({
             favoriteDocuments: fileFavorites ? backend : undefined,

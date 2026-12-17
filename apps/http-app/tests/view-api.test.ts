@@ -151,6 +151,33 @@ it('opens the notes root with the authenticated capability and initial metadata 
     expect(await opened.initialNotesNavigation?.files.fs.driver.getNode('/startup-note.md')).toMatchObject({type:'file'});
 });
 
+it('replays changes on the prepared file scope and releases it after its final listener', async () => {
+    const setup = await client('navigation-mutation');
+    const files = await setup.services.vfs.openFileSystem(workspaceRoot('notes'));
+    const requests: string[] = [], url = server.origin + '/api/application', clientId = 'navigation-observer';
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
+        return auth.fetcher(input, init);
+    };
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher, startup: {read: {}, notesRoot: true, observeFiles: true}});
+    const peer = new HttpViewClient(clientId, url, fetcher); clients.push(peer);
+    const root = await peer.start({prepared, deferEvents: true}), fs = root.initialNotesNavigation!.files.fs;
+    await files.driver.createFile({name: 'created.md', parentPath: '/', content: ''});
+    const created = vi.fn(), renamed = vi.fn();
+    const first = fs.on('node:created', created), last = fs.on('node:renamed', renamed);
+    await peer.startDeferredEvents();
+    await vi.waitFor(() => expect(created).toHaveBeenCalledOnce());
+    first();
+    await files.driver.rename('/created.md', 'changed.md');
+    await vi.waitFor(() => expect(renamed).toHaveBeenCalledOnce());
+    expect(requests).toEqual(['bootstrap']);
+    last();
+    await vi.waitFor(() => expect(requests).toEqual(['bootstrap', 'call']));
+    const next = fs.on('node:created', created);
+    await vi.waitFor(() => expect(requests).toContain('bindings'));
+    next();
+});
+
 it('returns the authorized Kanban catalog in the authenticated bootstrap', async () => {
     const setup = await client('kanban-startup-setup');
     await setup.services.kanban!.create({id:'startup-board',title:'Startup board',scope:{kind:'system'},
@@ -1108,7 +1135,23 @@ it.each(['notes','private','entertainment'] as const)('opens the %s file capabil
     expect(opened.initialNotesNavigation).toBeUndefined();
 });
 
+it('prepares only authorized metadata for the requested physical file without its content', async () => {
+    const setup = await client('detail-setup'), fs = await setup.services.vfs.openFileSystem(workspaceRoot('notes'));
+    await fs.driver.createFile({name: 'selected.md', parentPath: '/', content: privateDocumentValue});
+    const url = server.origin + '/api/application', clientId = 'file-metadata';
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher: auth.fetcher,
+        startup: {read: {}, fileWorkspace: 'notes', filePath: '/selected.md', observeFiles: true}});
+    const peer = new HttpViewClient(clientId, url, auth.fetcher); clients.push(peer);
+    const {initialWorkspace: view} = await peer.start({prepared, deferEvents: true});
+    if (!view || !('files' in view)) throw new Error('Expected file scope');
+    expect(view.metadata).toMatchObject({revision: view.files.fs.revision, node: {path: '/selected.md', type: 'file'}});
+    expect(view).not.toHaveProperty('navigation');
+    expect(JSON.stringify(view.metadata)).not.toContain(privateDocumentValue);
+    expect(JSON.stringify(auditEvents)).not.toContain(privateDocumentValue);
+});
+
 it.each([{workspaceRoot: '/etc'}, {notesRoot: true, workspaceRoot: 'private'}, {fileWorkspace: '/etc'},
+    {fileWorkspace: 'private', filePath: '/../notes'}, {filePath: '/notes'}, {workspaceRoot: 'toolbox', observeFiles: true},
     {fileWorkspace: 'private', notesRoot: true}])('rejects arbitrary and conflicting startup roots', async selection => {
     const url = server.origin + '/api/application', clientId = 'invalid-root';
     const response = await auth.fetcher(url, {method: 'POST', headers: {'Content-Type': 'application/json'},

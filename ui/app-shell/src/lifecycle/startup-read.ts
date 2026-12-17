@@ -1,3 +1,4 @@
+import {normalizeVirtualPath} from '@nestos/vfs-core/path';
 import {READING_BACKGROUND_DOCUMENT} from '@nestos/common/startup';
 import {DEFAULT_DECISION_SORT} from '@nestos/kanban/contracts';
 import type {HostedStartupRead, StartupReadRequest} from '@nestos/app-contracts/services';
@@ -6,6 +7,7 @@ import {EXECUTOR_USAGE_DOCUMENT, APPLICATION_UI_DOCUMENTS, SETTINGS_UI_SCOPE, UI
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import {toolboxSettingsRoute} from '../toolbox/routes';
 import {initialTwinRequest} from '../digital-twin/startup';
+import {initialGameDocument} from '../entertainment/startup';
 
 export function isFileWorkspace(slug: string): slug is NonNullable<HostedStartupRead['fileWorkspace']> {
     return slug === 'notes' || slug === 'private' || slug === 'entertainment';
@@ -13,10 +15,14 @@ export function isFileWorkspace(slug: string): slug is NonNullable<HostedStartup
 
 export function initialWorkspaceRead({slug, resource}: {slug: string; resource?: string}): Omit<HostedStartupRead, 'read'> {
     if (slug === 'toolbox') return {workspaceRoot: slug};
-    if (resource) return isFileWorkspace(slug) ? {fileWorkspace: slug} : {};
-    if (slug === 'notes') return {notesRoot: true};
-    if (slug === 'private' || slug === 'entertainment') return {workspaceRoot: slug};
-    return {};
+    if (!isFileWorkspace(slug)) return {};
+    if (!resource) return slug === 'notes' ? {notesRoot: true, observeFiles: true} : {workspaceRoot: slug, observeFiles: true};
+    const request = {fileWorkspace: slug, observeFiles: true} as const;
+    if (resource.startsWith('/') && resource !== '/') {
+        try {if (normalizeVirtualPath(resource) === resource) return {...request, filePath: resource};}
+        catch { /* The workspace reports invalid resource paths. */ }
+    }
+    return request;
 }
 
 export function initialReadRequest(route:{slug:string;resource?:string}):StartupReadRequest {
@@ -35,6 +41,8 @@ export function initialReadRequest(route:{slug:string;resource?:string}):Startup
     if (route.slug === 'settings' && !toolboxSettingsRoute(route.resource))
         request.documents = [...APPLICATION_UI_DOCUMENTS, `${SETTINGS_UI_SCOPE}.ui`];
     if (isFileWorkspace(route.slug) && route.resource) request.documents = [...APPLICATION_UI_DOCUMENTS, route.slug + '-workspace.ui'];
+    const save = route.slug === 'entertainment' && initialGameDocument(route.resource);
+    if (save) request.documents = [...request.documents!, save];
     const parts=route.resource?.split('/')??[];
     if(route.slug==='kanban'&&(!route.resource||route.resource==='/'))request.kanbanCatalog=true;
     if(route.slug!=='kanban'||parts[1]!=='board'||!parts[2]||!parts[3]||parts.length!==4)return request;

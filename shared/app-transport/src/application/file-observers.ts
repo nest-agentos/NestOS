@@ -8,6 +8,7 @@ type Subscribe = (listener: Listener) => Stop;
 interface ProxyObservers {onAny?: Subscribe; on?: unknown}
 interface Group {onAny: Subscribe; on(type: string, listener: Listener): Stop; update(subscribe: Subscribe): void}
 const groups = new WeakMap<object, Group>();
+const prepared = new WeakMap<object, Subscribe>();
 type Subscription<T>=(listener:(event:T)=>void)=>Stop;
 const changes=new WeakMap<object,ReturnType<typeof sharedSubscriptions<unknown>>>();
 
@@ -26,9 +27,19 @@ export function shareFileObservers(proxy: ProxyObservers): void {
     if (!proxy.onAny) return;
     let group = groups.get(proxy);
     if (group && proxy.onAny === group.onAny) {proxy.on = group.on; return;}
-    if (group) group.update(proxy.onAny.bind(proxy));
-    else {group = observerGroup(proxy.onAny.bind(proxy)); groups.set(proxy, group);}
+    const remote = proxy.onAny.bind(proxy);
+    const connect: Subscribe = listener => (prepared.get(proxy) ?? remote)(listener);
+    if (group) group.update(connect);
+    else {group = observerGroup(connect); groups.set(proxy, group);}
     proxy.onAny = group.onAny; proxy.on = group.on;
+}
+/** The first local group adopts one authorized registration. Later groups use the live port. */
+export function prepareFileObserver(proxy: object, subscribe: Subscribe): void {
+    if (!groups.has(proxy)) throw new Error('FILE_OBSERVER_UNAVAILABLE');
+    prepared.set(proxy, listener => {
+        prepared.delete(proxy);
+        return subscribe(listener);
+    });
 }
 function observerGroup(initial: Subscribe): Group {
     const group=sharedSubscriptions(initial);

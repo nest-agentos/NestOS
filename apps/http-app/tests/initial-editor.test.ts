@@ -47,10 +47,16 @@ it('retains flow preloading and skips chat on the workspace landing page', () =>
 });
 it.each(['notes','private','entertainment'])('selects only the %s file space when opening a document', slug => {
     const detail = initialView('#/' + slug + '/document.md');
-    expect(detail.workspace).toEqual({fileWorkspace: slug});
+    expect(detail.workspace).toEqual({fileWorkspace: slug, observeFiles: true,
+        ...(slug !== 'entertainment' && {filePath: '/document.md'})});
     expect(detail.initialRead?.documents).toContain(slug + '-workspace.ui');
     expect(detail.deferCatalogs).toBe(true);
-    expect(initialView('#/' + slug).workspace).toEqual(slug === 'notes' ? {notesRoot: true} : {workspaceRoot: slug});
+    expect(initialView('#/' + slug).workspace).toEqual(slug === 'notes' ? {notesRoot: true, observeFiles: true} : {workspaceRoot: slug, observeFiles: true});
+});
+it('prepares metadata only for canonical file paths', () => {
+    expect(initialView('#/notes/folder/note%20a.md').workspace.filePath).toBe('/folder/note a.md');
+    for (const path of ['notes/../private', 'notes/%2F', 'entertainment/games%2Fxiangqi'])
+        expect(initialView('#/' + path).workspace).not.toHaveProperty('filePath');
 });
 it('prepares settings presentation only for routes that stay in settings', () => {
     expect(initialView('#/toolbox/skills/demo').workspace).toEqual({workspaceRoot: 'toolbox'});

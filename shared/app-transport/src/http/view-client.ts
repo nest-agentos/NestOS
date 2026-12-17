@@ -10,6 +10,7 @@ import { RpcPeer } from '../application/peer';
 import type { Reply, CallbackRequest, Call, WireValue } from '../rpc/protocol';
 import { RPC_VERSION } from '../rpc/protocol';
 import { installViewProjections } from '../application/projections';
+import {prepareFileObserver} from '../application/file-observers';
 import { QueryBatcher } from './query-batcher';
 import { installFileTransport } from './file-transport';
 import { ViewExpiredError } from './view-expired';
@@ -186,6 +187,7 @@ export class HttpViewClient {
         }
     }
     private bindInitialObservation(root: HostedApplicationClient): void {
+        if (root.releaseInitialFiles) this.bindInitialFiles(root, root.releaseInitialFiles);
         if (!root.initialView) return;
         const remote = root.initialView.observation, observation = this.applicationObservation;
         observation.initialize(root.initialView.cursor);
@@ -196,7 +198,33 @@ export class HttpViewClient {
             dispose: () => remote.dispose(),
         };
     }
-    private async post(body: {kind: string; [key: string]: unknown}): Promise<Reply & { replies?: Reply[] }> {
+    private retryFileRelease?: () => Promise<void>;
+    private bindInitialFiles(root: HostedApplicationClient, release: () => Promise<void>): void {
+        const view = root.initialWorkspace;
+        const files = view && 'files' in view ? view.files : view && 'navigation' in view
+            ? view.navigation.files : root.initialNotesNavigation?.files;
+        if (!files || root.initialView) throw new FSError('EINVAL', 'Invalid initial file observation');
+        const dispose = () => {
+            if (!this.closing) void release().catch(error => {
+                if (this.disconnected && !this.closing) this.retryFileRelease = release;
+                this.reportPeer(error);
+            });
+        };
+        prepareFileObserver(files.fs, listener => {
+            try {
+                const stop = this.applicationObservation.observe(0, event => {
+                    if (event.topic === 'navigation') listener(event.value);
+                });
+                return () => {stop(); dispose();};
+            } catch (error) {
+                this.showUpdateError(error);
+                void this.close().catch(failure => this.reportPeer(failure));
+                throw error;
+            }
+        });
+        delete root.releaseInitialFiles;
+    }
+    private async post(body: {kind: string; [key: string]: unknown}, signal = this.abort.signal): Promise<Reply & { replies?: Reply[] }> {
         const calls = body.kind === 'call' ? [body.call as Call] : (body.calls ?? []) as Call[];
         const method = calls.length === 1 ? calls[0]?.method : undefined;
         const response = await this.postRequest(body, { method: 'POST', headers: { 'Content-Type': 'application/json',
@@ -204,7 +232,7 @@ export class HttpViewClient {
             'X-NestOS-RPC-Methods':[...new Set(calls.map(call=>call?.method).filter(name=>typeof name==='string'&&/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)))].slice(0,32).join(','),...(calls.some(call => call?.method === 'reportClientDiagnostic') ? {'X-NestOS-Diagnostic':'1'} : {}),
             ...(method && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(method) ? {'X-NestOS-RPC-Method':method} : {}) },
             body: JSON.stringify({ ...body, clientId: this.clientId, version: RPC_VERSION }),
-            ...(body.kind === 'close' && {keepalive: true}), signal: this.abort.signal }).catch(error => {
+            ...(body.kind === 'close' && {keepalive: true}), signal }).catch(error => {
                 if (body.kind === 'call' && (error as {code?:string})?.code === 'HTTP_CONNECTION_LOST') Object.assign(error, {outcome:'unknown'});
                 throw error;
             });
@@ -556,18 +584,22 @@ export class HttpViewClient {
         if (boundary && (!boundary.frameSeen || this.appliedEventId < boundary.head)) return;
         this.resumeBoundary = undefined;
         this.disconnected = false; this.onReconnected?.();
+        const release = this.retryFileRelease;
+        this.retryFileRelease = undefined;
+        if (release && !this.closing) void release().catch(error => this.reportPeer(error));
     }
     close(): Promise<void> { return this.closeTask ??= this.closeView(); }
     private async closeView(): Promise<void> {
         this.closing = true; this.initialized(); this.applicationObservation.close(); this.queries.close(); this.bindings.close();
         this.wake?.();
+        const cleanup = new AbortController();
         let timer: ReturnType<typeof setTimeout>;
         const deadline = new Promise<void>(resolve => {
-            timer = setTimeout(() => { this.abort.abort(); resolve(); }, 5000);
+            timer = setTimeout(() => { cleanup.abort(); this.abort.abort(); resolve(); }, 5000);
         });
         const drain = async () => {
             await this.peer.whenIdle();
-            if (!this.abort.signal.aborted) await this.post({ kind: 'close' });
+            if (!this.abort.signal.aborted || this.updateFailed) await this.post({ kind: 'close' }, cleanup.signal);
         };
         try {
             await Promise.race([drain(), deadline]);

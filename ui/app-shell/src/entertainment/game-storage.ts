@@ -2,24 +2,17 @@ import type {ApplicationBackend} from '@nestos/app-contracts/services';
 import type {GameJson, GameSaveArchive, GameSavePort} from '@nestos/entertainment-ui';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {getFileRecoveryOwner} from '../persistence/file-recovery-store';
+import {gameDocument, type GameSaveSeed} from './startup';
 
 interface Saved {time: number; state: GameJson}
 const log = createModuleLogger('game-storage');
 
 export async function openGameStorage(backend: ApplicationBackend, id: string, signal: AbortSignal,
-    rootSegments?: readonly string[]): Promise<GameSavePort> {
-    const name = `entertainment-game.${id}`, owner = getFileRecoveryOwner(), key = owner ? `nestos.${name}:${owner}` : undefined;
+    rootSegments?: readonly string[], seed?: GameSaveSeed): Promise<GameSavePort> {
+    const name = gameDocument(id), owner = getFileRecoveryOwner(), key = owner ? `nestos.${name}:${owner}` : undefined;
     const local = () => readBackup(key);
     let pending = local(), tail = Promise.resolve();
-    const operationId = randomUUID(), started = performance.now();
-    const remote = await backend.readUiDocuments([name]).then(records => {
-        log.debug('game.storage', {operationId, stage: 'load', result: 'success', durationMs: Math.round(performance.now() - started)});
-        return saved(records[name]);
-    }, () => {
-        log.warn('game.storage', {operationId, stage: 'load', result: 'failure', code: 'GAME_SAVE_READ_FAILED',
-            durationMs: Math.round(performance.now() - started)});
-        if (!pending) throw Object.assign(new Error('GAME_SAVE_READ_FAILED'), {code: 'GAME_SAVE_READ_FAILED'});
-    });
+    const remote = await readSave(backend, name, pending, seed);
     signal.throwIfAborted();
     if (remote && (!pending || remote.time >= pending.time)) {pending = undefined; saveBackup(key, remote);}
     const initial = (pending ?? remote)?.state;
@@ -42,6 +35,20 @@ export async function openGameStorage(backend: ApplicationBackend, id: string, s
         saveBackup(key, pending);
         return enqueue();
     }};
+}
+
+async function readSave(backend: ApplicationBackend, name: string, backup?: Saved, seed?: GameSaveSeed): Promise<Saved | undefined> {
+    const operationId = randomUUID(), started = performance.now();
+    try {
+        const prepared = seed?.name === name;
+        const value = prepared ? seed.value : (await backend.readUiDocuments([name]))[name];
+        log.debug('game.storage', {operationId, stage: 'load', result: 'success', prepared, durationMs: Math.round(performance.now() - started)});
+        return saved(value);
+    } catch {
+        log.warn('game.storage', {operationId, stage: 'load', result: 'failure', code: 'GAME_SAVE_READ_FAILED',
+            durationMs: Math.round(performance.now() - started)});
+        if (!backup) throw Object.assign(new Error('GAME_SAVE_READ_FAILED'), {code: 'GAME_SAVE_READ_FAILED'});
+    }
 }
 
 function saved(value: unknown): Saved | undefined {

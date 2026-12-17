@@ -4,7 +4,7 @@ import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { bindApplicationBackend } from '@nestos/app-core/host';
 import type { LocalApplicationServices } from '@nestos/app-contracts/services';
 import { Workbench } from '../src/core/Workbench';
-import { withInitialDirectory } from '../src/browser/initial-directory';
+import { withInitialDirectory, withInitialFile } from '../src/browser/initial-directory';
 import {ClientWorkbenchState} from '../src/persistence/client-workbench-state';
 import { VfsJsonStore } from '../src/persistence/vfs-json-store';
 import { VfsUIPersistence } from '../src/persistence/vfs-ui-state-store';
@@ -20,6 +20,23 @@ async function fixture() {
     const backend = bindApplicationBackend({ vfs: manager, kernel: {kernel: {}} } as LocalApplicationServices);
     return { manager, fs, backend };
 }
+it('consumes explicit metadata once for a matching path and revision and drops it on mutation', async () => {
+    const {fs} = await fixture(), files = {fs, cwd: '/'}, path = '/note.md';
+    const metadata = {revision: fs.revision, node: await fs.driver.getNode(path)};
+    const reads = vi.spyOn(fs.driver, 'getNode');
+    expect(withInitialFile(files, '/other.md', metadata)).toBe(files);
+    const first = withInitialFile(files, path, metadata).fs;
+    expect(await first.driver.getNode(path)).toEqual(metadata.node);
+    expect(reads).not.toHaveBeenCalled();
+    await first.driver.getNode(path);
+    expect(reads).toHaveBeenCalledOnce();
+    const pending = withInitialFile(files, path, metadata).fs, stop = pending.on('node:renamed', () => {});
+    await fs.driver.rename(path, 'renamed.md');
+    expect(await pending.driver.getNode(path)).toBeNull();
+    const oldMount = {...metadata, revision: fs.revision - 1};
+    expect(await withInitialFile(files, path, oldMount).fs.driver.getNode(path)).toBeNull();
+    stop();
+});
 it('consumes one aggregated root and UI snapshot without secondary reads or creating an editor', async () => {
     const f = await fixture();
     await f.fs.driver.createFile({ parentPath: '/', name: '.gitignore', content: 'hidden.log\n' });

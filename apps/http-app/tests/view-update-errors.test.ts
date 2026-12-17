@@ -12,11 +12,12 @@ async function connection(resumable = false, value: unknown = {title: 'Test'}) {
     const bootstrap = await server.bootstrap(value);
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({ start(controller) { stream = controller; } });
-    const snapshotRequests: string[][] = [];
+    const snapshotRequests: string[][] = [], close = vi.fn();
     const fetcher: typeof fetch = async (_input, init) => {
         if (!init?.method) return new Response(body, {headers: resumable ? {'X-NestOS-View-Resume': '1'} : {}});
         init.signal?.throwIfAborted();
         const request = JSON.parse(String(init.body));
+        if (request.kind === 'close') close();
         if (request.kind === 'updates-sync') {
             snapshotRequests.push(request.targets);
             return Response.json({updates: server.publishedUpdates(request.targets)});
@@ -30,7 +31,7 @@ async function connection(resumable = false, value: unknown = {title: 'Test'}) {
     const root = await client.start();
     const frame = (text: string) => stream.enqueue(new TextEncoder().encode(text));
     const send = (text: string) => frame(`data: ${text}\n\n`);
-    return { client, server, root, stream, send, frame, disconnected, updateError, snapshotRequests };
+    return { client, server, root, stream, send, frame, disconnected, updateError, snapshotRequests, close };
 }
 
 it('reports a snapshot application failure without declaring the HTTP connection lost', async () => {
@@ -44,10 +45,12 @@ it('reports a snapshot application failure without declaring the HTTP connection
 });
 
 it('reports malformed event data as an update failure', async () => {
-    const { send, disconnected, updateError } = await connection();
+    const { send, disconnected, updateError, client, close } = await connection();
     send('{invalid');
     await vi.waitFor(() => expect(updateError).toHaveBeenCalledWith(expect.any(SyntaxError)));
     expect(disconnected).not.toHaveBeenCalled();
+    await client.close();
+    expect(close).toHaveBeenCalledOnce();
 });
 
 it.each(['null', '42', '[]'])('reports an invalid event packet %s without misclassifying its processing error', async packet => {

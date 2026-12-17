@@ -14,24 +14,22 @@ import type { Call, Reply } from '@nestos/app-transport/rpc';
 import { RPC_VERSION } from '@nestos/app-transport/rpc';
 import { json, compressedJson, readJson, readBytes } from './http-response';
 import { MAX_BODY_BYTES } from '@nestos/app-transport/rpc';
-import { createHostedView, type HostedView } from './view-services';
+import { createHostedView } from './view-services';
 import { ViewNotifications } from './view-notifications';
 import { ViewEventStream } from './view-event-stream';
 import {ViewUpdateReads} from './view-update-reads';
 import type { AuditPort } from '../logging/audit-log';
 import { recordRequestPhase } from '../logging/audit-log';
 import {SnapshotCache} from '@nestos/app-transport/http';
-import {bootstrapCatalogs, bootstrapView, type BootstrapRequest} from './view-bootstrap';
+import {bootstrapCatalogs, bootstrapView, type BootstrapClient, type BootstrapRequest} from './view-bootstrap';
 import { callDiagnostics, replyDiagnostics } from './call-diagnostics';
 import {t} from '@nestos/common';
 
 const DISCONNECTED_VIEW_TTL_MS = 5 * 60_000;
 const viewTag = (identity: string) => createHash('sha256').update(identity).digest('hex').slice(0, 16);
 
-interface Client { peer: RpcPeer; view: HostedView; stream?: ServerResponse; lastSeen: number; active: number;
-    bootstrap?: Promise<Reply>; stopObservation?: () => void;
-    catalogs?: ReturnType<typeof bootstrapCatalogs>;
-    initialized: boolean; notifications: ViewNotifications; events: ViewEventStream; updateReads: ViewUpdateReads;
+interface Client extends BootstrapClient { stream?: ServerResponse; lastSeen: number; active: number;
+    events: ViewEventStream; updateReads: ViewUpdateReads;
     pending: Map<string, { resolve(reply: Reply): void; reject(error: Error): void; timer: ReturnType<typeof setTimeout> }>; }
 type ApplicationRequest = BootstrapRequest & {clientId?: unknown; version?: unknown; kind?: string;
     call?: Call; calls?: Call[]; id?: string; targets?: unknown; reply?: Reply};
@@ -145,7 +143,7 @@ export class ViewApi {
                 + `open;dur=${timing.open}, encode;dur=${timing.encode}, pack;dur=${timing.pack}`);
             await compressedJson(response, 200, packet);
         }
-        catch (error) {if (!existing) await this.release(identity); throw error;}
+        catch (error) {if (!existing && !client.closed) await this.release(identity); throw error;}
         finally {
             client.active--; client.lastSeen = Date.now();
             recordRequestPhase(response, 'rpcMs', Date.now() - started);
@@ -367,7 +365,8 @@ export class ViewApi {
     }
     private async release(identity: string): Promise<void> {
         const ready = this.clients.get(identity); if (!ready) return; this.clients.delete(identity);
-        const client = await ready; client.stopObservation?.(); client.notifications.close(); client.events.end(); client.updateReads.clear();
+        const client = await ready; client.closed = true;
+        client.stopObservation?.(); client.notifications.close(); client.events.end(); client.updateReads.clear();
         for (const pending of client.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('View closed')); }
         client.pending.clear(); await client.peer.close(); await client.view.close();
     }

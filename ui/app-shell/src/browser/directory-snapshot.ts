@@ -7,8 +7,9 @@ interface Seed { revision: number; stale?: boolean; value: unknown }
 const reads = ['getNode', 'getNodeType', 'getChildren', 'readContent'];
 
 /** Consume prepared metadata once; events, explicit revisions and later reads use the live port. */
-export function directorySnapshot(files: IFileSystem) {
+export function directorySnapshot(files: IFileSystem, initial?: Pick<NavigationDirectory, 'revision' | 'node'>) {
     const available = new Map<string, Seed>();
+    if (initial?.node) available.set('getNode:' + initial.node.path, {revision: initial.revision, value: initial.node});
     let generation = 0;
     const invalidate = () => {available.clear(); generation++;};
     const driver = new Proxy(files.driver, { get(target, key) {
