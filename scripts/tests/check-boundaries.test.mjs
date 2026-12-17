@@ -368,3 +368,13 @@ test('swarm orchestration accepts only local policies and injected host capabili
     assert.equal(inspect(swarm, 'type Window = string; globalThis.Window').length, 1);
     assert.equal(dependencyError(core.name, swarm.name), undefined);
 });
+
+test('only public renderer and VFS protocol entry points can replace their package roots', () => {
+    const ui = pkg('llm-ui'), rpc = pkg('app-transport');
+    for (const [source, file, entry] of [[ui, 'message.ts', '@nestos/mdxeditor/render'],
+        [rpc, 'rpc/peer.ts', '@nestos/vfs-core/protocol']]) {
+        const check = path => importError(source, source.dir + '/src/' + file, path, []);
+        assert.ok(!check(entry));
+        assert.ok(check(entry + '/internal'));
+    }
+});

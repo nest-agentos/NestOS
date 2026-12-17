@@ -96,26 +96,17 @@ async function rollbackBinding(services: LocalApplicationServices, view?: Workbe
 async function prepareInitial(services: LocalApplicationServices, view: WorkbenchView, request: OpenViewRequest, observation: ViewObservation) {
     const initial = await view.initialSession!.activate(request.branch), sessionId = initial.sessionId;
     const before = observation.getViewCursor();
-    if (request.managementSession && view.chat) {
-        const presentation = await prepareEditorPresentation(services, observation, view.chat, initial, null, request.taskAttachmentKey, true);
-        return {...initial, ...presentation};
-    }
-    if (view.chat) {
-        const projectId = view.initialSession?.project?.project.id;
-        const [presentation, flowInvocations] = await Promise.all([
-            prepareEditorPresentation(services, observation, view.chat, initial, projectId, request.taskAttachmentKey, false),
-            services.commandBus.execute<NonNullable<SessionPresentationState['flowInvocations']>>(FlowInvocationCommand.List, {sessionId}),
-        ]);
-        if (!observation.changedSince(before, ['kernel', 'repository'], sessionId)) presentation.flowInvocations = flowInvocations;
-        return {...initial, ...presentation};
-    }
-    const [recovery, flowInvocations] = await Promise.all([
-        request.taskAttachmentKey ? taskAttachment(services, sessionId, request.taskAttachmentKey) : undefined,
-        services.commandBus.execute<NonNullable<SessionPresentationState['flowInvocations']>>(FlowInvocationCommand.List, {sessionId}),
+    const management = !!request.managementSession;
+    const projectId = management ? null : view.initialSession?.project?.project.id;
+    const [prepared, recovery, flowInvocations] = await Promise.all([
+        view.chat ? prepareEditorPresentation(services, observation, view.chat, initial, projectId, request.taskAttachmentKey, management) : undefined,
+        !view.chat && request.taskAttachmentKey ? taskAttachment(services, sessionId, request.taskAttachmentKey) : undefined,
+        request.includeFlowInvocations !== false && !management
+            ? services.commandBus.execute<NonNullable<SessionPresentationState['flowInvocations']>>(FlowInvocationCommand.List, {sessionId}) : undefined,
     ]);
-    const presentation: SessionPresentationState = {};
-    if (!observation.changedSince(before, ['kernel', 'session'], sessionId)) presentation.taskAttachment = recovery;
-    if (!observation.changedSince(before, ['kernel', 'repository'], sessionId)) presentation.flowInvocations = flowInvocations;
+    const presentation: SessionPresentationState = prepared ?? {};
+    if (recovery && !observation.changedSince(before, ['kernel', 'session'], sessionId)) presentation.taskAttachment = recovery;
+    if (flowInvocations && !observation.changedSince(before, ['kernel', 'repository'], sessionId)) presentation.flowInvocations = flowInvocations;
     return {...initial, ...presentation};
 }
 

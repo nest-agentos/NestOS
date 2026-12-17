@@ -388,3 +388,16 @@ it('keeps the mobile board catalog on startup when only one board exists', async
         expect(f.selected).not.toHaveBeenCalledWith('/board/b/@decision');
     } finally {vi.unstubAllGlobals();}
 });
+
+it('shares the prepared empty board catalog with both the sidebar and the landing page until invalidation', async () => {
+    const editor = document.createElement('main'), sidebar = document.createElement('aside');
+    document.body.append(sidebar, editor);
+    const catalog = vi.fn(async () => []);
+    const service = {catalog} as unknown as NonNullable<ConstructorParameters<typeof KanbanWindowWorkbench>[0]['service']>;
+    const workbench = new KanbanWindowWorkbench({service, sidebar, editor, initialCatalog: [], selected: vi.fn(), openSession: vi.fn()});
+    closes.push(() => workbench.destroy());
+    await workbench.start();
+    expect(catalog).not.toHaveBeenCalled();
+    workbench.invalidateFromEvents();
+    await vi.waitFor(() => expect(catalog).toHaveBeenCalled());
+});

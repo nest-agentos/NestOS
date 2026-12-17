@@ -85,3 +85,24 @@ it('coalesces concurrent folder reads during preparation without retaining a sta
     expect(list).toHaveBeenCalledOnce();
     await runtime.projects.forFolder('/target'); expect(list).toHaveBeenCalledTimes(2);
 });
+
+it('starts chat configuration during session preparation and only when requested', async () => {
+    const {runtime, id} = await fixture();
+    const view = await openApplicationView(runtime, {preload: true});
+    cleanup.push(() => view.close());
+    const agents = vi.spyOn(runtime.agentService, 'listAgents');
+    await view.backend.workbenchView({initialNavigation: false});
+    expect(agents).not.toHaveBeenCalled();
+    const gate = deferred<void>();
+    const acquire = runtime.sessionFiles.acquireFiles.bind(runtime.sessionFiles);
+    const files = vi.spyOn(runtime.sessionFiles, 'acquireFiles').mockImplementationOnce(async (...args) => {
+        await gate.promise;
+        return acquire(...args);
+    });
+    const opening = view.backend.workbenchView({initialNavigation: false, initialSessionId: id, chatControls: true});
+    try {
+        await vi.waitFor(() => expect(files).toHaveBeenCalled());
+        expect(agents).toHaveBeenCalled();
+    } finally {gate.resolve();}
+    expect((await opening).chat?.configuration).toBeDefined();
+});

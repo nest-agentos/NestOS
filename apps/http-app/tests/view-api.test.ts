@@ -347,7 +347,10 @@ it('opens, activates and observes in one handshake, reuses cached DTOs across cl
         const request = init?.method === 'POST' ? JSON.parse(String(init.body)) : undefined;
         if (request) posts.push(request.kind);
         const response = await auth.fetcher(url, init);
-        if (request?.kind === 'bootstrap') sizes.push((await response.clone().arrayBuffer()).byteLength);
+        if (request?.kind === 'bootstrap') {
+            expect(response.headers.get('server-timing')).toMatch(/^view;dur=\d+, bootstrap;dur=\d+, open;dur=\d+, encode;dur=\d+, pack;dur=\d+$/);
+            sizes.push((await response.clone().arrayBuffer()).byteLength);
+        }
         return response;
     };
     const open = async (name: string, id: string) => {
@@ -1070,4 +1073,46 @@ it('sends one query for a node batch or a sorted authorized directory page', asy
     const next = await driver.readDirectoryWindow!('/', {limit: 100, query: 'page-', hideGitignored: true, cursor: first.nextCursor});
     expect(new Set([...first.nodes, ...next.nodes].map(node => node.path)).size).toBe(200);
     expect(queries).toEqual([['getNodes'], ['getChildrenPage'], ['readDirectoryWindow'], ['readDirectoryWindow']]);
+});
+
+it.each(['private', 'entertainment', 'toolbox'] as const)('prepares only the authorized %s root in the opening request', async workspaceRoot => {
+    const requests: string[] = [], url = server.origin + '/api/application', clientId = 'root-' + workspaceRoot;
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
+        return auth.fetcher(input, init);
+    };
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher, startup: {read: {eventBaseline: true}, workspaceRoot}});
+    const peer = new HttpViewClient(clientId, url, fetcher); clients.push(peer);
+    const opened = await peer.start({prepared, deferEvents: true});
+    expect(requests).toEqual(['bootstrap']);
+    expect(opened.initialWorkspace?.kind).toBe(workspaceRoot);
+    expect(opened.initialNotesNavigation).toBeUndefined();
+    if (opened.initialWorkspace?.kind === 'toolbox') await opened.initialWorkspace.toolbox.dispose();
+    else if (opened.initialWorkspace && 'navigation' in opened.initialWorkspace)
+        expect(opened.initialWorkspace.navigation.directory.nodes).toBeInstanceOf(Array);
+    else throw Error('Expected initial directory');
+});
+
+it.each(['notes','private','entertainment'] as const)('opens the %s file capability without a directory for detail routes', async fileWorkspace => {
+    const requests: string[] = [], url = server.origin + '/api/application', clientId = 'file-' + fileWorkspace;
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
+        return auth.fetcher(input, init);
+    };
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher, startup: {read: {eventBaseline: true}, fileWorkspace}});
+    const peer = new HttpViewClient(clientId, url, fetcher); clients.push(peer);
+    const opened = await peer.start({prepared, deferEvents: true});
+    expect(requests).toEqual(['bootstrap']);
+    expect(opened.initialWorkspace).toMatchObject({kind: fileWorkspace, files: {cwd: '/', fs: {driver: expect.anything()}}});
+    expect(opened.initialWorkspace).not.toHaveProperty('navigation');
+    expect(opened.initialNotesNavigation).toBeUndefined();
+});
+
+it.each([{workspaceRoot: '/etc'}, {notesRoot: true, workspaceRoot: 'private'}, {fileWorkspace: '/etc'},
+    {fileWorkspace: 'private', notesRoot: true}])('rejects arbitrary and conflicting startup roots', async selection => {
+    const url = server.origin + '/api/application', clientId = 'invalid-root';
+    const response = await auth.fetcher(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({kind: 'bootstrap', version: RPC_VERSION, clientId, startup: {read: {}, ...selection}})});
+    expect(response.ok).toBe(false);
+    expect((await response.json()).error.code).toBe('EINVAL');
 });

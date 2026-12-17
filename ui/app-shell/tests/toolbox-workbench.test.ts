@@ -23,7 +23,7 @@ import { ToolboxWorkbench } from '../src/toolbox/ToolboxWorkbench';
 import { ToolDetailsEditor } from '../src/toolbox/ToolDetailsEditor';
 import { legacyToolboxRoute, SCHEDULED_TASKS_PATH, TOOLBOX_KINDS } from '../src/toolbox/routes';
 import { MCPServerConnection } from '../../../backend/kernel-adapters/src/llm-management/skills/mcp-client';
-import { getLogger, t } from '@nestos/common';
+import { getLogger, randomUUID, t } from '@nestos/common';
 import mediaProbeExamples from '../src/config/media-probe-examples.json';
 
 let runtime: ApplicationRuntime;
@@ -371,11 +371,11 @@ it('groups tools by purpose and MCP source, and search reveals nested matches', 
     expect(f.sidebar.querySelector('[data-item-id="/tool-groups/files"] .vfs-directory-item__header')?.getAttribute('aria-expanded')).toBe('true');
 });
 it('edits model resources inline, keeps provider keys out of the list and remaps archived connections', async () => {
-    const f = await setup();
-    await runtime.agentService.saveProvider({ id: 'custom', name: 'Local model', implementation: 'openai-compatible', baseURL: 'http://localhost:1234', apiKey: 'private-key', models: [] });
+    const f = await setup(), apiKey = randomUUID();
+    await runtime.agentService.saveProvider({ id: 'custom', name: 'Local model', implementation: 'openai-compatible', baseURL: 'http://localhost:1234', apiKey, models: [] });
     await runtime.agentService.saveConnection({ id: 'custom-conn', name: 'Fast model', providerId: 'custom', enabled: false, metadata: { custom: 'keep' } });
     await vi.waitFor(() => expect(f.sidebar.textContent).toContain('Local model'));
-    expect(f.sidebar.textContent).not.toContain('private-key');
+    expect(f.sidebar.textContent).not.toContain(apiKey);
     f.workbench.setFilter('models');
     await f.workbench.openResource('/providers/custom');
     await vi.waitFor(() => expect(f.main.querySelector('#provider-form')).not.toBeNull());
@@ -393,7 +393,7 @@ it('edits model resources inline, keeps provider keys out of the list and remaps
     const providerId = paths.find(path => path.startsWith('/providers/'))!.split('/').pop()!;
     const connectionId = paths.find(path => path.startsWith('/connections/'))!.split('/').pop()!;
     expect((await runtime.agentService.getFullConnection(connectionId))?.providerId).toBe(providerId);
-    expect((await runtime.agentService.getFullProvider(providerId))?.apiKey).toBe('private-key');
+    expect((await runtime.agentService.getFullProvider(providerId))?.apiKey).toBe(apiKey);
 });
 it('writes tool usage into the selected agent policy and preserves unrelated grants', async () => {
     const f = await setup();
@@ -814,6 +814,14 @@ it('deletes a provider with the selected default connection and clears the prefe
     expect(await runtime.agentService.getDefaultConnection()).toBeNull();
     expect(await runtime.agentService.getFullConnection('default')).toBeNull();
 });
+function providerMenu(sidebar: HTMLElement, id: string) {
+    return vi.waitFor(() => {
+        const button = sidebar.querySelector<HTMLButtonElement>(`[data-item-id="/model-groups/${id}"] [data-action="item-menu"]`);
+        if (!button) throw new Error('Waiting for provider actions');
+        return button;
+    });
+}
+
 it('shows orphan connections separately and restores their original association when the preset is added again', async () => {
     const f = await setup(), service = runtime.agentService;
     await service.deleteProvider('volcengine');
@@ -825,8 +833,7 @@ it('shows orphan connections separately and restores their original association 
     const path = await f.resources.create('providers', 'Volcengine (火山方舟)', undefined, 'volcengine');
     expect(path).toBe('/providers/volcengine');
     await vi.waitFor(() => expect(f.sidebar.querySelector('[data-item-id="/invalid-model-connections"]')).toBeNull());
-    const group = f.sidebar.querySelector<HTMLElement>('[data-item-id="/model-groups/volcengine"]')!;
-    group.querySelector<HTMLButtonElement>('[data-action="item-menu"]')!.click();
+    (await providerMenu(f.sidebar, 'volcengine')).click();
     expect(document.querySelector('[data-action="provider-settings"]')).not.toBeNull();
     expect(document.querySelector('[data-action="delete-resource"]')).not.toBeNull();
     expect((await service.getConnection('conn-volcengine-vision'))?.providerId).toBe('volcengine');
@@ -860,7 +867,7 @@ it('deletes builtin providers and their connections while retaining independent 
     await service.saveConnection({ id: 'cascade-connection', name: 'Cascade connection', providerId: 'volcengine' });
     await service.saveAgent({ id: 'cascade-agent', name: 'Affected agent', type: 'agent', config: {} });
     f.workbench.setFilter('models');
-    f.sidebar.querySelector<HTMLButtonElement>('[data-item-id="/model-groups/volcengine"] [data-action="item-menu"]')!.click();
+    (await providerMenu(f.sidebar, 'volcengine')).click();
     document.querySelector<HTMLButtonElement>('[data-action="delete-resource"]')!.click();
     await vi.waitFor(() => expect(document.querySelector('.settings-modal')?.textContent).toContain('Cascade connection'));
     expect(document.querySelector('.settings-modal')?.textContent).toContain('Cascade connection');

@@ -2,7 +2,6 @@ import {directoryUpload, pickUploadFiles, uploadBatch} from '../files/upload';
 import {Toast} from '@nestos/ui-common';
 import {describeErrorReason} from '@nestos/vfs-ui';
 import {referenceViewer} from '../browser/reference-viewer';
-import {bookPlugin} from '../browser/conversion/questions/entry';
 import { createNestOSVFSUI as createVFSUI } from '../browser/vfs-presentation';
 import {conversionActions, type ConvertFile} from '../browser/conversion/entry';
 import {FileFavorites} from '../browser/file-favorites';
@@ -209,26 +208,23 @@ export class Workbench {
         const { editorConfig } = this.config;
 
         const mentionScope = editorConfig?.mentionScope;
-        const mentionPlugin = mentionScope !== undefined
-            ? new (await import('@nestos/mdxeditor')).MentionPlugin({
-                providers: createVFSMentionProviders(this.engine, mentionScope),
-                onMentionClick: (_providerKey: string, nodeId: string) => {
-                    this.config.onNavigate?.({ target: 'self', action: 'open', resourceId: nodeId });
-                },
-            })
-            : undefined;
-
-        const basePlugins = [
-            ...(editorConfig?.plugins || []),
-            ...(runtimeOptions?.plugins || []),
-        ];
+        const basePlugins = [...(editorConfig?.plugins || []), ...(runtimeOptions?.plugins || [])];
+        const study = basePlugins.includes('cloze:cloze') && !runtimeOptions.readOnly && !editorConfig?.readOnly && editorConfig?.canCreateEntries !== false;
+        const [mentions, notebook] = await Promise.all([
+            mentionScope !== undefined ? import('@nestos/mdxeditor') : undefined,
+            study ? import('../browser/conversion/questions/entry') : undefined,
+        ]);
+        const mentionPlugin = mentions && new mentions.MentionPlugin({
+            providers: createVFSMentionProviders(this.engine, mentionScope),
+            onMentionClick: (_providerKey: string, nodeId: string) => {
+                this.config.onNavigate?.({target: 'self', action: 'open', resourceId: nodeId});
+            },
+        });
         const plugins = mentionPlugin
             ? [...basePlugins.filter(p => p !== 'autocomplete:mention'), mentionPlugin]
             : basePlugins;
 
-        if(basePlugins.includes('cloze:cloze')&&!runtimeOptions.readOnly&&!editorConfig?.readOnly&&editorConfig?.canCreateEntries!==false){
-            plugins.push(bookPlugin(this.bookHost()));
-        }
+        if (notebook) plugins.push(notebook.bookPlugin(this.bookHost()));
         const mergedOptions: EditorOptions = {
             ...editorConfig,
             ...runtimeOptions,

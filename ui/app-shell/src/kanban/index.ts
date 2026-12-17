@@ -1,8 +1,41 @@
 import '@nestos/kanban-ui/style.css';
 import '../styles/kanban-theme.css';
+import {folderBrowserPath} from '@nestos/app-contracts';
 import {createWorkspaceModule} from '../workspaces/module';
+import type {PageHost} from '../workspaces/page-entry';
+import {kanbanReferenceLink, sessionUrl} from './links';
+import {sessionInteractionDialog} from './session-interactions';
+import {openTaskDiscussion} from './task-discussion';
 import {KanbanWindowWorkbench, type KanbanWorkspaceOptions} from './windows';
-export {openTaskDiscussion} from './task-discussion';
-export {sessionInteractionDialog} from './session-interactions';
 
-export function createKanbanWorkspace(options: KanbanWorkspaceOptions) {return createWorkspaceModule(new KanbanWindowWorkbench(options));}
+export {openTaskDiscussion, sessionInteractionDialog};
+
+export function createKanbanWorkspace(options: KanbanWorkspaceOptions) {
+    const controller = new KanbanWindowWorkbench(options);
+    const module = createWorkspaceModule(controller);
+    const workbench = Object.assign(module.workbench, {
+        openDecisionCreation: controller.openDecisionCreation.bind(controller),
+        openLoopCreation: controller.openLoopCreation.bind(controller),
+    });
+    return {...module, workbench};
+}
+
+export function createPage(host: PageHost) {
+    const {initialRead: initial, services, backend, navigate, sidebar, editor, windows, initialResource, selected} = host;
+    const openChat = (resourceId: string) => navigate({target: 'chat', resourceId, options: {newTab: true}});
+    return createKanbanWorkspace({
+        initialCatalog: initial?.kanbanCatalog?.value,
+        initialDecision: initial?.request.decision ? {...initial.request.decision, ...initial.decision} : undefined,
+        initialTask: initial?.request.task && initial.task ? {...initial.request.task, ...initial.task} : undefined,
+        service: services.kanban, sidebar, editor, windows, initialResource, selected, sessionUrl,
+        referenceLink: kanbanReferenceLink(services.projects),
+        openVerificationSession: async (title, inputText) => {
+            const local = (await services.projects.list()).find(project => project.protected && project.project.id !== 'root');
+            if (!local) throw Object.assign(new Error('Local project unavailable'), {code: 'VERIFICATION_LOCAL_PROJECT_UNAVAILABLE'});
+            await navigate({target: 'chat', action: 'create', create: {title, parentPath: folderBrowserPath(local.path)}, state: {inputText}}, true);
+        },
+        openTaskDiscussion: async (board, item, prompt) => openChat(await openTaskDiscussion(services, backend, board, item, prompt)),
+        openSessionInteraction: sessionInteractionDialog(services.projects, openChat),
+        openSession: resourceId => navigate({target: 'chat', resourceId, options: {newTab: true}}, false, 'kanban-link'),
+    });
+}

@@ -15,6 +15,8 @@ export interface WorkbenchTagQuery {
     /** When true, return archived sessions/swarms instead of active ones. */
     archived?: boolean;
     cursor?: string;
+    /** Include direct child summaries only if the visible local row is already materialized in this page. */
+    expandedSessionKey?: string;
     familyParent?: {projectId: string; path: string};
 }
 

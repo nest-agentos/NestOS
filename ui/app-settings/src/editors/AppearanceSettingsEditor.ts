@@ -1,27 +1,38 @@
 // @file: app-settings/editors/AppearanceSettingsEditor.ts
-import {getLocale, t, type Locale} from '@nestos/common';
+import {createModuleLogger, getLocale, randomUUID, readReadingBackground, t, type Locale} from '@nestos/common';
 import {BaseSettingsEditor, type EditorOptions} from '@nestos/ui-common-adapter';
 import type { SettingsPort as SettingsService } from '@nestos/app-contracts/settings';
 
 import {bindReadingBackground, loadReadingBackground, readingBackgroundMarkup} from './reading-background';
 
 type ThemeMode = 'light' | 'dark' | 'system';
+type Preferences = Pick<SettingsService, 'readPreference' | 'writePreference'>;
+type OpenPreferences = () => Preferences | Promise<Preferences>;
+export interface AppearanceDocuments {theme: unknown; readingBackground: unknown}
 
 const THEME_PATH = '/ui/theme.json';
 const THEME_CHANGE_EVENT = 'app:theme-change';
+const log = createModuleLogger('appearance');
 
-export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService> {
+function themeMode(value: unknown): ThemeMode {
+    const mode = (value as {mode?: unknown} | null)?.mode;
+    return mode === 'light' || mode === 'dark' ? mode : 'system';
+}
+
+// Preference changes use the theme and reading events, not tag/contact notifications.
+export class AppearanceSettingsEditor extends BaseSettingsEditor<OpenPreferences> {
     protected override supportsFormRecovery = true;
 
-    constructor(container: HTMLElement, service: SettingsService, options: EditorOptions,
-        private readonly saveLanguage?: (locale: Locale) => Promise<void>) {super(container, service, options);}
+    constructor(container: HTMLElement, service: OpenPreferences, options: EditorOptions,
+        private readonly saveLanguage?: (locale: Locale) => Promise<void>,
+        private initial?: AppearanceDocuments) {super(container, service, options);}
 
     protected override afterRestoreRecovery(): void {
         this.container.querySelector('#appearance-language')?.dispatchEvent(new Event('change'));
     }
 
     async render() {
-        const [current, reading] = await Promise.all([this.loadMode(), loadReadingBackground(this.service)]);
+        const [current, reading] = await this.loadPreferences();
         this.container.innerHTML = `
             <div class="settings-page">
                 <h2 class="settings-page__title">${t('appearance.title')}</h2>
@@ -31,13 +42,26 @@ export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService
                     ${this.renderOption('system', t('appearance.system'), current)}
                     ${this.renderOption('dark', t('appearance.dark'), current)}
                 </div>
+                <p class="st-appearance__theme-error" role="alert" hidden></p>
                 ${readingBackgroundMarkup(reading)}
                 ${this.languageMarkup()}
             </div>`;
         this.bindTheme();
-        bindReadingBackground(this.container, this.service, reading);
+        bindReadingBackground(this.container, this.writer, reading);
         this.bindLanguage();
     }
+
+    private async loadPreferences() {
+        const prepared = this.initial;
+        this.initial = undefined;
+        if (prepared) return [themeMode(prepared.theme), readReadingBackground(prepared.readingBackground)] as const;
+        const preferences = await this.service();
+        return Promise.all([this.loadMode(preferences), loadReadingBackground(preferences)]);
+    }
+
+    private readonly writer: Pick<Preferences, 'writePreference'> = {
+        writePreference: async (path, content) => (await this.service()).writePreference(path, content),
+    };
 
     private languageMarkup() {
         if (!this.saveLanguage) return '';
@@ -77,12 +101,25 @@ export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService
 
     private bindTheme() {
         const buttons = this.container.querySelectorAll<HTMLButtonElement>('.st-appearance__option');
+        const error = this.container.querySelector<HTMLElement>('.st-appearance__theme-error')!;
         buttons.forEach(btn => {
             btn.addEventListener('click', async () => {
                 const mode = btn.dataset.mode as ThemeMode;
-                await this.saveMode(mode);
-                window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: { mode } }));
-                buttons.forEach(b => b.classList.toggle('st-appearance__option--active', b === btn));
+                const operationId = randomUUID(), start = performance.now();
+                buttons.forEach(b => b.disabled = true);
+                error.hidden = true;
+                try {
+                    await this.saveMode(mode);
+                    window.dispatchEvent(new CustomEvent(THEME_CHANGE_EVENT, { detail: { mode } }));
+                    buttons.forEach(b => b.classList.toggle('st-appearance__option--active', b === btn));
+                    log.debug('appearance.theme', {operationId, stage: 'persist', result: 'success', durationMs: performance.now() - start});
+                } catch (failure) {
+                    const raw = (failure as {code?: unknown})?.code;
+                    const code = typeof raw === 'string' && /^[A-Z0-9_]{1,80}$/.test(raw) ? raw : 'THEME_SAVE_FAILED';
+                    log.warn('appearance.theme', {operationId, stage: 'persist', result: 'failure', code, durationMs: performance.now() - start});
+                    error.textContent = `${t('workbench.saveFailed')} (${code})`;
+                    error.hidden = false;
+                } finally { buttons.forEach(b => b.disabled = false); }
             });
         });
     }
@@ -117,18 +154,17 @@ export class AppearanceSettingsEditor extends BaseSettingsEditor<SettingsService
         </div>`;
     }
 
-    private async loadMode(): Promise<ThemeMode> {
+    private async loadMode(preferences: Preferences): Promise<ThemeMode> {
         try {
-            const raw = await this.service.readPreference(THEME_PATH);
+            const raw = await preferences.readPreference(THEME_PATH);
             const json = JSON.parse(typeof raw === 'string' ? raw : new TextDecoder().decode(raw as ArrayBuffer));
-            const m = json?.mode;
-            return m === 'light' || m === 'dark' || m === 'system' ? m : 'system';
+            return themeMode(json);
         } catch {
             return 'system';
         }
     }
 
     private async saveMode(mode: ThemeMode): Promise<void> {
-        await this.service.writePreference(THEME_PATH, JSON.stringify({ mode }, null, 2));
+        await this.writer.writePreference(THEME_PATH, JSON.stringify({ mode }, null, 2));
     }
 }

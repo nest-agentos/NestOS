@@ -9,6 +9,18 @@ const current = {...old, version: 'new', digest: 'new'};
 const draft: ComposerDraft = {scopeId: 'stable', revision: 4, textRevision: 2, text: 'Keep this input', attachments: [], target: old};
 const catalog: CallTargetCatalog = {entries: [{id: 'current', label: 'Assistant', target: current}], loading: false};
 describe('next input target restoration', () => {
+    it.each([
+        ['accepted', {}, false],
+        ['unknown', {sessionRequest: {submission: {id: 'op'}}}, false],
+        ['submitting', {request: {submission: {id: 'op'}}}, false],
+        ['unknown', {sessionRequest: {expectedBranch: 'other'}}, false],
+        ['unknown', {}, true],
+    ] as const)('checks project identity only for an unfinished legacy send (%s, %j)', async (status, input, lookup) => {
+        const record = {context: {operationId: 'op', viewId: 'old'}, conversationId: 'session', kind: 'send', status, input};
+        const store = await SessionChatStore.open({} as never, 'session', 'main', new AssetService(),
+            {revision: 1, uiState: {operationRecords: [record]}});
+        expect(store.needsSubmissionLookup()).toBe(lookup);
+    });
     it('keeps the initial target clean while real edits and failed saves remain dirty', async () => {
         const uiState = {branchDrafts: {main: {inputToken: draft.scopeId, inputTarget: old}}};
         const write = vi.fn().mockRejectedValueOnce(new Error('Save failed')).mockImplementation(async (_, revision, patch) =>

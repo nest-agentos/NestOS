@@ -11,6 +11,9 @@
 | app-shell/toolbox | 分类、抽屉展示、资源编辑器装配及模块生命周期 | createToolboxModule |
 | app-shell/configuration | 删除影响展示与用户选择 | ConfigurationDeletionDialog |
 | app-shell/browser | 文件编辑器连接、保存、媒体预览 | connectEditorLifecycle |
+| app-shell/workspaces | 选择工作区入口，管理布局、导航、可见性和释放 | pageEntries、PageHost |
+| app-shell/mail、calendar、kanban、digital-twin | 消费本页首屏投影、装配业务组件与按需资源 | createPage |
+| mail-tools | 冻结选集规则、邮件分析指令、分片证据格式与摘要 | prepareMailAnalysis、readMailEvidence |
 | digital-twin、digital-twin-ui | 来源发现、知识与扫描执行，工作台呈现和表单 | DigitalTwinService、TwinWorkbench |
 | kanban-development、git-delivery | 软件批次核验、修复与升级，Git 交付依据 | createSoftwareBatchVerification、runtime |
 | app-settings | 看板与梦境模型、服务设置及延迟读取 | harnessSettingsSections、board-settings |

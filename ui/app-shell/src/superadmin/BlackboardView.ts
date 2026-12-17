@@ -3,15 +3,12 @@ import {createModuleLogger, escapeHTML, randomUUID, t} from '@nestos/common';
 import type {
     BlackboardItemPreview,
     PendingConfirmationRecord,
-    SessionBlackboardPort,
     SuperadminActionName,
     SuperadminBlackboardDataset,
     SuperadminBlackboardItem,
     SuperadminBlackboardSnapshot,
-    SuperadminChangeEvent,
-    SuperadminPort,
 } from '@nestos/app-contracts/superadmin';
-import {ViewRefresh} from '../lifecycle/view-refresh';
+import type {ManagementBlackboardOptions} from './blackboard';
 import {extractMarkdownTasks, renderBlackboardMarkdown} from './blackboard-markdown';
 import {createBlackboardPreviewModal, type PreviewModalItem} from './BlackboardPreviewModal';
 
@@ -40,28 +37,6 @@ const ACTION_LABEL_KEYS: Partial<Record<SuperadminActionName, Parameters<typeof 
     'kanban.task.cancel': 'superadmin.blackboard.action.kanban.task.cancel',
     'kanban.decision.run': 'superadmin.blackboard.action.kanban.decision.run',
 };
-
-export interface ManagementBlackboardOptions {
-    port?: SuperadminPort;
-    sessionPort?: SessionBlackboardPort;
-    sessionId: string;
-    branch: string;
-    canOperate: boolean;
-    isActive?: () => boolean;
-    onProposed?: (record: PendingConfirmationRecord) => void;
-    onOpenUrl?: (url: string) => void;
-    onInsertPrompt?: (text: string) => Promise<void> | void;
-    onSendPrompt?: (text: string) => Promise<void> | void;
-    report?: (error: unknown) => void;
-}
-
-export interface ManagementBlackboardHandle {
-    element: HTMLElement;
-    invalidate(event: SuperadminChangeEvent): void;
-    syncConfirmations(records: readonly PendingConfirmationRecord[]): void;
-    start(): void;
-    close(): void;
-}
 
 function refKey(ref: NonNullable<SuperadminBlackboardItem['ref']>): string {
     return `${ref.kind}:${ref.scope}:${ref.id}`;
@@ -125,7 +100,7 @@ function renderItemRow(item: SuperadminBlackboardItem, checked: boolean, pinned:
 }
 
 /** Mounts the collaborative session blackboard (records + interactive Markdown + floating preview). */
-export function mountManagementBlackboard(host: HTMLElement, options: ManagementBlackboardOptions): ManagementBlackboardHandle {
+export function createBlackboardView(host: HTMLElement, options: ManagementBlackboardOptions) {
     const root = document.createElement('aside');
     root.className = 'superadmin__blackboard';
     root.hidden = true;
@@ -138,7 +113,6 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
     let selectedQuote = '';
     let busy = false;
     let closed = false;
-    let revision = 0;
     let feedback: {text: string; error?: boolean; requestId?: string} | undefined;
     const selectedByTab = new Map<string, Set<string>>();
     const mdTasksByTab = new Map<string, Set<number>>();
@@ -146,13 +120,6 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
     const liveStatuses = new Map<string, string>();
     const proposedRows = new Map<string, {datasetId:string; itemId:string}>();
     const rowKey = (datasetId:string,itemId:string) => JSON.stringify([datasetId,itemId]);
-
-    const visible = () => !closed && !document.hidden && !host.hidden && !host.inert && (options.isActive?.() ?? true);
-
-    async function readSnapshot(): Promise<SuperadminBlackboardSnapshot | undefined> {
-        if (options.sessionPort) return options.sessionPort.read(options.sessionId, options.branch);
-        return options.port?.readBlackboard?.(options.sessionId, options.branch);
-    }
 
     async function fetchPreview(entry: PreviewModalItem): Promise<BlackboardItemPreview> {
         if (entry.item.content) {
@@ -201,33 +168,6 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
             await proposeDirectAction(entry.datasetId, action, [entry.item.id]);
         },
         onOpenUrl: options.onOpenUrl,
-    });
-
-    const refresh = new ViewRefresh({
-        visible,
-        delay: 150,
-        report: () => {},
-        run: async () => {
-            const started = performance.now(), operationId = randomUUID(), requested = revision;
-            const fields = {operation: 'superadmin.blackboard.read', operationId, sessionId: options.sessionId, stage: 'read'};
-            try {
-                const next = await readSnapshot();
-                if (closed || requested !== revision) return;
-                applySnapshot(next);
-                log.debug('blackboard.read', {...fields, result: 'success', count: next?.datasets.length ?? 0, durationMs: Math.round(performance.now() - started)});
-            } catch (error) {
-                const code = String((error as {code?: unknown})?.code ?? 'BLACKBOARD_READ_FAILED');
-                log.warn('blackboard.read', {...fields, result: 'failure', code: /^[A-Z][A-Z0-9_]{0,63}$/.test(code) ? code : 'BLACKBOARD_READ_FAILED', durationMs: Math.round(performance.now() - started)});
-                if (!closed && snapshot) {
-                    feedback = {text: t('superadmin.blackboard.readFailed'), error: true};
-                    render();
-                }
-            }
-        },
-    });
-
-    const stopSessionSub = options.sessionPort?.onChange(event => {
-        if (event.sessionId === options.sessionId) refresh.mark('blackboard');
     });
 
     function selectionFor(tabId: string): Set<string> {
@@ -670,13 +610,6 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
     host.append(root);
 
     return {
-        element: root,
-        invalidate(event: SuperadminChangeEvent) {
-            if (event.kind === 'permissions') {revision++; refresh.mark('permissions'); return;}
-            if ((event.kind === 'blackboard' && (!event.resourceId || event.resourceId === options.sessionId)) || event.kind === 'refresh') {
-                refresh.mark(event.kind);
-            }
-        },
         syncConfirmations(records: readonly PendingConfirmationRecord[]) {
             let changed = false;
             const seen = new Set<string>();
@@ -702,12 +635,16 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
             }
             if (changed && !closed && !root.hidden) {render(); previewModal.refreshMeta();}
         },
-        start() {refresh.mark('open');},
+        applySnapshot,
+        readFailed() {
+            if (!closed && snapshot) {
+                feedback = {text: t('superadmin.blackboard.readFailed'), error: true};
+                render();
+            }
+        },
         close() {
             closed = true;
-            stopSessionSub?.();
             previewModal.close();
-            void refresh.close();
             root.removeEventListener('click', onClick);
             root.removeEventListener('change', onChange);
             root.removeEventListener('input', onInput);

@@ -1,11 +1,11 @@
 import {MOBILE_NAVIGATION_QUERY, Toast} from '@nestos/ui-common';
 import {ACTION_ICONS, harnessSessionDisplayTitle} from '@nestos/common';
-import {mountSessionRunCards} from '../rooms/workflow-session';
+import {notifyPanelVisibility} from '../lifecycle/panel-visibility';
 import {sessionRoomChainPath,roomChainPath, roomPath, roomRoute, sessionMonitorLimit, type RoomRoute} from '@nestos/app-contracts';
 import {sessionSubtreeIds} from '@nestos/app-contracts';
 import type {RoomSummary,RoomView,RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
 import type {PageOptions as RoomPageOptions,RoomBackend,RoomPage} from '../rooms/page';
-import {WorkflowFamilyList} from '../rooms/workflow-family';
+import {workflowList, type WorkflowList} from '../rooms/workflow-list';
 import {roomDirectoryEntries} from '../rooms/sidebar';
 import { fileWindowLabel } from '@nestos/workbench';
 import {resolveSystemPath, systemLineOffset} from './system-path';
@@ -114,8 +114,9 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH, SUPERADMIN_SESSIONS_FOLDER} from '@nestos/app-contracts/superadmin';
-import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
-import {mountManagementBlackboard} from '../superadmin/BlackboardView';
+import type {ManagementPanels} from '../superadmin/workbench-panels';
+import {setManagementArchive} from '../superadmin/archive';
+import {attachSessionPanels} from '../superadmin/session-panels';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
 
@@ -324,10 +325,10 @@ export class SessionWorkbench implements WorkspaceController {
     private startNavigation?: () => Promise<ProjectNavigationView | undefined>;
     private pendingNavigation?: {path: string; options: ProjectNavigationOptions; select: boolean};
     private projectNavigation?: ProjectNavigation;
-    private readonly workflowLists=new Set<WorkflowFamilyList>();
+    private readonly workflowLists=new Set<WorkflowList>();
     private createWorkflowList() {
         if (!this.backend.roomWorkflows) return;
-        const list=new WorkflowFamilyList(this.backend.roomWorkflows,path=>this.openResource(path,{fromSidebar:true}),error=>this.report(error),
+        const list=workflowList(this.backend.roomWorkflows,path=>this.openResource(path,{fromSidebar:true}),error=>this.report(error),
             async (path, archived) => { await this.archiveTagEntries([{kind: 'swarm', path}], archived); this.tagDrawer?.invalidate(); });
         this.workflowLists.add(list);
         return list;
@@ -1461,6 +1462,7 @@ export class SessionWorkbench implements WorkspaceController {
     async setVisible(visible: boolean): Promise<void> {
         if (this.visible === visible || this.closed) return;
         this.visible = visible;
+        notifyPanelVisibility(this.tabs.current?.panel);
         this.syncFavoritesVisibility();
         if (this.active) this.roomPages.get(this.active)?.setVisible(visible);
         this.tagDrawer?.setVisible(visible && this.navigationVisible);
@@ -1853,13 +1855,15 @@ export class SessionWorkbench implements WorkspaceController {
                         assets = createFileSystemView({ viewId: `editor-attachments:${target.sessionId}`, mounts: [{ mountId: 'attachments', at: '/', root: '/attachments', fs: context.context.fs, access: 'rw' }] });
                         editor = await load.read(async () => editor = await this.factory(mount!,
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
-                        if (this.management && prepared?.project?.project.id === SUPERADMIN_PROJECT_ID) {
-                            load.check();
-                            previewCleanup = this.mountSessionConfirmations(this.tabs.get(tabId)!, target.sessionId,branch ?? manifest.currentBranch);
-                        } else if (this.backend.blackboard) {
-                            load.check();
-                            previewCleanup = this.mountSessionBlackboard(this.tabs.get(tabId)!, target.sessionId, branch ?? manifest.currentBranch);
-                        }
+                        load.check();
+                        const tab = this.tabs.get(tabId)!;
+                        previewCleanup = attachSessionPanels(tab.panel, {
+                            sessionId: target.sessionId, branch: branch ?? manifest.currentBranch ?? 'main',
+                            management: prepared?.project?.project.id === SUPERADMIN_PROJECT_ID ? this.management : undefined,
+                            backend: this.backend, openUrl: this.management?.openUrl, editor: () => tab.value?.editor,
+                            isActive: () => this.visible && !this.closed && this.tabs.current === tab,
+                            openResource: path => this.openResource(path), report: error => this.report(error),
+                        });
                     } else {
                         let revision: string | undefined;
                         const bytes = await load.read(() => context.context.fs.driver.readContent(target.path, { encoding: 'binary', signal: load.signal, onRevision: value => { revision = value; } }));
@@ -3669,61 +3673,6 @@ export class SessionWorkbench implements WorkspaceController {
         this.tail = work.catch(() => {});
         await work;
     }
-    private mountSessionConfirmations(tab: WorkbenchTab<RetainedEditor>, sessionId: string,branch:string): () => void {
-        const api=this.backend.roomWorkflows,active=()=>this.visible && !this.closed && this.tabs.current===tab;
-        const closeCards=api && mountSessionRunCards(tab.panel,api,{sessionId,branch},
-            (run,id)=>void this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID,run,id)).catch(e=>this.report(e)),active);
-        const dock=mountManagementConfirmations(tab.panel, {...this.management!,
-            reportDelivery: diagnostic => this.backend.reportClientDiagnostic?.(diagnostic)}, sessionId, error => this.report(error), {
-            isActive: active,
-            branch,
-            sessionPort: this.backend.blackboard,
-            onInsertPrompt: async text => {
-                const editor = tab.value?.editor;
-                if (!editor || !active()) return;
-                if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
-                else {editor.setText?.(text); editor.focus?.();}
-            },
-            onSendPrompt: async text => {
-                const editor = tab.value?.editor;
-                if (!editor || !active()) return;
-                if (editor.commands.sendMessage) await editor.commands.sendMessage({text});
-                else if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
-            },
-        });
-        return ()=>{closeCards?.();dock.close();};
-    }
-
-    private mountSessionBlackboard(tab: WorkbenchTab<RetainedEditor>, sessionId: string, branch: string): () => void {
-        const active = () => this.visible && !this.closed && this.tabs.current === tab;
-        const board = mountManagementBlackboard(tab.panel, {
-            sessionPort: this.backend.blackboard!,
-            sessionId,
-            branch,
-            canOperate: false,
-            isActive: active,
-            onOpenUrl: url => {
-                if (this.management?.openUrl) this.management.openUrl(url);
-                else if (url.startsWith('#/')) window.location.hash = url;
-            },
-            onInsertPrompt: async text => {
-                const editor = tab.value?.editor;
-                if (!editor || !active()) return;
-                if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
-                else {editor.setText?.(text); editor.focus?.();}
-            },
-            onSendPrompt: async text => {
-                const editor = tab.value?.editor;
-                if (!editor || !active()) return;
-                if (editor.commands.sendMessage) await editor.commands.sendMessage({text});
-                else if (editor.commands.appendDraft) await editor.commands.appendDraft({text});
-            },
-            report: error => this.report(error),
-        });
-        board.start();
-        return () => board.close();
-    }
-
     private managementSessionMenu(id: string, title: string, defaults: MenuItem<VFSNodeUI>[]): MenuItem<VFSNodeUI>[] {
         const options = this.management!;
         const readActions = defaults.filter(entry => 'id' in entry && ['export', 'favorite'].includes(entry.id));
@@ -3867,6 +3816,7 @@ export class SessionWorkbench implements WorkspaceController {
                 if (tab.value) await this.restoreEditor(tab.value);
                 else {
                     const report = (error: unknown) => this.report(error);
+                    const {mountManagementArchive, mountManagementPage} = await load.read(() => import('../superadmin/management-pages'));
                     const cleanup = id === 'archive' ? await mountManagementArchive(tab.panel, options, session => this.openResource(session), report)
                         : await mountManagementPage(tab.panel, id, options, report);
                     this.previewCleanup = cleanup; this.active = resource;

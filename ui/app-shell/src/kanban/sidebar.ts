@@ -70,7 +70,8 @@ export class KanbanSidebar {
             {id: 'refresh', label: t('kanban.refresh'), iconHTML: ACTION_ICONS.refreshView, placements: ['toolbar'], run: () => this.reload()},
         ];
     }
-    async start(): Promise<void> {
+    async start(initial?: readonly KanbanBoardSummary[]): Promise<void> {
+        if (initial && !this.catalog && !this.refresh.dirty) await this.prepare(initial);
         if (!this.catalog || this.refresh.dirty) await this.reload();
         if (this.closed) return;
         await this.browser.start();

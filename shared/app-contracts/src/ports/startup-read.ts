@@ -1,12 +1,19 @@
 import type {EventCursor} from '@nestos/vfs-core';
 import type {KanbanBoardSummary,KanbanDecisionQuery,KanbanDecisionSnapshot,KanbanTaskSnapshot,KanbanTaskSnapshotOptions} from '@nestos/kanban/contracts';
 import type {SuperadminOverview, SuperadminOverviewRequest} from '../superadmin';
+import type {TwinViewRequest, TwinViewSnapshot} from './digital-twin';
+export interface TwinStartupSelector {
+    page: Exclude<TwinViewRequest['page'], 'sources'>;
+    runId?: string;
+}
 export interface StartupReadRequest {
     documents?: string[];
     eventBaseline?: boolean;
     task?: {boardId:string;itemId:string}&KanbanTaskSnapshotOptions;
     decision?: {boardId:string;query:KanbanDecisionQuery};
     kanbanCatalog?: true;
+    twin?: TwinStartupSelector;
+    calendar?: true;
     inbox?: true;
     inboxPreview?: true;
     inboxThreadId?: string;
@@ -23,6 +30,7 @@ export interface StartupReadResult {
     task?:StartupReadSection<KanbanTaskSnapshot>;
     decision?:StartupReadSection<KanbanDecisionSnapshot>;
     kanbanCatalog?:StartupReadSection<KanbanBoardSummary[]>;
+    twin?: StartupReadSection<TwinViewSnapshot>;
     inbox?:StartupReadSection<import('@nestos/mail/contracts').MailPage>;
     inboxThread?:StartupReadSection<import('@nestos/mail/contracts').MailThreadPage>;
     superadminNavigation?: StartupReadSection<boolean>;

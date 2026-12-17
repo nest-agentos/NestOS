@@ -48,6 +48,8 @@ it.each([
         return Response.json(bootstrap,{headers:{'X-NestOS-Authenticated-User':'admin'}});
     });
     vi.stubGlobal('fetch',fetcher);
+    const {pinnedPageUser} = await import('../src/client/identity');
+    const previous = pinnedPageUser();
     const client=connectApplication();releases.push(()=>client.close());
     const ready = await client.ready;
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -60,7 +62,7 @@ it.each([
     }
     else expect(packet.initialView).toMatchObject({resourceId: resource, documents: ['theme', 'locale', 'session-browser:v1:admin.ui', 'reading-background'],
         workbench: {initialNavigation: false}});
-    expect(new Headers(init?.headers).get('X-NestOS-User')).toBeNull();
+    expect(new Headers(init?.headers).get('X-NestOS-User')).toBe(previous ?? null);
     await client.startDeferredEvents!();
     if (slug === 'kanban') {
         expect(fetcher).toHaveBeenCalledTimes(1);

@@ -1,3 +1,4 @@
+import {chainButton, chainElement, label} from './chain-elements';
 import {randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend, DiscussionGroup, DiscussionGroupEntry, RoomChainConfirmation, RoomChainPlan, RoomChainSource, RoomChainStageDraft,
     RoomMember, RoomSettings, RoomTarget} from '@nestos/app-contracts/services';
@@ -7,26 +8,7 @@ type Catalog = Required<Pick<ApplicationBackend, 'listRooms' | 'roomTargets'>> &
 interface Choice {label: string; category: string; source: RoomChainSource; preset?: RoomSettings}
 interface StageSelection {choice: number; checkpoint: boolean; query?: string; members?: RoomMember[]; editing?: boolean}
 type FormMode='sequence'|'append'|'discussion';
-export type SwarmButtonVariant = 'primary' | 'secondary' | 'ghost' | 'warning' | 'danger';
-export const chainElement = <K extends keyof HTMLElementTagNameMap>(tag: K, text?: string): HTMLElementTagNameMap[K] => {
-    const element = document.createElement(tag);
-    if (text !== undefined) element.textContent = text;
-    return element;
-};
-export function chainButton(label: string, action: () => void, variant: SwarmButtonVariant = 'secondary'): HTMLButtonElement {
-    const button = chainElement('button', label);
-    button.type = 'button'; button.onclick = action;
-    button.className = `swarm-btn swarm-btn--${variant}`;
-    return button;
-}
-export function label(text: string, control: HTMLElement): HTMLLabelElement {
-    const element = chainElement('label');
-    element.className = 'swarm-field';
-    const caption = chainElement('span', text);
-    caption.className = 'swarm-field__label';
-    element.append(caption, control);
-    return element;
-}
+export {chainButton, chainElement, label, type SwarmButtonVariant} from './chain-elements';
 
 async function chainChoices(backend: Catalog, projectId: string, mode: FormMode) {
     const [rooms, targets, catalog] = await Promise.all([backend.listRooms(projectId), backend.roomTargets(projectId),

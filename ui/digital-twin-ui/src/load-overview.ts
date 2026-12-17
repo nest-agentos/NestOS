@@ -1,8 +1,8 @@
 import type { TwinWorkbenchOptions } from './index';
-import type {TwinViewRequest} from '@nestos/app-contracts/services';
+import type {TwinViewRequest, TwinViewSnapshot} from '@nestos/app-contracts/services';
 
 /** Trace names and timings only; never include source contents or model credentials. */
-export function loadOverview(options: TwinWorkbenchOptions, signal: AbortSignal, request?: TwinViewRequest) {
+function overviewTrace(options: TwinWorkbenchOptions) {
     const started = Date.now(), pending = new Map<string, { stage: string; since: number }>();
     const durations: Array<{ stage: string; milliseconds: number }> = [];
     const stage = (key: string, name: string) => {
@@ -17,17 +17,26 @@ export function loadOverview(options: TwinWorkbenchOptions, signal: AbortSignal,
     };
     const diagnostic = () => ({ elapsedMs: Date.now() - started, ...options.service.diagnostics(),
         pending: [...pending.values()].map(item => ({ stage: item.stage, milliseconds: Date.now() - item.since })), completed: [...durations] });
+    return {stage, read, diagnostic};
+}
+
+export function loadOverview(options: TwinWorkbenchOptions, signal: AbortSignal, request?: TwinViewRequest, initial?: TwinViewSnapshot) {
+    const {stage, read, diagnostic} = overviewTrace(options);
     const configuration = !request || request.page === 'sources';
-    return bounded(() => Promise.all([
-        read('snapshot', () => request && options.service.readView ? options.service.readView(request) : options.service.snapshot(name => stage('snapshot', name))),
-        read('connections.list', () => configuration && !options.scheduledTasks ? options.connections() : Promise.resolve([])),
-        read('scanner.targets', () => configuration ? (options.service.scannerTargets?.() ?? Promise.resolve([])) : Promise.resolve([])),
-        read('twin.workspaces', () => options.service.workspaces?.() ?? Promise.resolve([])),
-        read('collection.tools', () => configuration ? (options.service.collectionTools?.() ?? Promise.resolve([])) : Promise.resolve([])),
-        read('source.connections', () => configuration && !options.scheduledTasks ? (options.service.listSourceConnections?.() ?? Promise.resolve({types: [], connections: []})) : Promise.resolve({types: [], connections: []})),
-        read('scanner.packages', () => configuration ? (options.packages?.list() ?? Promise.resolve([])) : Promise.resolve([])),
-        read('scanner.projects', () => configuration ? (options.projects?.() ?? Promise.resolve([])) : Promise.resolve([])),
-    ]), signal, diagnostic);
+    return bounded(() => {
+        const snapshot = read<TwinViewSnapshot>('snapshot', async () => initial ?? (request && options.service.readView
+            ? options.service.readView({...request, includeWorkspaces: true}) : options.service.snapshot(name => stage('snapshot', name))));
+        return Promise.all([
+            snapshot,
+            read('connections.list', () => configuration && !options.scheduledTasks ? options.connections() : Promise.resolve([])),
+            read('scanner.targets', () => configuration ? (options.service.scannerTargets?.() ?? Promise.resolve([])) : Promise.resolve([])),
+            read('twin.workspaces', async () => (request && (await snapshot).workspaces) ?? options.service.workspaces?.() ?? []),
+            read('collection.tools', () => configuration ? (options.service.collectionTools?.() ?? Promise.resolve([])) : Promise.resolve([])),
+            read('source.connections', () => configuration && !options.scheduledTasks ? (options.service.listSourceConnections?.() ?? Promise.resolve({types: [], connections: []})) : Promise.resolve({types: [], connections: []})),
+            read('scanner.packages', () => configuration ? (options.packages?.list() ?? Promise.resolve([])) : Promise.resolve([])),
+            read('scanner.projects', () => configuration ? (options.projects?.() ?? Promise.resolve([])) : Promise.resolve([])),
+        ]);
+    }, signal, diagnostic);
 }
 
 /** A view timeout does not cancel background scans or durable writes. */

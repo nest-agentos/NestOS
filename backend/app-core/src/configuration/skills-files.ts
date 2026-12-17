@@ -123,6 +123,7 @@ const noopAssets: IAssetOperations = {
 // ═══════════════════════════════════════════════════════════════
 
 export class SkillsEngine implements IFileSystem {
+    readonly onAny: (listener: (event: FSEvent) => void) => () => void;
     readonly revision = 0;
     async capabilitiesAt(_path: string) { return this.capabilities; }
     readonly viewId = 'skills';
@@ -136,6 +137,7 @@ export class SkillsEngine implements IFileSystem {
     constructor(service: IAgentManagementService) {
         const driverImpl = new SkillsDriver(service);
         this.driver = driverImpl;
+        this.onAny = listener => driverImpl.onAny(listener);
 
         // Tags impl delegates to driver's setTags
         const engine = this;
@@ -201,6 +203,12 @@ class SkillsDriver implements IFSDriver {
     /** @internal — used by SkillsEngine to fire events */
     fire<E extends FSEventType>(type: E, payload: FSEventPayloadMap[E]): void {
         this.events.emit(type, payload);
+    }
+
+    onAny(listener: (event: FSEvent) => void): () => void {
+        return this.events.onAny((payload, meta) => listener({
+            type: meta.type as FSEventType, payload, timestamp: meta.timestamp, viewId: this.viewId,
+        }));
     }
 
     get isSuppressingEvents(): boolean {

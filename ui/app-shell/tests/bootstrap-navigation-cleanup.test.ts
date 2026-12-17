@@ -11,10 +11,12 @@ import { fileContentFormat } from '../src/browser/file-format';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {UserEventService} from '../../../backend/app-core/src/events/service';
 
-const kanbanSession = vi.hoisted(() => ({open: undefined as ((id: string) => Promise<void>) | undefined, destroy: vi.fn(async () => {})}));
+const kanbanSession = vi.hoisted(() => ({loop: vi.fn(), open: undefined as ((id: string) => Promise<void>) | undefined, destroy: vi.fn(async () => {})}));
 const visibility = vi.hoisted(() => vi.fn());
 const invalidateEvents = vi.hoisted(() => vi.fn());
-const projectEditor = vi.hoisted(() => ({factory: undefined as EditorFactory | undefined}));
+const projectEditor = vi.hoisted(() => ({
+    createLoop: undefined as import('../src/projects/SessionWorkbench').SessionWorkbenchOptions['createLoopFromSession'],
+    factory: undefined as EditorFactory | undefined, configured: undefined as EditorFactory | undefined}));
 const lifecycle = vi.hoisted(() => ({ start: vi.fn(async () => {}), open: vi.fn(async (_id: string) => {}),
     destroy: vi.fn(async () => {}), first: vi.fn<() => string | undefined>(), expand: vi.fn(), active: null as string | null, scope: '/', restoreScope: vi.fn(async (_scope: string) => {}), before: undefined as (() => void) | undefined, configure: vi.fn(), selection: undefined as ((id: string) => void) | undefined }));
 
@@ -60,7 +62,9 @@ vi.mock('../src/projects/SessionWorkbench', () => ({
     SessionWorkbench: class {
         constructor(config: any) {
             lifecycle.selection = config.onSelect; lifecycle.before = config.onBeforeNavigate;
+            projectEditor.createLoop = config.createLoopFromSession;
             projectEditor.factory = config.createFactory();
+            projectEditor.configured = config.createFactory({configuration: {}});
         }
         getNavigationScope = () => lifecycle.scope;
         invalidateFromEvents = invalidateEvents;
@@ -77,6 +81,7 @@ vi.mock('../src/projects/SessionWorkbench', () => ({
 vi.mock('../src/kanban/windows', () => ({KanbanWindowWorkbench: class {
     constructor(options: any) {kanbanSession.open = options.openSession; options.editor.textContent = 'Retained kanban';}
     start = vi.fn(async () => {}); destroy = kanbanSession.destroy;
+    openLoopCreation = kanbanSession.loop; openDecisionCreation = vi.fn();
     openResource = vi.fn(async () => {}); getActiveResourceId = () => '/board/development';
 }}));
 
@@ -238,6 +243,26 @@ it('prepares deferred catalogs when the project workbench opens a local editor d
         await open();
         expect(prepareCatalogs).toHaveBeenCalledTimes(2);
         expect(editor).toHaveBeenCalledOnce();
+    } finally {await app.destroy();}
+});
+
+it('uses prepared targets with a configuration port and still loads catalogs when targets are absent', async () => {
+    navigationDOM();
+    history.replaceState(null, '', '/#/workbench');
+    const chat = {...workspace, type: 'chat' as const, slug: 'workbench'};
+    const prepareCatalogs = vi.fn(async () => {}), editor = uiFactory();
+    const app = await initTestApp({services: makeRuntime(), workspaces: [chat], prepareCatalogs,
+        ui: {...testUI(), createChatEditor: () => editor}});
+    try {
+        const panel = document.createElement('div');
+        const target = {kind: 'session' as const, sessionId: 's1'};
+        const initialData = {targets: {entries: []}};
+        await projectEditor.configured!(panel, {target, initialData});
+        expect(prepareCatalogs).not.toHaveBeenCalled();
+        await projectEditor.configured!(panel, {target});
+        await projectEditor.factory!(panel, {target, initialData});
+        expect(prepareCatalogs).toHaveBeenCalledTimes(2);
+        expect(editor).toHaveBeenCalledTimes(3);
     } finally {await app.destroy();}
 });
 
@@ -608,6 +633,22 @@ it('routes window Home to the module sidebar and records a returnable list page 
         expect(location.hash).toBe('#/settings'); expect(history.state).toMatchObject({resourceId: null, mobileView: 'list'});
         history.back(); await vi.waitFor(() => expect(history.state).toMatchObject({resourceId: 'kept-file', mobileView: 'detail'}));
         await vi.waitFor(() => expect(layout.dataset.mobileView).toBe('detail'));
+    } finally {await app.destroy();}
+});
+
+it('loads the configured Kanban destination before handing off a session to its loop dialog', async () => {
+    navigationDOM(true);
+    history.replaceState(null, '', '/#/workbench');
+    const chat = {...workspace, workspaceName: 'chat', slug: 'workbench', type: 'chat' as const};
+    const kanban = {...workspace, elementId: 'other-workspace', workspaceName: 'kanban', slug: 'kanban', type: 'kanban' as const};
+    const services = Object.assign(makeRuntime(), {kanban: {startRecordConversation: vi.fn()}});
+    const app = await initTestApp({services, workspaces: [chat, kanban], ui: testUI()});
+    try {
+        const source = {projectId: 'p', profileId: 'profile', sessionId: 's'};
+        expect(kanbanSession.loop).not.toHaveBeenCalled();
+        await projectEditor.createLoop!(source);
+        expect(kanbanSession.loop).toHaveBeenCalledExactlyOnceWith(source);
+        expect(services.kanban.startRecordConversation).not.toHaveBeenCalled();
     } finally {await app.destroy();}
 });
 

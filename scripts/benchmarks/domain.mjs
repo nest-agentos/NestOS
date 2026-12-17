@@ -3,7 +3,9 @@ import {isIPv6} from 'node:net';
 import {loadavg} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {chromium} from 'playwright-core';
-import {assessPerformance, createPerformanceMeasurement} from '../performance-budget.mjs';
+import {createPerformanceMeasurement} from '../performance-budget.mjs';
+
+import {assessSessionStartup, sessionStartupRequests} from '../session-startup-budget.mjs';
 
 const operationId = randomUUID();
 const domain = 'https://ai.wsue.top', local = 'https://127.0.0.1:2000';
@@ -58,7 +60,7 @@ function observeHistory() {
     let frame = 0;
     function scan() {
         frame = 0;
-        for (const message of document.querySelectorAll('.session-startup-history article, .session-editor-mount .llm-chat__history [data-message-id]')) {
+        for (const message of document.querySelectorAll('.session-editor-mount .llm-chat__history [data-message-id]')) {
             if (seen.has(message)) continue;
             seen.add(message);
             observer.observe(message);
@@ -71,11 +73,16 @@ function observeHistory() {
 
 function browserTiming() {
     const nav = performance.getEntriesByType('navigation')[0];
-    const marks = Object.fromEntries(['entry','bootstrap-received','data-ready','history-mounted','history-visible','text-ready','text-interactive','editor-ready'].map(name=>
+    const marks = Object.fromEntries(['entry','bootstrap-received','data-ready','history-visible','editor-ready'].map(name=>
         [name,Math.round(performance.getEntriesByName('nestos:'+name)[0]?.startTime)||null]));
-    const assets = performance.getEntriesByType('resource').filter(r=>r.name.startsWith(location.origin+'/assets/'));
-    const historyAssetBytes = marks['history-mounted'] === null ? null : assets
-        .filter(r=>r.responseEnd<=marks['history-mounted']).reduce((sum,r)=>sum+r.transferSize,0);
+    const resources = performance.getEntriesByType('resource');
+    const assets = resources.filter(r=>r.name.startsWith(location.origin+'/assets/'));
+    const api = resources.find(r=>r.name === location.origin+'/api/application');
+    const bootstrap = api && {startMs:Math.round(api.startTime), firstByteMs:Math.round(api.responseStart),
+        endMs:Math.round(api.responseEnd), bytes:api.transferSize, decodedBytes:api.decodedBodySize,
+        serverMs: Object.fromEntries(api.serverTiming.filter(t=>['view','bootstrap','open','encode','pack'].includes(t.name)).map(t=>[t.name,t.duration]))};
+    const ready = performance.getEntriesByName('nestos:editor-ready')[0];
+    const readyAt = ready && performance.timeOrigin + ready.startTime;
     const assetBytes = assets.reduce((sum,r)=>sum+r.transferSize,0);
     const file = r=>new URL(r.name).pathname.match(/^\/assets\/([\w.-]+)-[\w-]{8}\.(?:js|css|woff2)$/)?.[1]??'other';
     const largestAssets = assets.filter(r=>r.transferSize>0).sort((a,b)=>b.transferSize-a.transferSize).slice(0,8)
@@ -85,39 +92,29 @@ function browserTiming() {
         .map(r=>({file:file(r),kind:r.name.endsWith('.css')?'style':'script',startMs:Math.round(r.startTime),endMs:Math.round(r.responseEnd)}));
     const lastScript = assets.filter(r=>r.name.endsWith('.js')).sort((a,b)=>b.responseEnd-a.responseEnd)[0];
     const network = {connectMs:Math.round(nav.connectEnd-nav.connectStart),waitMs:Math.round(nav.responseStart-nav.requestStart)};
-    return {network,windows,lastScript:lastScript&&{file:file(lastScript),endMs:Math.round(lastScript.responseEnd)},documentFirstByteMs:Math.round(nav.responseStart),domMs:Math.round(nav.domContentLoadedEventEnd),
-        marks,historyAssetBytes,assetBytes,largestAssets,lastAssetMs,protocol:nav.nextHopProtocol,resources:performance.getEntriesByType('resource').length};
+    return {network,documentBytes:nav.transferSize,bootstrap,windows,lastScript:lastScript&&{file:file(lastScript),endMs:Math.round(lastScript.responseEnd)},documentFirstByteMs:Math.round(nav.responseStart),domMs:Math.round(nav.domContentLoadedEventEnd),
+        marks,readyAt,assetBytes,largestAssets,lastAssetMs,protocol:nav.nextHopProtocol,resources:performance.getEntriesByType('resource').length};
 }
 
-async function measure(page,origin,path,version,state) {
-    const stop = track(page), stopHistory = track(page);
-    let history;
-    const mounted = message => {
-        if (!history && message.text().startsWith('session.history ') && message.type()==='info')
-            history = stopHistory(true);
-    };
-    page.on('console',mounted);
+async function measure(page,origin,path,version,state,cdp) {
+    const requests = sessionStartupRequests();
+    cdp.on('Network.requestWillBeSent', requests.observe);
+    const stop = track(page);
     let completed = false, code = 'PAGE_NOT_READY';
     try {
         if (state==='warm') await page.reload({waitUntil:'commit'}); else await page.goto(origin+'/#/workbench/root/session/'+session+'?branch=main',{waitUntil:'commit'});
         const input = page.locator('.session-editor-mount textarea.llm-chat__input:visible');
-        const early = page.locator('.session-startup-input textarea:visible');
-        await early.or(input).first().waitFor({state:'visible'});
-        if (await early.isVisible()) {
-            await early.click({trial:true,timeout:1500}).then(async () => {
-                if (await early.isEditable()) await page.evaluate(()=>performance.mark('nestos:text-interactive'));
-            }).catch(()=>{});
-        }
         await input.click({trial:true});
         await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
         completed = new URL(page.url()).hash.split('?')[0] === '#/workbench/root/session/'+session && await input.isEditable();
     } catch (error) {code = error.name === 'TimeoutError' ? 'PAGE_TIMEOUT' : 'NAVIGATION_FAILED';}
-    page.off('console',mounted);
-    if (!history) stopHistory(false);
     const sample = stop(completed);
-    const {passed,failures} = assessPerformance(sample);
-    const timing = await page.evaluate(browserTiming).catch(()=>({}));
-    log({stage:'editor',path,version,state,load:loadavg()[0],...sample,history,...timing,passed,failures,...(!completed&&{code})});
+    const {readyAt, ...timing} = await page.evaluate(browserTiming).catch(()=>({}));
+    if (completed) await page.waitForTimeout(1000);
+    cdp.off('Network.requestWillBeSent', requests.observe);
+    const beforeReady = requests.summary(readyAt), firstSecond = requests.summary(readyAt + 1000);
+    const {passed, failures} = assessSessionStartup(sample, beforeReady, state);
+    log({stage:'editor',path,version,state,load:loadavg()[0],...sample,beforeReady,firstSecond,...timing,passed,failures,...(!completed&&{code})});
     if (!passed) process.exitCode = 1;
     return completed;
 }
@@ -130,13 +127,14 @@ async function probe(browser,origin,path,network) {
         stage = 'editor';
         const page = await browser.newPage({clientCertificates:[{origin,certPath,keyPath}],ignoreHTTPSErrors:origin===local});
         try {
+            const cdp = await page.context().newCDPSession(page);
+            await cdp.send('Network.enable');
             if (network) {
-                const cdp = await page.context().newCDPSession(page);
                 await cdp.send('Network.emulateNetworkConditions', {offline:false, ...network});
             }
             await page.addInitScript(observeHistory);
-            if (await measure(page,origin,path,version,'cold'))
-                await measure(page,origin,path,version,'warm');
+            if (await measure(page,origin,path,version,'cold',cdp))
+                await measure(page,origin,path,version,'warm',cdp);
         } finally {await page.close();}
     } catch (error) {
         log({stage,path,result:'failure',durationMs:round(performance.now()-start),code:error.status?'CURL_'+error.status:'PROBE_FAILED'});

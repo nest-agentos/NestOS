@@ -61,9 +61,10 @@ export class PreparedHttpBootstrap {
         try {await this.packet.catch(() => {});} finally {clearTimeout(timer); this.abort.abort();}
         if (this.started) await this.post({kind: 'close'}, AbortSignal.timeout(5000));
     }
-    private async post(body: object, signal: AbortSignal): Promise<Reply> {
+    private async post(body: {kind: string; [key: string]: unknown}, signal: AbortSignal): Promise<Reply> {
         const response = await this.fetcher(this.url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-            body: JSON.stringify({...body, clientId: this.options.clientId, version: RPC_VERSION}), signal}).catch(error => {
+            body: JSON.stringify({...body, clientId: this.options.clientId, version: RPC_VERSION}),
+            ...(body.kind === 'close' && {keepalive: true}), signal}).catch(error => {
             if (signal.aborted) throw error;
             throw Object.assign(new Error('Application startup connection interrupted'), {code:'HTTP_CONNECTION_LOST',stage:'transport.fetch'});
         });

@@ -1,3 +1,4 @@
+import {openCalendarView} from '../calendar/view';
 import {projectFileReadingPositions} from './file-reading-positions';
 import {SeqProjectTagStore} from '../projects/tags/store';
 import {RoomService} from '../rooms/service';
@@ -154,6 +155,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         prepareSessionBranch: request => prepareSessionBranch(services, request),
         submitSession: request => submitSession(services, request),
         createSessionDraft: request => createSessionDraft(projects, repository, request),
+        calendarView: () => openCalendarView(vfs, services.toolPackages?.connections).then(view => scope.own(view)),
         mailView: () => mailView(vfs).then(view => scope.own(view)),
         navigationView: options => navigationView(vfs, options),
         warmNavigation: roots => warmNavigation(vfs, roots),
@@ -171,14 +173,14 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
                     files: services.sessionFiles, kernel: kernel.kernel, projects, listProjectRooms,
                     recordProjectFileChange: services.recordProjectFileChange, archivedNativeDeletion: services.archivedNativeDeletion },
                     !!options.preload, settings?.initialNavigation !== false,
-                    settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!, settings.initialSessionScope) : undefined);
+                    settings?.initialSessionId ? () => prepareInitialSession(services, settings.initialSessionId!, settings.initialSessionScope) : undefined,
+                    settings?.chatControls ? () => prepareChat(owned) : undefined);
                 const browser = await owned.own(view.browser);
                 const initialSession = view.initialSession && (settings?.initialSessionScope === 'superadmin'
                     ? await managementViews.wrap(view.initialSession, resource => owned.own(resource)) : await owned.own(view.initialSession));
-                const chat = settings?.chatControls ? await prepareChat(owned) : undefined;
                 const connections = projects?.remoteMounts ? await owned.own(observeConnections(projects.remoteMounts)) : undefined;
                 await scope.own({dispose: () => owned.close()});
-                return {...view, browser, initialSession, chat, connections, scopeProject};
+                return {...view, browser, initialSession, connections, scopeProject};
             } catch (error) {
                 try {await owned.close();} catch (cleanup) {throw new AggregateError([error, cleanup], 'Workbench preparation cleanup failed');}
                 throw error;

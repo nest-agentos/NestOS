@@ -26,6 +26,7 @@ function summarizeChecks(output) {
 async function main() {
     const selection = process.argv.slice(2);
     const defaults = Object.keys(suites);
+    suites.navigation = ['node',['scripts/benchmarks/navigation.mjs']];
     suites.domain = ['node',['scripts/benchmarks/domain.mjs']];
     if (selection.some(name => !Object.hasOwn(suites, name))) throw new Error('PERFORMANCE_SUITE_INVALID');
     const requested = new Set(['budget', ...selection]);
@@ -37,12 +38,12 @@ async function main() {
         for (const name of names) {
             const [command, args] = suites[name];
             const started = performance.now();
-            const result = await (await scope.start(command, args, {cwd: root, timeoutMs: name === 'domain' ? 240000 : 180000})).result;
+            const result = await (await scope.start(command, args, {cwd: root, timeoutMs: name === 'navigation' ? 720000 : name === 'domain' ? 240000 : 180000})).result;
             const output = await processOutput(directory, result.id);
             console.log(JSON.stringify({suite:name,outcome:result.outcome,exitCode:result.exitCode,durationMs:Math.round(performance.now()-started),
                 recordId:result.id,outputBytes:output.outputBytes,checks:summarizeChecks(output.output)}));
-            if (name === 'domain') {
-                for (const line of output.output.split('\n')) if (line.startsWith('{"operation":"domain.performance"')) console.log(line);
+            if (name === 'domain' || name === 'navigation') {
+                for (const line of output.output.split('\n')) if (line.startsWith('{"operation":"' + name + '.performance"')) console.log(line);
                 if (result.outcome !== 'succeeded') process.exitCode = 1;
                 continue;
             }

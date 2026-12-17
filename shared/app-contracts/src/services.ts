@@ -6,6 +6,7 @@ export type * from './ports/configuration';
 export type * from './ports/projects';
 export type * from './ports/session-archive';
 export type * from './ports/files';
+export type {CalendarView, CalendarSnapshot} from './calendar';
 export type * from './ports/project-files';
 export type * from './ports/session';
 export {SESSION_ATTACHMENT_KEY, executionInterruption} from './ports/session';

@@ -5,6 +5,7 @@ import {ACTION_ICONS, t} from '@nestos/common';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
 import type {ApplicationBackend, ApplicationClient, ApplicationEvents, StartupReadResult} from '@nestos/app-contracts/services';
 import {applyInterfaceLanguage} from '../configuration/interface-language';
+import {afterPaint} from '../lifecycle/after-paint';
 import {ShellApplicationEvents} from '../lifecycle/application-events';
 import {UI_LOCALE_DOCUMENT} from '../persistence/documents';
 import {VfsJsonStore} from '../persistence/vfs-json-store';
@@ -58,7 +59,8 @@ export function observeHttpPage(options: HttpPageOptions, documents: VfsJsonStor
         home: async () => options.navigate('#/start'),
     });
     const {eventBaseline, unreadNotifications} = options.startup;
-    void feed.prepare(true, eventBaseline?.value, unreadNotifications?.value).then(() => feed.start());
+    const baseline = feed.prepare(true, eventBaseline?.value, unreadNotifications?.value);
+    const cancel = afterPaint(() => {void baseline.then(() => feed.start());});
     document.addEventListener('visibilitychange', () => {if (!document.hidden) void feed.refresh();}, {signal});
-    return {signal, close: () => {abort.abort(); feed.close(); close();}};
+    return {signal, close: () => {cancel(); abort.abort(); feed.close(); close();}};
 }

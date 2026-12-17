@@ -21,6 +21,7 @@
       "import": "./src/services.ts",
       "default": "./src/services.ts"
     },
+    "./calendar": "./src/calendar.ts",
     "./routing": "./src/routing.ts",
     "./client": "./src/client.ts",
     "./user-permissions": "./src/user-permissions.ts",

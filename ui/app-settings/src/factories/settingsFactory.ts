@@ -23,7 +23,7 @@ import { AboutSettingsEditor } from '../editors/AboutSettingsEditor';
 import { RecoverySettingsEditor } from '../editors/RecoverySettingsEditor';
 import { LogSettingsEditor } from '../editors/LogSettingsEditor';
 import { SystemFSExploreEditor, type FileBrowserConnector } from '../editors/SystemFSExploreEditor';
-import { AppearanceSettingsEditor } from '../editors/AppearanceSettingsEditor';
+import { AppearanceSettingsEditor, type AppearanceDocuments } from '../editors/AppearanceSettingsEditor';
 import {modelDefaultsTabs, type MountSettingsSection} from './model-defaults-tabs';
 
 /** Injected UI editors from @nestos/llm-ui-adapter (to avoid upward dependency). */
@@ -52,6 +52,7 @@ export interface SettingsFactoryOptions {
     modelDefaultsSection?: MountSettingsSection;
     dreamDefaultsSection?: MountSettingsSection;
     settingsService: SettingsService | (() => Promise<SettingsService>);
+    initialAppearance?: () => AppearanceDocuments | undefined;
     agentService: IAgentManagementService;
     connectionService: IConnectionService;
     llmUiEditors: LLMUIEditors | (() => Promise<LLMUIEditors>);
@@ -61,11 +62,13 @@ export interface SettingsFactoryOptions {
     restoreFlows?: () => Promise<number>;
     requestDelete?: import('@nestos/ui-common-adapter').EditorHostContext['requestDelete'];
 }
-export const createSettingsFactory = ({ settingsService, agentService, connectionService, llmUiEditors,
+export const createSettingsFactory = ({ settingsService, initialAppearance, agentService, connectionService, llmUiEditors,
     reportClientDiagnostic,
     connectBrowser, restoreFlows, initialFiles, discussionGroups, requestDelete, ocr, mediaProbeExamples, diagnostics, serverTerminals, remoteTerminals, cells, cellsManagement, hostExtensions, channelSettingsPath, userPermissions, saveLanguage, modelDefaultsSection, dreamDefaultsSection }: SettingsFactoryOptions): EditorFactory => {
     const settings = () => typeof settingsService === 'function' ? settingsService() : settingsService;
     return async (container: HTMLElement, options: EditorOptions) => {
+        const appearance = initialAppearance;
+        initialAppearance = undefined;
         if (requestDelete) options = { ...options, hostContext: { toggleSidebar: () => {}, navigate: async () => {}, ...options.hostContext, requestDelete } };
         const resource = editorResourceId(options) || '';
         const nodeId = resolveSettingsPage(resource) ?? resource;
@@ -136,7 +139,7 @@ export const createSettingsFactory = ({ settingsService, agentService, connectio
             case 'log':         editor = new LogSettingsEditor(container, await settings(), options, diagnostics); break;
             case 'about':       editor = new AboutSettingsEditor(container, await settings(), options); break;
             case 'fs-explorer': editor = new SystemFSExploreEditor(container, await settings(), options, connectBrowser); break;
-            case 'appearance':  editor = new AppearanceSettingsEditor(container, await settings(), options, saveLanguage); break;
+            case 'appearance':  editor = new AppearanceSettingsEditor(container, settings, options, saveLanguage, appearance?.()); break;
             default:
                 container.innerHTML = `<div style="padding:2rem;text-align:center;color:#666">Select a setting category</div>`;
                 return { init: async () => {}, destroy: async () => {}, getText: () => '', setText: () => {}, focus: () => {}, getMode: () => 'render', switchToMode: async () => {}, setTitle: () => {}, setReadOnly: () => {}, isDirty: () => false, setDirty: () => {}, commands: {}, getHeadings: async () => [], getSearchableText: async () => '', getSummary: async () => null, search: async () => [], gotoMatch: () => {}, clearSearch: () => {}, on: () => () => {}, navigateTo: async () => {} } as unknown as IEditor;

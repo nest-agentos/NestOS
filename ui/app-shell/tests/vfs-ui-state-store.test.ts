@@ -5,6 +5,11 @@ import { VfsJsonStore } from '../src/persistence/vfs-json-store';
 import { bindApplicationBackend } from '@nestos/app-core/host';
 import type { LocalApplicationServices } from '@nestos/app-contracts/services';
 
+function presentationStore(vfs: LocalApplicationServices['vfs']) {
+    const backend = bindApplicationBackend({vfs, kernel: {kernel: {}}} as LocalApplicationServices);
+    return new VfsUIPersistence(new VfsJsonStore(backend));
+}
+
 const SCOPE = 'session-browser:v1:admin';
 const PATH = '/ui/session-browser_v1_admin.ui.json';
 const snapshot = { version: 1 as const, activeId: '/abc', expandedFolderIds: ['/abc'], selectedItemIds: [],
@@ -16,7 +21,7 @@ it('persists a scope under etc:/ui and restores it through a synchronous port', 
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
     const etc = await manager.openFileSystem('/etc');
     try {
-        const store = new VfsUIPersistence(new VfsJsonStore(bindApplicationBackend({ vfs: manager } as LocalApplicationServices)));
+        const store = presentationStore(manager);
         expect(await store.load(SCOPE)).toBeUndefined();
         const port = await store.port(SCOPE);
         expect(port.load?.()).toBeUndefined();
@@ -27,7 +32,7 @@ it('persists a scope under etc:/ui and restores it through a synchronous port', 
         expect(JSON.parse(text(await etc.driver.readContent(PATH)))).toMatchObject({ version: 1, activeId: '/abc' });
 
         // A later browser restores from the same file, not from webview storage.
-        const port2 = await new VfsUIPersistence(new VfsJsonStore(bindApplicationBackend({ vfs: manager } as LocalApplicationServices))).port(SCOPE);
+        const port2 = await presentationStore(manager).port(SCOPE);
         expect(port2.load?.()).toMatchObject({ activeId: '/abc', expandedFolderIds: ['/abc'] });
     } finally { await manager.dispose(); }
 });
@@ -37,11 +42,11 @@ it('drops corrupt or outdated records instead of half-applying them', async () =
     const etc = await manager.openFileSystem('/etc');
     try {
         await etc.driver.createFile({ name: 'session-browser_v1_admin.ui.json', parentPath: '/ui', content: '{ not json', recursive: true });
-        expect(await new VfsUIPersistence(new VfsJsonStore(bindApplicationBackend({ vfs: manager } as LocalApplicationServices))).load(SCOPE)).toBeUndefined();
+        expect(await presentationStore(manager).load(SCOPE)).toBeUndefined();
         await etc.driver.writeContent(PATH, JSON.stringify({ version: 99, activeId: '/abc' }));
-        expect(await new VfsUIPersistence(new VfsJsonStore(bindApplicationBackend({ vfs: manager } as LocalApplicationServices))).load(SCOPE)).toBeUndefined();
+        expect(await presentationStore(manager).load(SCOPE)).toBeUndefined();
         await etc.driver.writeContent(PATH, JSON.stringify({ version: 1, activeId: 7 }));
-        expect(await new VfsUIPersistence(new VfsJsonStore(bindApplicationBackend({ vfs: manager } as LocalApplicationServices))).load(SCOPE)).toBeUndefined();
+        expect(await presentationStore(manager).load(SCOPE)).toBeUndefined();
     } finally { await manager.dispose(); }
 });
 
@@ -49,11 +54,11 @@ it('serializes writes per store so a burst of changes cannot interleave', async 
     const { manager } = await createVFS({ rootBackend: new MemoryBackend() });
     const etc = await manager.openFileSystem('/etc');
     try {
-        const store = new VfsUIPersistence(new VfsJsonStore(bindApplicationBackend({ vfs: manager } as LocalApplicationServices)));
+        const store = presentationStore(manager);
         const port = await store.port(SCOPE);
         for (const activeId of ['/one', '/two', '/three']) port.save({ ...snapshot, activeId });
         await store.flush();
-        expect(await new VfsUIPersistence(new VfsJsonStore(bindApplicationBackend({ vfs: manager } as LocalApplicationServices))).load(SCOPE)).toMatchObject({ activeId: '/three' });
+        expect(await presentationStore(manager).load(SCOPE)).toMatchObject({ activeId: '/three' });
     } finally { await manager.dispose(); }
 });
 
@@ -70,6 +75,16 @@ it('batches reads and writes, skips unchanged state and retains a failed batch f
     writeUiDocuments.mockRejectedValueOnce(new Error('offline'));
     store.write('a', { selected: 'three' }); await expect(store.flush()).rejects.toThrow('offline');
     await store.flush(); expect(writeUiDocuments).toHaveBeenLastCalledWith({ a: { selected: 'three' } });
+});
+
+it('consumes a missing requested key once without caching unrelated documents', async () => {
+    const readUiDocuments = vi.fn(async () => ({}));
+    const store = new VfsJsonStore({readUiDocuments, writeUiDocuments: vi.fn()});
+    store.seed({}, ['empty.ui']);
+    expect(await store.read('empty.ui')).toBeUndefined();
+    expect(readUiDocuments).not.toHaveBeenCalled();
+    await Promise.all([store.read('empty.ui'), store.read('unrelated.ui')]);
+    expect(readUiDocuments).toHaveBeenCalledWith(['empty.ui', 'unrelated.ui']);
 });
 
 it('consumes navigation preferences locally without replacing a more recent local write', async () => {

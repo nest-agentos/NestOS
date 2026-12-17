@@ -1,14 +1,13 @@
-let chatModule: ReturnType<typeof importChat> | undefined;
-const importChat = () => import('@nestos/llm-ui-adapter/session-editor');
-export const loadFlowEditor = () => import('@nestos/llm-ui-adapter/chat');
-export const loadChatEditor = () => chatModule ??= importChat();
-const importConversation = () => import('@nestos/llm-ui-adapter/conversation');
-let nativeModule: ReturnType<typeof importConversation> | undefined;
-export const loadNativeEditor = () => nativeModule ??= importConversation();
+import {moduleLoader, preloadProjectWorkspace} from '@nestos/app-shell/startup';
 
-/** Only the editor selected by the current route is fetched before shell assembly. */
+export const loadChatEditor = moduleLoader(() => import('@nestos/llm-ui-adapter/session-editor'));
+export const loadFlowEditor = moduleLoader(() => import('@nestos/llm-ui-adapter/chat'));
+export const loadNativeEditor = moduleLoader(() => import('@nestos/llm-ui-adapter/conversation'));
+
+/** Fetch only the active route's code alongside the authenticated bootstrap. */
 export async function preloadBrowserEditor(type?: string): Promise<void> {
-    if (type === 'native') await loadNativeEditor();
     if (type === 'flows') await loadFlowEditor();
-    if (type === 'chat') await loadChatEditor();
+    if (type === 'chat' || type === 'native') {
+        await Promise.all([type === 'chat' ? loadChatEditor() : loadNativeEditor(), preloadProjectWorkspace()]);
+    }
 }

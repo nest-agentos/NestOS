@@ -42,9 +42,10 @@ export async function readWorkbenchTags(services: LocalApplicationServices, repo
         const {allowed, legacy, projectCount} = await prepareSources({services, repository, query, tokens, boundary, selection, readRooms}, projects);
         const page = await readOrderedPage(projects.flatMap(item => item.sources), cursor, batchSize, compare);
         const failures = [...projects.flatMap(project => project.failures), ...page.errors.map(({source, error}) => failure(JSON.parse(source)[0], error))];
-        const rows = await presentRows(page.nodes, services, failures);
+        const rows = await presentRows(page.nodes, services, failures, query.expandedSessionKey);
         log.debug('workbench.tags.page', {operationId, stage: 'merge', result: failures.length ? 'partial' : 'success',
-            code: failures[0]?.code, projectCount, count: page.nodes.length, durationMs: Math.round(performance.now() - started)});
+            code: failures[0]?.code, projectCount, count: page.nodes.length,
+            expandedCount: rows.find(row => row.key === query.expandedSessionKey)?.children?.length ?? 0, durationMs: Math.round(performance.now() - started)});
         const last = page.nodes.at(-1);
         return {rows, failures,
             ...(page.cursor && last && {cursor: JSON.stringify([signature, page.cursor, last.activityAt, last.orderKey])}),
@@ -72,9 +73,11 @@ async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectS
     return {allowed, legacy, projectCount: scoped.length};
 }
 
-function presentRows(nodes: Candidate[], services: LocalApplicationServices, failures: Failure[]): Promise<WorkbenchTagRow[]> {
+function presentRows(nodes: Candidate[], services: LocalApplicationServices, failures: Failure[], expandedSessionKey?: string): Promise<WorkbenchTagRow[]> {
     return mapConcurrent(nodes, 8, async node => {
         const {sessionId} = node, row = publicRow(node);
+        // Only project an already authorized page row. A hint never causes a lookup or a deeper traversal.
+        if (sessionId && row.key === expandedSessionKey && node.children?.length) row.children = node.children.map(publicRow);
         if (!row.phase && sessionId) {
             try {row.phase = await localPhase(services, sessionId);}
             catch (error) {
@@ -116,7 +119,11 @@ async function readFamilyChildren(services: LocalApplicationServices, repository
     const fs = await services.vfs.openFileSystem('/');
     const reader = await new SeqProjectTagStore(fs).reader(project.project.id);
     const tags = await reader.tags(children.map(child => child.key));
-    return {rows: children.map(child => publicRow({...child, tags: tags.get(child.key) ?? child.tags})), failures: []};
+    return {rows: taggedChildren(children, tags).map(publicRow), failures: []};
+}
+
+function taggedChildren(children: Candidate[], tags: ReadonlyMap<string, string[]>) {
+    return children.map(child => ({...child, tags: tags.get(child.key) ?? child.tags}));
 }
 
 async function localChildren(repository: ISessionRepository, project: ProjectFolder, folder: string, id: string): Promise<Candidate[]> {
@@ -156,6 +163,7 @@ function parseTagSelection(query: WorkbenchTagQuery): TagSelection {
 function parseQuery(query: WorkbenchTagQuery): {signature: string; tokens: string[]; selection: TagSelection; cursor?: string; boundary?: OrderKey} {
     if (!query || typeof query.query !== 'string' || query.query.length > 512 || typeof query.selectedTagId !== 'string'
         || !TAG_ID_PATTERN.test(query.selectedTagId)
+        || query.expandedSessionKey !== undefined && (typeof query.expandedSessionKey !== 'string' || !/^session:.{1,1024}$/u.test(query.expandedSessionKey))
         || !['all', 'session', 'swarm', 'dream', 'file'].includes(query.kind) || !['all', 'attention', 'running'].includes(query.attentionOnly))
         throw new FSError('EINVAL', 'Invalid workbench tag query');
     const selection = parseTagSelection(query);
@@ -487,8 +495,11 @@ async function matchesPage(nodes: Candidate[], reader: TagReader, context: Conte
         return {...withTags, ...(phase && {phase})};
     });
     const byKey = new Map(matching.flatMap(node => node ? [[node.key, node] as const] : []));
-    const hydrate = (node: Candidate): Candidate => ({...(byKey.get(node.key) ?? hydrated.get(node.key)!),
-        children: node.children?.map(hydrate)});
+    const hydrate = (node: Candidate): Candidate => {
+        const row = byKey.get(node.key) ?? hydrated.get(node.key)!;
+        const expanded = node.sessionId && node.key === context.query.expandedSessionKey;
+        return {...row, children: expanded && node.children ? taggedChildren(node.children, tags) : node.children?.map(hydrate)};
+    };
     return nodes.filter(node => familyRows(node).some(item => byKey.has(item.key))).map(hydrate);
 }
 

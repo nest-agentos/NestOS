@@ -1,0 +1,14 @@
+/* Session Projection Cards */
+.swarm-session-panel { flex: none; max-height: 35%; overflow: auto; padding-inline: 12px; font-size: .85rem; }
+.swarm-session-panel > summary { cursor: pointer; padding-block: 5px; color: var(--text-secondary, #64748b); }
+.swarm-session-cards { display: grid; gap: 8px; margin-block: 8px; }
+.swarm-session-card {
+    padding: 10px 12px;
+    border-radius: 10px;
+    border: 1px solid var(--mm-border-color, #e2e8f0);
+    background: var(--mm-bg-color, #fff);
+    display: grid;
+    gap: 4px;
+}
+.swarm-session-card__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.swarm-session-card__summary { margin: 0; font-size: 0.82rem; color: var(--text-secondary, #64748b); }

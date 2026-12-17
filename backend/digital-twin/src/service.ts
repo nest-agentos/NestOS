@@ -296,13 +296,17 @@ export class DigitalTwinService {
     }
     async readView(request: import('@nestos/app-contracts/services').TwinViewRequest) {
         const services = await this.services('read');
-        const view = await readTwinView(services.records, services.scans, await this.workspaceView(), request);
+        const workspace = await this.workspaceView();
+        const [view, workspaces] = await Promise.all([
+            readTwinView(services.records, services.scans, workspace, request),
+            request?.includeWorkspaces === true ? this.workspaceCatalog?.list() ?? [workspace] : undefined,
+        ]);
         const run = request.runId ? view.scans.runs.find(row => row.id === request.runId) : undefined;
         if (run?.data.collection) {
             const sessionId = collectionSessionId(run.id);
             if (await this.deps.collectionSessionExists?.(sessionId)) run.data.collectionSessionId = sessionId;
         }
-        return view;
+        return workspaces ? {...view, workspaces} : view;
     }
 
     /** Internal Dream verification reads the selected plan and source, without activating sessions. */

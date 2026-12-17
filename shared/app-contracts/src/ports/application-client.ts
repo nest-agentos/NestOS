@@ -82,6 +82,7 @@ export interface ApplicationBackend {
     prepareSessionBranch(request: import('@nestos/llm-session/contracts').SubmissionRequest): Promise<import('@nestos/llm-session/contracts').SubmissionRequest>;
     submitSession(request: import('@nestos/llm-session/contracts').SubmissionRequest): Promise<import('@nestos/llm-session/contracts').SubmissionReceipt>;
     createSessionDraft(request: SessionDraftRequest): Promise<string>;
+    calendarView(): Promise<import('../calendar').CalendarView>;
     mailView(): Promise<import('@nestos/mail/contracts').MailClient>;
     navigationView(options: { root: string; scope: string; fileFavorites?: boolean }): Promise<import('./navigation').NavigationView>;
     warmNavigation(roots: string[]): Promise<void>;

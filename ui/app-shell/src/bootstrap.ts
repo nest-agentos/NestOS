@@ -5,15 +5,9 @@ import {remoteSessionPath, workbenchHarnessTarget, workbenchSessionProject, work
 import {ClientWorkbenchState} from './persistence/client-workbench-state';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
 import {folderBrowserPath, parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts';
-import {mountContentTitleBar} from './workbench/content-titlebar';
 import {ACTION_ICONS, randomUUID, READING_BACKGROUND_DOCUMENT} from '@nestos/common';
-import {studyDraftStore} from './persistence/study-draft-store';
-import {showFlowDependencies} from './configuration/flow-dependencies-dialog';
 import {ShellApplicationEvents, workspaceConsumesEvent} from './lifecycle/application-events';
-import {studySources} from './browser/study-sources';
-import {questionTutor} from './browser/question-tutor';
-import {studyGeneration} from './browser/study-generation';
-import {loadStudyPrompts} from './browser/study-prompts';
+import {tutorEntry} from './browser/tutor-entry';
 import {beginNavigationTiming, type NavigationStage} from './navigation/navigation-timing';
 import {withAssistantShortcut} from './navigation/assistant-actions';
 import {installAssistantMenu} from './navigation/assistant-menu';
@@ -36,29 +30,30 @@ import { cleanupGroup, type Cleanup } from './lifecycle/cleanup-group';
 import { lazyResource } from './lifecycle/lazy-resource';
 import { installStartPage, START_PAGE_ID, START_PAGE_SLUG } from './navigation/start-page';
 import { workspaceStatus } from './navigation/workspace-status';
-import {applyInterfaceLanguage, saveInterfaceLanguage} from './configuration/interface-language';
+import {applyInterfaceLanguage} from './configuration/interface-language';
 import { twinSourceMenu } from './digital-twin/source-menu';
 import { DEFAULT_HARNESS_TOOL_IDS } from '@nestos/app-contracts';
 import { FSError } from '@nestos/vfs-core';
 import { createFileChatHandler } from './projects/file-chat';
 import { createOcrControls } from './configuration/ocr-controls';
-import { ConfigurationDeletionDialog } from './configuration/delete-dialog';
-import {createPageWindows} from './workspaces/page-windows';
-import {unavailableConversationCleanup} from './kanban/unavailable-conversation';
-import {sessionUrl, kanbanEntityPath, kanbanReferenceLink,projectDecisionsPath} from './kanban/links';
+import {pageEntries} from './workspaces/page-entry';
+import {loadProjectWorkspace} from './workspaces/project-entry';
+import {kanbanNavigation, unavailableResource} from './kanban/navigation';
 import { TOOLBOX_SCOPE, TOOLBOX_PREFERENCES_DOC } from './toolbox/documents';
 import { TOOLBOX_KINDS, legacyToolboxRoute, toolboxSettingsRoute } from './toolbox/routes';
 import { SESSION_BROWSER_SCOPE } from './persistence/documents';
 import { VfsUIPersistence } from './persistence/vfs-ui-state-store';
 import { VfsJsonStore } from './persistence/vfs-json-store';
+import {afterPaint} from './lifecycle/after-paint';
+import {initialTwinRequest} from './digital-twin/startup';
+import {isFileWorkspace} from './lifecycle/startup-read';
 import { setupHitlVfsBridge } from './workspaces/hitl-bridge';
-import { createWorkspaceModule, initialWorkspaceResource, restoreWorkspaceResource, type WorkspaceHandle } from './workspaces/module';
+import { createWorkspaceModule, initialWorkspaceResource, restoreWorkspaceResource, type WorkspaceHandle, type WorkspaceModule } from './workspaces/module';
 import { mountWorkspaceLayout } from './workspaces/layout';
 import { workspaceRoot, type WorkspaceController, type WorkspaceCreation } from '@nestos/app-contracts';
 import { parseWorkspaceHash, resolveLegacyProjectResource } from './navigation/workspace-route';
 import type { VFSNodeUI } from '@nestos/vfs-ui';
 import type { EditorFileType as FileTypeDefinition } from './browser/types';
-import { connectEditorLifecycle } from './browser/editor-connector';
 import {NavigationRequest, NAVIGATION_EVENTS, formatDefaultFileTitle, traceBoot, setBootTraceEnabled} from '@nestos/common';
 import { MenuItem } from '@nestos/ui-common-adapter';
 import { EditorFactory, MOBILE_NAVIGATION_QUERY } from '@nestos/ui-common-adapter';
@@ -69,11 +64,11 @@ import { installMobileViewport } from './navigation/mobile-viewport';
 import { installMobileShellState } from './navigation/mobile-shell-state';
 
 import { AppOptions, AppHandle, WorkspaceConfig } from './types';
-import {createContentSelectionChat, createDocumentChatFactory} from './browser/document-chat';
+import {createDocumentChatFactory} from './browser/document-chat';
 import { lazyMdxEditorFactory as baseEditorFactory } from './browser/lazy-mdx';
 import { FILE_REGISTRY, EditorTypeKey } from './config/file-registry';
 import { themeService, ThemeMode } from './ThemeService';
-import {ConversationNavigation, confirmHandoff, conversationHandoffResource, reportConversationNavigation} from './navigation/conversation-navigation';
+import {ConversationNavigation, conversationHandoffResource, reportConversationNavigation} from './navigation/conversation-navigation';
 
 function isNativeConversationRoute(resourceId?: string): boolean {
     if (workbenchHarnessTarget(resourceId)) return true;
@@ -150,10 +145,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     cleanupFns.push(() => applicationEvents?.close());
     const startupRoute = parseWorkspaceHash(location.hash, resolvedDefault);
     const startupWorkspace = workspaces.find(ws => ws.elementId === routeMap[startupRoute.slug]);
-    let startupInbox = startupWorkspace?.type === 'mail' ? options.initialRead?.inbox?.value : undefined;
-    let startupThread = startupInbox ? options.initialRead?.inboxThread?.value : undefined;
+    let startupPage = options.initialRead;
+    let initialWorkspace = options.initialWorkspace;
     let startupNotesNavigation = startupWorkspace?.slug === 'notes' ? options.initialNotesNavigation : undefined;
-    let startupKanbanCatalog = startupWorkspace?.type === 'kanban' ? options.initialRead?.kanbanCatalog?.value : undefined;
     const initialDocuments = startupWorkspace?.type === 'chat'
         ? INITIAL_CHAT_DOCUMENTS : APPLICATION_UI_DOCUMENTS;
     const prefetchedDocuments = !options.initialRead?.documents?.value && !options.initialView && startupWorkspace?.type !== 'chat' ? new VfsJsonStore(backend) : undefined;
@@ -173,7 +167,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     });
     cleanupFns.push(installMobileViewport());
     cleanupFns.push(installMobileShellState());
-    const { vfs, llmDriver, sessionRepository, flowEngine, sessionFiles,
+    const { vfs, sessionRepository, flowEngine, sessionFiles,
         kernel, sessionManager, commandBus } = services;
     const agentService = services.agentService;
     // Shared UI preferences live beside the theme in `etc:/ui`.
@@ -181,11 +175,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.initialRead?.documents?.value) {
         const prepared = options.initialRead.request.documents?.includes(READING_BACKGROUND_DOCUMENT)
             ? {[READING_BACKGROUND_DOCUMENT]: null} : {};
-        uiDocs.seed({...prepared, ...options.initialRead.documents.value});
+        uiDocs.seed({...prepared, ...options.initialRead.documents.value}, options.initialRead.request.documents);
     }
     if (opened) uiDocs.seed({[READING_BACKGROUND_DOCUMENT]: null, ...opened.documents});
     else if (!prefetchedDocuments&&!options.initialRead?.documents?.value) uiDocs.prefetch(initialDocuments);
-    const finishInitialPresentation = options.recovery || opened?.conversationWorkbench?.native ? uiDocs.begin() : undefined;
+    const finishInitialPresentation = options.recovery || opened?.conversationWorkbench?.native || options.initialRead ? uiDocs.begin() : undefined;
     if (finishInitialPresentation) cleanupFns.push(finishInitialPresentation);
     const executorUsage = new ExecutorUsage(uiDocs);
     cleanupFns.push(() => uiDocs.flush());
@@ -214,35 +208,12 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const defaultEditorFactory = createEditorSwapFactory(createDocumentChatFactory(documentFactory, services, backend, options.ui.prepareChatSubmission, request => handleNavigationRequest(request)), backend);
     const chatFromFile = createFileChatHandler(backend, request => handleNavigationRequest(request));
     cleanupFns.push(() => ocr.dispose());
-    const deletionDialog = new ConfigurationDeletionDialog(services.configuration, undefined, ocr.deletionImpact);
-    let settingsAccess: Promise<import('./configuration/settings-access').SettingsAccess> | undefined;
-    const loadSettingsAccess = () => settingsAccess ??= import('./configuration/settings-access').then(({createSettingsAccess}) =>
-        createSettingsAccess(backend, () => workspaces, {
-            cells: services.projects.remoteMounts,
-            channelSettingsPath: options.channelSettingsPath,
-            hostExtensions: options.hostExtensions,
-            cellsManagement: options.cellsManagement,
-            userPermissions: options.userPermissions,
-            saveLanguage: locale => saveInterfaceLanguage(backend, locale),
-            kanban: services.kanban,
-            ocr,
-            agentService, connectionService: llmDriver, llmUiEditors: options.ui.llmUiEditors,
-            excludedPages: [
-                ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
-                ...(options.channelSettingsPath ? [] : ['channel']),
-                ...(options.hostExtensions ? [] : ['extensions', 'audit']),
-                ...(options.cellsManagement ? [] : ['cells-management']),
-                ...(options.userPermissions ? [] : ['user-permissions']),
-            ],
-            connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, { readOnly: true }),
-            restoreFlows: options.ui.restoreFlowLibrary ? () => options.ui.restoreFlowLibrary!(commandBus) : undefined,
-            requestDelete: targets => deletionDialog.request(targets),
-        }));
-    const settings = {
-        factory: (async (element, config) => (await loadSettingsAccess()).factory(element, config)) as EditorFactory,
-        files: async () => (await loadSettingsAccess()).files(),
-        close: async () => { if (settingsAccess) await (await settingsAccess).close(); },
-    };
+    const settings = lazyResource(async () => {
+        const {settingsWorkspace} = await import('./configuration/settings-access');
+        return settingsWorkspace({...options, services, backend,
+            get initialRead() {return navigationRevision === 1 && startupWorkspace?.slug === 'settings' ? options.initialRead : undefined;},
+        }, () => workspaces, ocr, !!toolboxId);
+    }, access => access.close());
     cleanupFns.push(() => settings.close());
     const createChatFactory = (controls?: import('@nestos/app-contracts/services').WorkbenchChatControls): EditorFactory => {
         const factory = options.ui.createChatEditor(agentService, {
@@ -254,7 +225,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         return async (container, config) => {
             const initial = config.initialData as import('@nestos/app-contracts/services').SessionEditorInitialData | undefined;
             if (!('conversation' in config) || !config.conversation) {
-                const prepared = Boolean(initial?.targets && initial?.modelConnections);
+                const prepared = Boolean(initial?.targets && (controls?.configuration || initial?.modelConnections));
                 await Promise.all([prepared ? undefined : options.prepareCatalogs?.(), executorUsage.load()]);
             }
             const inManagement = initial?.manifest?.folder?.endsWith(SUPERADMIN_PROJECT_PATH + '/@sessions') ?? false;
@@ -267,7 +238,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             });
         };
     };
-    const bindExplanation=questionTutor(backend,{services,prepareCatalogs:options.prepareCatalogs,prepare:options.ui.prepareChatSubmission,editor:()=>createChatFactory()});
+    const bindExplanation = tutorEntry(backend,{services,prepareCatalogs:options.prepareCatalogs,prepare:options.ui.prepareChatSubmission,editor:()=>createChatFactory()});
     const agentFactory = options.ui.createAgentEditor(agentService, { defaultToolIds: DEFAULT_HARNESS_TOOL_IDS,
         listFlows: () => commandBus.execute<import('@nestos/llm-flow/contracts').FlowDraft[]>(FlowCommand.DraftList),
         listFlowRevisions: id => commandBus.execute<import('@nestos/llm-flow/contracts').FlowRevision[]>(FlowCommand.RevisionList, {id}),
@@ -283,7 +254,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
     // Workflows workspace: standalone design surface over the flows VFS module.
     const flowsFactory = options.ui.createFlowEditor({
-        inspectDependencies: backend.flowInstallations ? (id, signal) => showFlowDependencies(backend.flowInstallations!, id, signal,
+        inspectDependencies: backend.flowInstallations ? async (id, signal) => (await import('./configuration/flow-dependencies-dialog')).showFlowDependencies(backend.flowInstallations!, id, signal,
             () => handleNavigationRequest({target: 'toolbox', resourceId: '/tools'})) : undefined,
         sessionRepository,
         commands: commandBus,
@@ -308,17 +279,15 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
     const factories: Record<string, EditorFactory> = {
         standard: defaultEditorFactory, agent: defaultEditorFactory,
-        settings: settings.factory,  skills: skillsFactory, flows: flowsFactory,
+        settings: async (element, config) => (await settings.get()).factory(element, config),  skills: skillsFactory, flows: flowsFactory,
     };
     const workspaceFiles = new Map<string, import('@nestos/vfs-core').FileSystemContext>();
     const filesForWorkspace = async (workspace: WorkspaceConfig): Promise<import('@nestos/vfs-core').FileSystemContext> => {
         const cached = workspaceFiles.get(workspace.elementId);
         if (cached) return cached;
-        const fs = workspace.files?.fs ?? (workspace.type === 'settings' ? await settings.files()
+        const fs = workspace.files?.fs ?? (workspace.type === 'settings' ? (await settings.get()).files()
             : workspace.type === 'skills' ? await skillsFiles.get()
             : workspace.type === 'flows' ? flowEngine.engine
-            : ['twin', 'kanban'].includes(workspace.type ?? '') ? await vfs.openFileSystem('/home/admin')
-            : workspace.type === 'toolbox' ? await vfs.openFileSystem(workspaceRoot('agents'))
             : await vfs.openFileSystem(workspaceRoot(workspace.workspaceName)));
         const files = workspace.files ?? { fs, cwd: '/' };
         workspaceFiles.set(workspace.elementId, files);
@@ -414,91 +383,44 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
         const {layout: layoutEl, sidebar: sidebarEl, editor: editorEl} = mountWorkspaceLayout(container, !!initialResource);
         if (visibleWorkspaceId === elementId) options.onWorkspaceMounted?.({ editor: editorEl });
-        const hasDetail = wsConfig.type === 'mail' || wsConfig.type === 'kanban' ? () => {
+        const strategyType = wsConfig.type ?? 'standard';
+        const prepared = startupWorkspace === wsConfig && initialWorkspace?.kind === wsConfig.slug ? initialWorkspace : undefined;
+        if (prepared) initialWorkspace = undefined;
+        const entry = pageEntries[strategyType];
+        const hasDetail = entry?.rootList ? () => {
             const resource = managerCache.get(elementId)?.getActiveResourceId();
             return !!resource && resource !== '/';
         } : undefined;
         own(setupMobileWorkspaceView(layoutEl, sidebarEl, editorEl, !!initialResource, hasDetail));
 
-        const strategyType = wsConfig.type ?? 'standard';
         const factory = factories[strategyType] ?? defaultEditorFactory;
 
-        if (strategyType === 'mail') {
-            const [{createMailModule, mailStartupClient}, {mailDownloader}] = await Promise.all([import('./mail'), import('./mail/download')]);
-            const inbox = startupInbox, thread = startupThread; startupInbox = undefined; startupThread = undefined;
-            const module = createMailModule({client: inbox ? mailStartupClient(() => backend.mailView(), inbox, thread) : await backend.mailView(),
-                mountTitleBar: (container, parts) => mountContentTitleBar(container, parts, () => () => {}).destroy,
-                onContentSelection: options.ui.prepareChatSubmission ? createContentSelectionChat(services, backend, options.ui.prepareChatSubmission, handleNavigationRequest) : undefined,
-                sidebar: sidebarEl, editor: editorEl, selected: path => selectionHistory(elementId, path, 'push'),
-                downloadFromUrl: services.digitalTwin ? mailDownloader(() => services.digitalTwin) : undefined,
-                openDownloadRun: id => {void handleNavigationRequest({target: 'twin', resourceId: id ? '/runs/' + encodeURIComponent(id) : '/sources/runs'});},
-                scanners: () => handleNavigationRequest({target: 'twin', resourceId: '/sources'})});
-            own(module.dispose); await module.workbench.start(); managerCache.set(elementId, module.workbench);
-            if (visibleWorkspaceId !== elementId || document.hidden) module.workbench.setVisible?.(false);
-            else options.onWorkspaceReady?.({editor: editorEl});
-            return module.workbench;
-        }
-
-        if (strategyType === 'calendar') {
-            const {CalendarWorkbench, createCalendarAiHandler} = await import('./calendar');
-            const toolbox = await backend.toolboxView(); own(() => toolbox.dispose());
-            const files = await vfs.openFileSystem(workspaceRoot(wsConfig.workspaceName));
-            const askAI = createCalendarAiHandler(services, backend, options.ui.prepareChatSubmission, handleNavigationRequest);
-            const module = createPageWindows({sidebar: sidebarEl, editor: editorEl, title: translate('calendar.title'), windows: windowBinding, initialResource,
-                titleFor: path => `${translate('calendar.title')}${path.split('/')[1] ? ' · ' + path.split('/')[1] : ''}`,
-                selected: path => selectionHistory(elementId, path, 'push'), create: host => new CalendarWorkbench({...host, files, showNavigationTitle: false, askAI,
-                sourceNames: async () => Object.fromEntries((await toolbox.resources.toolPackages?.connections?.snapshot())?.connections.map(connection => [connection.id, connection.name]) ?? []),
-                scanners: () => handleNavigationRequest({target: 'twin', resourceId: '/sources'})})});
-            own(module.dispose); await module.workbench.start(); managerCache.set(elementId, module.workbench);
-            if (visibleWorkspaceId !== elementId || document.hidden) module.workbench.setVisible?.(false);
-            else options.onWorkspaceReady?.({editor: editorEl});
-            return module.workbench;
-        }
-
-        if (strategyType === 'kanban') {
-            const initial=options.initialRead;
-            const initialCatalog = startupKanbanCatalog;
-            startupKanbanCatalog = undefined;
-            const {createKanbanWorkspace, openTaskDiscussion, sessionInteractionDialog} = await import('./kanban');
-            const module = createKanbanWorkspace({initialCatalog,initialDecision:initial?.request.decision?{...initial.request.decision,...initial.decision}:undefined,
-                initialTask:initial?.request.task&&initial.task?{...initial.request.task,...initial.task}:undefined,service: services.kanban,
-                sidebar: sidebarEl, editor: editorEl,
-                windows: windowBinding, initialResource, sessionUrl, referenceLink: kanbanReferenceLink(services.projects),
-                openVerificationSession: async (title,inputText) => {
-                    const local=(await services.projects.list()).find(project=>project.protected && project.project.id !== 'root');
-                    if(!local)throw Object.assign(new Error('Local project unavailable'),{code:'VERIFICATION_LOCAL_PROJECT_UNAVAILABLE'});
-                    await handleNavigationRequest({target:'chat',action:'create',create:{title,parentPath:folderBrowserPath(local.path)},state:{inputText}},true);
-                },
-                openTaskDiscussion: async (boardId,item,inputText) => {
-                    const id=await openTaskDiscussion(services,backend,boardId,item,inputText);
-                    await handleNavigationRequest({target:'chat',resourceId:id,options:{newTab:true}});
-                },
-                openSessionInteraction:sessionInteractionDialog(services.projects,id=>handleNavigationRequest({target:'chat',resourceId:id,options:{newTab:true}})),
-                selected: path => selectionHistory(elementId, path, 'push'),
-                openSession: id => handleNavigationRequest({target: 'chat', resourceId: id, options: {newTab: true}},false,'kanban-link')});
-            own(module.dispose); await module.workbench.start(); managerCache.set(elementId, module.workbench);
+        const startPage = async (module: WorkspaceModule) => {
+            own(module.dispose);
+            await module.workbench.start();
+            managerCache.set(elementId, module.workbench);
             if (visibleWorkspaceId !== elementId || document.hidden) await module.workbench.setVisible?.(false);
             else options.onWorkspaceReady?.({editor: editorEl});
             return module.workbench;
-        }
-
-        if (strategyType === 'twin') {
-            const {createTwinWindows} = await import('./digital-twin');
-            const module = createTwinWindows({sidebar: sidebarEl, editor: editorEl, windows: windowBinding, initialResource,
-                selected: path => selectionHistory(elementId, path, 'push')}, services, backend, own);
-            own(module.dispose); await module.workbench.start(); managerCache.set(elementId, module.workbench);
-            if (visibleWorkspaceId !== elementId || document.hidden) await module.workbench.setVisible?.(false);
-            else options.onWorkspaceReady?.({ editor: editorEl });
-            return module.workbench;
+        };
+        if (entry) {
+            const {createPage} = await entry.load();
+            const initialRead = startupWorkspace === wsConfig ? startupPage : undefined;
+            if (initialRead) startupPage = undefined;
+            return startPage(await createPage({
+                services, backend, initialRead, initialResource, own, workspaceName: wsConfig.workspaceName,
+                sharedEvents: Boolean(applicationEvents), initialCalendar: initialRead ? options.initialCalendar : undefined,
+                sidebar: sidebarEl, editor: editorEl, windows: windowBinding, prepareChatSubmission: options.ui.prepareChatSubmission,
+                navigate: handleNavigationRequest, selected: path => selectionHistory(elementId, path, 'push'),
+            }));
         }
 
         if (strategyType === 'toolbox') {
-            const {createToolboxModule} = await import('./toolbox');
-            await executorUsage.load();
-            const [storedPreferences, uiPersistence, workbenchState] = await Promise.all([
-                uiDocs.read(TOOLBOX_PREFERENCES_DOC), uiState.port(TOOLBOX_SCOPE), windowState.port(TOOLBOX_SCOPE),
+            const [{createToolboxModule}, storedPreferences, uiPersistence, workbenchState] = await Promise.all([
+                import('./toolbox'), uiDocs.read(TOOLBOX_PREFERENCES_DOC), uiState.port(TOOLBOX_SCOPE),
+                windowState.port(TOOLBOX_SCOPE), executorUsage.load(),
             ]);
-            const module = await createToolboxModule({ services, backend, ocr, ui: options.ui, sidebar: sidebarEl, editor: editorEl,
+            const module = await createToolboxModule({ services, backend, ocr, initialView: prepared?.kind === 'toolbox' ? prepared.toolbox : undefined, ui: options.ui, sidebar: sidebarEl, editor: editorEl,
                 userPermissions: options.userPermissions,
                 factories: { agents: agentFactory, skills: skillsFactory, flows: flowsFactory },
                 uiPersistence, workbenchState, executorUsage, windows: windowBinding,
@@ -506,16 +428,12 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 uiPreferences: { load: () => storedPreferences, save: value => uiDocs.write(TOOLBOX_PREFERENCES_DOC, value) },
                 navigate: handleNavigationRequest, onBeforeNavigate: () => {if (visibleWorkspaceId === elementId) rememberCurrentPage();},
                 selected: path => selectionHistory(elementId, path, 'push') });
-            const toolbox = module.workbench;
-            own(module.dispose); await toolbox.start(); managerCache.set(elementId, toolbox);
-            // The toolbox renders inside the editor area, so both stages are already painted.
-            if (visibleWorkspaceId !== elementId || document.hidden) await toolbox.setVisible?.(false);
-            else options.onWorkspaceReady?.({ editor: editorEl });
-            return toolbox;
+            return startPage(module);
         }
 
         if (strategyType === 'chat') {
-            const {createProjectModule} = await import('./projects');
+            const {createProjectModule} = await loadProjectWorkspace();
+            const boards = kanbanNavigation(handleNavigationRequest, () => visibleWorkspaceId === routeMap.kanban ? managerCache.get(routeMap.kanban) : undefined, navigationSignal);
             const management = backend.superadmin ? {
                 port: backend.superadmin, canOperate: false, isAdmin: false, mcpGrants: options.userPermissions?.mcpGrants,
                 openUrl: (url: string) => {
@@ -528,14 +446,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                     if (!resource) throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
                     await conversationNavigation.handoff(resource, navigationSignal, true);
                 },
-                startDecision: services.kanban?.startRecordConversation ? async (boardId: string) => {
-                    if (!await confirmHandoff('conversationNavigation.decision', 'conversationNavigation.startDecision')) return;
-                    navigationSignal.throwIfAborted();
-                    await handleNavigationRequest({target: 'kanban', resourceId: `/board/${encodeURIComponent(boardId)}/@decision`}, true);
-                    const kanban = managerCache.get(routeMap.kanban) as {openDecisionCreation?(boardId: string, recurringOnly: boolean): Promise<void>} | undefined;
-                    if (typeof kanban?.openDecisionCreation !== 'function') throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
-                    await kanban.openDecisionCreation(boardId, false);
-                } : undefined,
+                startDecision: services.kanban?.startRecordConversation ? boards.startDecision : undefined,
             } : undefined;
             const contentFirst = !!initialResource && !window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
             let sidebarReady = false;
@@ -567,22 +478,17 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 uiState.port(scope), windowState.port(scope),
             ]));
             const module = createProjectModule({ bindExplanation,services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
-                onUnavailableResource:services.kanban?unavailableConversationCleanup(services.kanban):undefined,
-                createLoopFromSession:services.kanban?.startRecordConversation?async source=>{
-                    await handleNavigationRequest({target:'kanban',resourceId:'/@loops'},true);
-                    const kanban=managerCache.get('kanban-workspace') as {openLoopCreation?(source: unknown): Promise<void>} | undefined;
-                    if (typeof kanban?.openLoopCreation !== 'function') throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
-                    await kanban.openLoopCreation(source);
-                }:undefined,
+                onUnavailableResource: services.kanban ? unavailableResource(services.kanban) : undefined,
+                createLoopFromSession: services.kanban?.startRecordConversation ? boards.createLoop : undefined,
                 projectDream: services.dream && {service: services.dream,
                     openSession: id => handleNavigationRequest({target: 'chat', resourceId: id, options: {newTab: true}}, true),
-                    openTask: (board, item) => handleNavigationRequest({target: 'kanban', resourceId: kanbanEntityPath(board, item, 'task')}, true),
-                    openDecision: (board, record) => handleNavigationRequest({target: 'kanban', resourceId: kanbanEntityPath(board, record, 'decision')}, true),
+                    openTask: (board, item) => boards.entity(board, item, 'task'),
+                    openDecision: (board, record) => boards.entity(board, record, 'decision'),
                     ...(backend.readDreamHarnessDefaults ? {harness: {
                         readDefaults: () => backend.readDreamHarnessDefaults!(),
                         readModels: backend.readDreamHarnessModels?.bind(backend),
                     }} : {})},
-                openProjectDecisions:services.kanban?id=>handleNavigationRequest({target:'kanban',resourceId:projectDecisionsPath(id)}):undefined,
+                openProjectDecisions: services.kanban ? boards.projectDecisions : undefined,
                 executorUsage, agentFactory,
                 fileFactory: defaultEditorFactory, createFlowContextMenu: options.ui.createFlowContextMenu,
                 onSidebarReady: revealSidebar,
@@ -610,7 +516,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const primaryType = supportedFileTypes?.[0];
         const primaryDef = primaryType ? fileRegistry[primaryType] : undefined;
 
-        const flowContextMenu = options.ui.createFlowContextMenu<VFSNodeUI>({
+        const flowContextMenu = strategyType === 'flows' && options.ui.createFlowContextMenu<VFSNodeUI>({
             commands: commandBus,
             navigate: sessionId => handleNavigationRequest({ target: 'chat', resourceId: sessionId }),
         });
@@ -627,7 +533,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             contextMenu: {
                 items: withAssistantShortcut((_item: VFSNodeUI, defaults: MenuItem<VFSNodeUI>[]) => {
                     if (uiPassThrough.readOnly) return [];
-                    if (strategyType === 'flows') return flowContextMenu.items?.(_item, defaults) ?? defaults;
+                    if (flowContextMenu) return flowContextMenu.items?.(_item, defaults) ?? defaults;
                     if (services.digitalTwin && ['emails', 'notes', 'home', 'projects'].includes(wsConfig.workspaceName)) return [...defaults,
                         ...twinSourceMenu(services.digitalTwin, async () => ({ kind: 'file', target: workspaceRoot(wsConfig.workspaceName) + '/' + _item.id.replace(/^\//, ''),
                             directory: _item.type === 'directory', label: _item.metadata.title || _item.id }),
@@ -645,11 +551,18 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             }),
         };
 
-        const preparedNavigation = wsConfig.slug === 'notes' ? startupNotesNavigation : undefined;
+        const preparedNavigation = wsConfig.slug === 'notes' ? startupNotesNavigation
+            : prepared && 'navigation' in prepared ? prepared.navigation : undefined;
         if (wsConfig.slug === 'notes') startupNotesNavigation = undefined;
-        const navigation = !initialResource && !wsConfig.files && ['standard', 'agent'].includes(strategyType)
-            ? preparedNavigation ?? await backend.navigationView({root: workspaceRoot(wsConfig.workspaceName), scope: elementId, fileFavorites}) : undefined;
-        if (navigation) uiDocs.seed(navigation.documents);
+        const [navigation, study] = await Promise.all([
+            !initialResource && !wsConfig.files && ['standard', 'agent'].includes(strategyType)
+                ? preparedNavigation ?? backend.navigationView({root: workspaceRoot(wsConfig.workspaceName), scope: elementId, fileFavorites}) : undefined,
+            plugins?.includes('cloze:cloze') || options.studyGeneration || (strategyType === 'standard' && !wsConfig.readOnly)
+                ? import('./browser/study-workspace') : undefined,
+        ]);
+        if (navigation) uiDocs.seed(navigation.documents, [elementId + '.ui']);
+        if (initialResource && !wsConfig.files && prepared && 'files' in prepared)
+            workspaceFiles.set(elementId, prepared.files);
         const [files, uiPersistence, workbenchState] = await Promise.all([
             navigation ? {...navigation.files, fs: withInitialDirectory(navigation.files.fs, navigation.directory)} : filesForWorkspace(wsConfig),
             uiState.port(elementId), windowState.port(elementId),
@@ -667,7 +580,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             editorContainer: editorEl,
             files,
             editorFactory: factory,
-            studyGeneration: {bindExplanation,recovery: studyDraftStore(elementId), ...studyGeneration(backend, services.sessionRepository), sources: studySources(services, workspaces.filter(workspace => workspace.mentionAble || workspace.workspaceName === 'notes').map(workspace => ({id: workspace.workspaceName, label: workspace.title || workspace.workspaceName, files: async () => workspace.files?.fs ?? vfs.openFileSystem(workspaceRoot(workspace.workspaceName))}))), ...(plugins?.includes('cloze:cloze') && !options.studyGeneration?.prompts ? {loadPrompts: () => loadStudyPrompts(backend)} : {}), ...options.studyGeneration},
+            studyGeneration: study?.studyWorkspace({services, backend, studyGeneration: options.studyGeneration}, wsConfig, workspaces, bindExplanation),
             scopeId:       elementId, deferNavigation: !!initialResource,
             defaultWindowId: wsConfig.workspaceName === 'notes' ? 'notebook' : undefined,
             uiPersistence, workbenchState, windows: windowBinding,
@@ -726,7 +639,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         // Bridge: session HITL status → vfs-ui session list highlight.
         // Calls manager.setWaitingInput() which delegates to VFSUIShell internally,
         // keeping bootstrap decoupled from the concrete VFSUIShell type.
-        if (strategyType !== 'settings' && wsConfig.slug !== 'notes')
+        if (fileTypes.some(type => type.extensions.includes('.chat')))
             releaseHitl = setupHitlVfsBridge(sessionManager, (id, waiting) => manager.setNodeWaitingInput(id, waiting));
 
         // Sidebar is rendered; the editor mounts only if a resource is opened below.
@@ -851,8 +764,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             else delete targetLayout.dataset.workspaceOpening;
         }
         const dismissLoading = workspaceId !== START_PAGE_ID ? workspaceStatus(container) : () => {};
+        const finishPresentation = revision > 1 && !managerCache.has(workspaceId) ? uiDocs.begin() : undefined;
         try {
-            if (revision !== 1 && options.prepareCatalogs && !(isProjectWorkspace(workspaceId) && isNativeConversationRoute(resourceId))) {
+            const destination = workspaces.find(ws => ws.elementId === workspaceId);
+            if (revision !== 1 && options.prepareCatalogs && destination && needsCatalogs(destination, resourceId)) {
                 await options.prepareCatalogs();
                 if (closed || revision !== navigationRevision) return;
             }
@@ -873,7 +788,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                     harness.profileId, harness.sessionId, harness.archived);
                 if (closed || revision !== navigationRevision) return;
             }
-            const wsConfig = workspaces.find(w => w.elementId === workspaceId);
+            const wsConfig = destination;
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
             if (closed || revision !== navigationRevision) return;
@@ -908,6 +823,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 if (failOnError || revision === 1 && options.recovery) throw error;
             }
         } finally {
+            finishPresentation?.();
             if (routingRevision === revision) routingRevision = undefined;
             dismissLoading();
             const manager = managerCache.get(workspaceId), layout = container?.querySelector<HTMLElement>('.mm-layout');
@@ -1027,14 +943,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     }, {signal: navigationSignal});
     const entryResource = (id: string) => isProjectWorkspace(id) ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
 
-    const retainedNavTypes = new Set<WorkspaceConfig['type']>(['kanban', 'calendar', 'mail', 'twin', 'toolbox', 'settings']);
     const navigateWorkspace = async (targetId: string): Promise<void> => {
         rememberCurrentPage();
         if (isProjectWorkspace(targetId) && window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches)
             return showWorkspaceNavigation(targetId, true);
         const lastId = entryResource(targetId);
         const type = workspaces.find(workspace => workspace.elementId === targetId)?.type;
-        const retained = retainedNavTypes.has(type) && managerCache.has(targetId);
+        const retained = (type === 'toolbox' || type === 'settings' || !!pageEntries[type ?? 'standard']) && managerCache.has(targetId);
         const mobileView = retained
             ? document.getElementById(targetId)?.querySelector<HTMLElement>('.mm-layout')?.dataset.mobileView
             : undefined;
@@ -1139,11 +1054,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     // ── AppHandle ──────────────────────────────────────────────────────────────
 
     projection?.finishHydration();
-    if (finishInitialPresentation) {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const frame = requestAnimationFrame(() => {timer = setTimeout(finishInitialPresentation, 0);});
-        cleanupFns.push(() => {cancelAnimationFrame(frame); clearTimeout(timer);});
-    }
+    if (finishInitialPresentation) cleanupFns.push(afterPaint(finishInitialPresentation));
     // Deferred catalogs are loaded on demand when navigating to chat/settings (see navigation hook above).
     if (applicationEvents) {
         const refresh = () => {if (!document.hidden) void applicationEvents.refresh();};
@@ -1251,4 +1162,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         }
         throw error;
     }
+}
+
+/** Keep data-only workspaces independent of model and tool catalogs on subsequent navigations. */
+function needsCatalogs(workspace: WorkspaceConfig, resourceId?: string): boolean {
+    if (workspace.type === 'chat') return !isNativeConversationRoute(resourceId);
+    if (workspace.type === 'twin') return !initialTwinRequest(resourceId);
+    return !['kanban', 'mail', 'calendar'].includes(workspace.type ?? '') && !isFileWorkspace(workspace.slug);
 }

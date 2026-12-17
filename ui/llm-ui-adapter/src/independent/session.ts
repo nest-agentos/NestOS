@@ -285,7 +285,8 @@ class SessionChatBinding {
         const start = this.historyStart(groups), earlier = groups.slice(0, start), visible = groups.slice(start);
         const submissions = new Map(records.filter(record => record.conversationId === this.sessionId && (record.kind === 'send' || record.kind === 'command'))
             .map(record => [`round-${record.context.operationId}-user`, record]));
-        const projected = visible.map(group => this.projectHistoryGroup(group, submissions.get(group.id)));
+        const recordFor = (group: SessionGroup) => this.historyOperation(group, submissions.get(group.id));
+        const projected = visible.map(group => this.projectHistoryGroup(group, recordFor(group)));
         const messages=[...(this.presentation?.merge(projected, visible, earlier) ?? projected.flat())];
         if(this.batch) {
             const {part,revision}=this.batch;
@@ -301,8 +302,15 @@ class SessionChatBinding {
         return {
             messages,
             hasEarlier: start > 0,
-            earlierSubmissions: earlier.flatMap(group => submissions.get(group.id) ?? []),
+            earlierSubmissions: earlier.flatMap(group => recordFor(group) ?? []),
         };
+    }
+    private historyOperation(group: SessionGroup, record?: OperationRecord): OperationRecord | undefined {
+        const actual = group.committedSource, id = record?.context.operationId;
+        if (!actual || !id || this.confirmed.has(id) || group.role !== 'user' || group.roundId !== id || record.kind !== 'send') return record;
+        const expected = this.expectedSubmission(id, record);
+        if (expected.id === id && sameSource(actual, expected.source)) this.confirmed.add(id);
+        return record;
     }
     private historyStart(groups: SessionGroup[]): number {
         if (this.historySize >= this.historyLimit) this.historyLimit += Math.max(0, groups.length - this.historySize);
@@ -326,8 +334,7 @@ class SessionChatBinding {
         for (const item of queue.items) {
             const submission = item.sendIntent?.submission, expected = this.submission(item.id);
             if (this.independentTitle(item.id)) continue;
-            if (this.queued.has(item.id) || this.requestingReceipt.has(item.id) || submission?.id !== item.id || submission.source.kind !== expected.source.kind
-                || submission.source.ownerId !== expected.source.ownerId || submission.source.id !== expected.source.id) continue;
+            if (this.queued.has(item.id) || this.requestingReceipt.has(item.id) || submission?.id !== item.id || !sameSource(submission.source, expected.source)) continue;
             void this.checkAdmission(item.id).then(accepted => {if (accepted) this.publish();})
                 .catch(error => this.options.onError?.(error));
         }
@@ -356,10 +363,13 @@ class SessionChatBinding {
     }
     private submission(operationId: string): SessionSubmission {
         const record = this.options.operations.getSnapshot().find(item => item.context.operationId === operationId && item.conversationId === this.sessionId);
+        const expected = this.expectedSubmission(operationId, record);
+        if (expected.id !== operationId || !expected.source) throw new Error('Prepared submission identity differs from the operation');
+        return expected;
+    }
+    private expectedSubmission(operationId: string, record?: OperationRecord): SessionSubmission {
         const input = record?.input as {sessionRequest?: SubmissionRequest; request?: SubmissionRequest} | undefined;
-        const prepared = this.options.resolveSubmission?.(operationId);
-        if (prepared && prepared.id !== operationId) throw new Error('Prepared submission identity differs from the operation');
-        return input?.sessionRequest?.submission ?? input?.request?.submission ?? prepared
+        return input?.sessionRequest?.submission ?? input?.request?.submission ?? this.options.resolveSubmission?.(operationId)
             ?? { id: operationId, source: { kind: 'conversation', ownerId: this.sessionId, id: operationId } };
     }
     private check(operationId: string): Promise<boolean> {
@@ -648,6 +658,9 @@ function independentInputError(): Error {
 
 function rejected(context: OperationContext, code: string, message: string): OperationReceipt {
     return { status: 'rejected', operationId: context.operationId, code, message };
+}
+function sameSource(actual: SessionSubmission['source'], expected: SessionSubmission['source']): boolean {
+    return !!actual && !!expected && actual.kind === expected.kind && actual.ownerId === expected.ownerId && actual.id === expected.id;
 }
 function projectGroup(group: SessionGroup, operation: OperationRecord | undefined, confirmed: ReadonlySet<string>, outputs: boolean) {
     const parts: MessagePart[] = group.role === 'user' ? [{ id: 'body', kind: 'markdown', text: group.content ?? '' }]

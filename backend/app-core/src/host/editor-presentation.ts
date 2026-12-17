@@ -10,51 +10,81 @@ import type {ViewObservation} from './view-observation';
 const log = createModuleLogger('session-editor-presentation');
 
 export async function prepareEditorPresentation(services: LocalApplicationServices, observation: ViewObservation,
-    chat: Pick<WorkbenchChatControls, 'sessionSkills'>, initial: SessionEditorInitialData, projectId?: string | null, taskAttachmentKey?: string, management = false): Promise<SessionPresentationState> {
+    chat: Pick<WorkbenchChatControls, 'sessionSkills' | 'configuration'>, initial: SessionEditorInitialData, projectId?: string | null, taskAttachmentKey?: string, management = false): Promise<SessionPresentationState> {
     const sessionId = initial.sessionId, cursor = observation.getViewCursor();
     const operationId = randomUUID(), started = performance.now();
-    const [targets, independentCalls, skills, recovery, queue, execution, models, committed] = await Promise.allSettled([
-        readEditorTargets(services, projectId),
-        services.commandBus.execute<IndependentCallView[]>(IndependentCallCommand.List, {sessionId, branchId: initial.manifest.currentBranch}),
-        chat.sessionSkills.list(sessionId),
-        management || taskAttachmentKey ? readTaskAttachment(services, sessionId, taskAttachmentKey ?? SESSION_ATTACHMENT_KEY) : undefined,
-        initial.snapshot.instructionQueue ?? services.commandBus.execute<SessionInstructionQueue>(SessionCommand.GetInstructionQueue),
-        initial.snapshot.sessions.some(group => group.execution)
-            ? readSessionExecution(services.kernel.kernel, sessionId) : [],
-        readModelConnections(services.agentService),
-        readCommittedSubmissions(services, initial),
+    const key = taskAttachmentKey ?? (management ? SESSION_ATTACHMENT_KEY : undefined);
+    const [metadata, activity] = await Promise.all([
+        Promise.allSettled([readEditorTargets(services, projectId), chat.sessionSkills.list(sessionId),
+            chat.configuration ? undefined : readModelConnections(services.agentService)]),
+        readActivity(services, initial, key),
     ]);
-    const fields = {operationId, sessionId, durationMs: Math.round(performance.now() - started)};
-    reportPresentation(fields, {targets, independentCalls, skills, recovery, queue, execution, models, committed});
+    const [targets, skills, models] = metadata;
+    const changes = activityChanges(observation, cursor, sessionId);
+    const refresh = changes.tasks || changes.calls || changes.queue;
+    const baseline = refresh ? observation.getViewCursor() : cursor;
+    const current = refresh ? await readActivity(services, initial, key, {changes, activity}) : activity;
+    const invalid = refresh ? activityChanges(observation, baseline, sessionId) : changes;
+    const fields = {operationId, sessionId, sharedConfiguration: !!chat.configuration, durationMs: Math.round(performance.now() - started)};
+    reportPresentation(fields, {targets, skills, models, ...current});
+    if (refresh) reportRefresh(fields, changes, invalid);
     return {
-        presentationCursor: cursor,
-        executionTasks: execution.status === 'fulfilled' && !observation.changedSince(cursor, ['kernel', 'session'], sessionId) ? execution.value : undefined,
+        presentationCursor: cursor, ...projectActivity(current, invalid, sessionId),
         modelConnections: models.status === 'fulfilled' && !observation.changedSince(cursor, ['agents', 'configuration']) ? models.value : undefined,
         targets: targets.status === 'fulfilled' && !observation.changedSince(cursor, ['configuration', 'agents']) ? targets.value : undefined,
-        independentCalls: independentCalls.status === 'fulfilled' && !observation.changedSince(cursor, ['kernel', 'repository'], sessionId) ? independentCalls.value : undefined,
         skills: skills.status === 'fulfilled' && !observation.changedSince(cursor, ['skills', 'agents'], sessionId) ? skills.value : undefined,
-        taskAttachment: recovery.status === 'fulfilled' && !observation.changedSince(cursor, ['kernel', 'session'], sessionId) ? recovery.value : undefined,
-        instructionQueue: queue.status === 'fulfilled' && queue.value?.sessionId === sessionId
-            && !observation.changedSince(cursor, ['session'], sessionId) ? queue.value : undefined,
-        committedSubmissionIds: committed.status === 'fulfilled' && !observation.changedSince(cursor, ['session', 'repository'], sessionId) ? committed.value : undefined,
     };
 }
 
-async function readCommittedSubmissions(services: LocalApplicationServices, initial: SessionEditorInitialData): Promise<string[]> {
-    const records = (initial.manifest.uiState as {operationRecords?: unknown[]} | undefined)?.operationRecords;
-    if (!Array.isArray(records) || !records.length) return [];
-    const checks = records.flatMap(item => {
-        const record = item as {kind?: string; conversationId?: string; context?: {operationId?: string}; input?: {sessionRequest?: {submission?: unknown}; request?: {submission?: unknown}}};
-        const id = record.context?.operationId;
-        if (record.kind !== 'send' || !id || (record.conversationId && record.conversationId !== initial.sessionId)) return [];
-        const submission = record.input?.sessionRequest?.submission ?? record.input?.request?.submission
-            ?? {id, source: {kind: 'conversation', ownerId: initial.sessionId, id}};
-        return [{id, submission}];
-    });
-    if (!checks.length) return [];
-    const results = await Promise.all(checks.map(async ({id, submission}) =>
-        await services.commandBus.execute<boolean>(SessionCommand.HasCommittedSubmission, {sessionId: initial.sessionId, submission}) ? id : undefined));
-    return results.filter((id): id is string => id !== undefined);
+function activityChanges(source: ViewObservation, cursor: number, sessionId: string) {
+    const kernel = source.changedSince(cursor, ['kernel'], sessionId);
+    const session = source.changedSince(cursor, ['session'], sessionId);
+    return {tasks: kernel || session, calls: kernel || source.changedSince(cursor, ['repository'], sessionId), queue: session};
+}
+
+type Changes = ReturnType<typeof activityChanges>;
+type Activity = {
+    independentCalls: PromiseSettledResult<IndependentCallView[]>;
+    recovery: PromiseSettledResult<SessionPresentationState['taskAttachment']>;
+    queue: PromiseSettledResult<SessionInstructionQueue | undefined>;
+    execution: PromiseSettledResult<NonNullable<SessionPresentationState['executionTasks']>>;
+};
+
+async function readSection<T>(read: () => T | Promise<T>, retained?: PromiseSettledResult<T>): Promise<PromiseSettledResult<T>> {
+    if (retained) return retained;
+    try {return {status: 'fulfilled', value: await read()};}
+    catch (reason) {return {status: 'rejected', reason};}
+}
+
+// Reconcile a concurrent change once inside the original read. Never replay a write or an unrelated catalog.
+async function readActivity(services: LocalApplicationServices, initial: SessionEditorInitialData, key?: string,
+    retry?: {changes: Changes; activity: Activity}): Promise<Activity> {
+    const sessionId = initial.sessionId, branchId = initial.manifest.currentBranch;
+    const keep = (section: keyof Changes) => retry && !retry.changes[section] ? retry.activity : undefined;
+    const [independentCalls, recovery, queue, execution] = await Promise.all([
+        readSection(() => services.commandBus.execute<IndependentCallView[]>(IndependentCallCommand.List, {sessionId, branchId}), keep('calls')?.independentCalls),
+        readSection(() => key !== undefined ? readTaskAttachment(services, sessionId, key) : undefined, keep('tasks')?.recovery),
+        readSection(() => (retry ? undefined : initial.snapshot.instructionQueue)
+            ?? services.commandBus.execute<SessionInstructionQueue>(SessionCommand.GetInstructionQueue), keep('queue')?.queue),
+        readSection(() => retry || initial.snapshot.sessions.some(group => group.execution)
+            ? readSessionExecution(services.kernel.kernel, sessionId) : [], keep('tasks')?.execution),
+    ]);
+    return {independentCalls, recovery, queue, execution};
+}
+
+function projectActivity({independentCalls, execution, recovery, queue}: Activity, invalid: Changes, sessionId: string) {
+    return {
+        executionTasks: execution.status === 'fulfilled' && !invalid.tasks ? execution.value : undefined,
+        taskAttachment: recovery.status === 'fulfilled' && !invalid.tasks ? recovery.value : undefined,
+        independentCalls: independentCalls.status === 'fulfilled' && !invalid.calls ? independentCalls.value : undefined,
+        instructionQueue: queue.status === 'fulfilled' && queue.value?.sessionId === sessionId && !invalid.queue ? queue.value : undefined,
+    };
+}
+
+function reportRefresh(fields: {operationId: string; sessionId: string; durationMs: number}, changes: Changes, invalid: Changes) {
+    const stale = invalid.tasks || invalid.calls || invalid.queue;
+    log.info('session.editor.prepare', {...fields, stage: 'activity.refresh', ...changes,
+        result: stale ? 'stale' : 'success', code: stale ? 'EDITOR_ACTIVITY_CHANGED' : undefined});
 }
 
 async function readModelConnections(service: LocalApplicationServices['agentService']) {

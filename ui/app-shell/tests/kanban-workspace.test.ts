@@ -160,8 +160,10 @@ it('uses a modal inspector, preserves column scroll and prevents Escape from dis
     const panel = f.editor.querySelector<HTMLElement>('[data-panel]')!;
     expect(panel.getAttribute('role')).toBe('dialog'); expect(panel.hidden).toBe(false); expect(f.sidebar.inert).toBe(true);
     expect(f.editor.querySelector<HTMLElement>('[data-content]')!.inert).toBe(true);
-    const column = f.editor.querySelector<HTMLElement>('[data-column=backlog]')!; column.scrollTop = 180;
-    await click(f.editor, '[data-action=close-panel]'); expect(panel.hidden).toBe(true); expect(column.scrollTop).toBe(180);
+    const column = f.editor.querySelector<HTMLElement>('[data-column=queued]')!;
+    expect(column.querySelector('[data-item]')).not.toBeNull();
+    column.scrollTop = 180;
+    await click(f.editor, '[data-action=close-panel]'); expect(panel.hidden).toBe(true); expect(f.editor.querySelector<HTMLElement>('[data-column=queued]')?.scrollTop).toBe(180);
     await click(f.editor, '[data-item]'); await click(f.editor, '[data-action=new-log]'); input(f.editor, 'title', 'Unsaved context');
     f.editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape', bubbles: true})); await idle(f.editor);
     expect(panel.hidden).toBe(false); expect(f.editor.querySelector<HTMLInputElement>('[name=title]')!.value).toBe('Unsaved context');

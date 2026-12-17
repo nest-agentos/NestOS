@@ -1,3 +1,4 @@
+import {moduleLoader} from '@nestos/app-shell/startup';
 import type { AppUI } from '@nestos/app-shell';
 import type { ChatEditorOptions } from '@nestos/llm-ui-adapter/contracts';
 import { createFlowContextMenuConfig,
@@ -9,8 +10,8 @@ export {preloadBrowserEditor} from './editor-modules';
 type EditorFactory = ReturnType<AppUI['createChatEditor']>;
 
 function lazyEditorFactory(load: () => Promise<EditorFactory>): EditorFactory {
-    let pending: Promise<EditorFactory> | undefined;
-    return async (container, options) => (await (pending ??= load()))(container, options);
+    const factory = moduleLoader(load);
+    return async (container, options) => (await factory())(container, options);
 }
 
 export function createBrowserUI(library: Parameters<typeof restoreFlowLibrary>[1]): AppUI {

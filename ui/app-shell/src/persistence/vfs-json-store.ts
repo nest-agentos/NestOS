@@ -24,7 +24,12 @@ export class VfsJsonStore {
     }
 
     /** Consume a navigation response without replacing newer local edits. */
-    seed(documents: Record<string, unknown>): void {
+    seed(documents: Record<string, unknown>, requested: readonly string[] = []): void {
+        // JSON omits missing documents. A successful snapshot already resolved those reads.
+        for (const name of requested) {
+            if (!Object.hasOwn(documents, name) && !this.saved.has(name) && !this.pending.has(name))
+                this.prefetched.set(name, undefined);
+        }
         for (const [name, value] of Object.entries(documents))
             if (!this.saved.has(name) && !this.pending.has(name)) this.prefetched.set(name, value);
     }

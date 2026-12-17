@@ -1,5 +1,5 @@
 /** Preload the chosen route's static dependencies from the document head. */
-export function preloadShell({fallback, defaultSlug, routes, nativeConversation = [], sessionDetail = [], workbenchRoot = []}) {
+export function preloadShell({fallback, defaultSlug, routes, nativeConversation = [], workbenchRoot = []}) {
     return {name: 'nestos-preload-shell', transformIndexHtml: {order: 'post', handler(_html, context) {
         if (!context.bundle) return;
         const chunks = Object.values(context.bundle).filter(chunk => chunk.type === 'chunk');
@@ -11,9 +11,8 @@ export function preloadShell({fallback, defaultSlug, routes, nativeConversation 
         const byRoute = Object.fromEntries(Object.entries(routes).map(([slug, suffixes]) => [slug, collect(suffixes, false)]));
         const shell = collect(fallback, true);
         const native = [...new Map([...shell, ...collect(nativeConversation, true)])];
-        const session = [...new Map([...shell, ...collect(sessionDetail, true)])];
         const root = [...new Map([...shell, ...collect(workbenchRoot, true)])];
-        const args = [byRoute, shell, defaultSlug, native, session, root].map(value => JSON.stringify(value).replace(/</g, '\\u003c'));
+        const args = [byRoute, shell, defaultSlug, native, root].map(value => JSON.stringify(value).replace(/</g, '\\u003c'));
         return [{tag: 'script', children: `(${preloadSelectedRoute})(${args.join(',')});`, injectTo: 'head'}];
     }}};
 }
@@ -36,7 +35,7 @@ function staticAssets(bundle, roots) {
     return assets;
 }
 
-function preloadSelectedRoute(routes, fallback, defaultSlug, native, session, root) {
+function preloadSelectedRoute(routes, fallback, defaultSlug, native, root) {
     function isNativeAddress(slug, segments, resource) {
         if (slug === 'workbench') {
             const address = segments.join('/');

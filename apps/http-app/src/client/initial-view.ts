@@ -1,9 +1,10 @@
-import {initialReadRequest, initialViewRequest, INITIAL_CHAT_DOCUMENTS, INITIAL_NATIVE_CHAT_DOCUMENTS, parseWorkspaceHash} from '@nestos/app-shell/startup';
+import {initialReadRequest, initialViewRequest, initialWorkspaceRead, isFileWorkspace, INITIAL_CHAT_DOCUMENTS, INITIAL_NATIVE_CHAT_DOCUMENTS, parseWorkspaceHash} from '@nestos/app-shell/startup';
 import {ROUTE_ALIASES} from 'nestos-web/routes';
 import {parseSessionRoute, resolveBrowserTarget, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 
-const LIGHTWEIGHT_DEFERRED_SLUGS = new Set(['notes', 'kanban', 'dream', 'rooms']);
-export function useAppBusPageEvents(slug: string): boolean {return slug === 'kanban' || slug === 'emails';}
+const LIGHTWEIGHT_DEFERRED_SLUGS = new Set(['kanban', 'dream', 'rooms']);
+export function isDirectPage(slug: string): boolean {return slug === 'start' || slug === 'emails';}
+export function useAppBusPageEvents(slug: string): boolean {return slug === 'kanban' || slug === 'emails' || slug === 'twin';}
 
 export function initialView(hash: string) {
     const route = parseWorkspaceHash(hash, 'start');
@@ -14,13 +15,17 @@ export function initialView(hash: string) {
     const isRemoteChat = Boolean(resourceId && (workbenchHarnessTarget(resourceId) || resolveBrowserTarget(resourceId).kind === 'remote'));
     const isFileOrLightweightRoute =
         (chat && Boolean(route.resource) && editor !== 'chat') ||
-        LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug) ||
+        isFileWorkspace(route.slug) || LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug) ||
         (route.slug === 'settings' && route.resource === 'terminal');
-    const deferEvents = Boolean(resourceId || request?.workbench.initialSessionId) || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
+    // Hosted pages acquire their baseline and authenticated identity in the bootstrap reply.
+    const pageInView = !chat && !isDirectPage(route.slug);
+    const deferEvents = chat || pageInView || useAppBusPageEvents(route.slug);
     const initialRead = chat ? undefined : initialReadRequest(route);
-    const deferCatalogs = editor === 'chat' || isRemoteChat || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
+    // Twin source settings can request model connections without leaving their workspace.
+    const deferCatalogs = !!initialRead?.twin || editor === 'chat' || isRemoteChat || isFileOrLightweightRoute || route.slug === 'emails';
     if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
-    return {deferEvents, deferCatalogs, page: route.slug, initialRead, request, notesRoot: route.slug === 'notes' && !route.resource, editor: isRemoteChat ? 'native' : editor};
+    return {workspace: initialWorkspaceRead(route), deferEvents, deferCatalogs, pageInView, page: route.slug,
+        initialRead, request, editor: isRemoteChat ? 'native' : editor};
 }
 
 function chatEditor(resource?: string): 'chat' | undefined {

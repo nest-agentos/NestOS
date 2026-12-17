@@ -95,7 +95,7 @@ export function importError(source, file, specifier, packages) {
     }
     if (source.name === '@nestos/image-parser' && specifier === '@nestos/vfs-core' && file !== resolve(source.dir, 'src/vfs.ts'))
         return 'image-parser VFS types and runtime stay in the optional vfs entry';
-    if (source.name === '@nestos/llm-ui' && !specifier.startsWith('.') && !['@nestos/mdxeditor', '@nestos/ui-common', '@nestos/ui-common/navigation.css'].includes(specifier))
+    if (source.name === '@nestos/llm-ui' && !specifier.startsWith('.') && !['@nestos/mdxeditor', '@nestos/mdxeditor/render', '@nestos/ui-common', '@nestos/ui-common/navigation.css'].includes(specifier))
         return 'independent llm-ui may only import mdxeditor and ui-common';
     if (source.name === '@nestos/superadmin' && !specifier.startsWith('.') && !/^@nestos\/vfs-core(?:\/|$)/.test(specifier))
         return 'superadmin only imports VFS; application capabilities require host ports';
@@ -107,7 +107,7 @@ export function importError(source, file, specifier, packages) {
         return 'kanban-ui must consume only the public contracts entry, never backend implementations';
     if ((source.host || source.name === '@nestos/app-transport') && file.startsWith(resolve(source.dir, 'src/rpc') + sep)) {
         const local = specifier.startsWith('.') && resolve(file, '..', specifier).startsWith(resolve(source.dir, 'src/rpc') + sep);
-        if (!local && specifier !== '@nestos/vfs-core') return 'RPC mechanisms must receive application metadata through injection';
+        if (!local && !['@nestos/vfs-core', '@nestos/vfs-core/protocol'].includes(specifier)) return 'RPC mechanisms must receive application metadata through injection';
     }
     if (source.name === '@nestos/app-shell' && (specifier === '@nestos/app-core' || specifier.startsWith('@nestos/app-core/')))
         return 'frontend shell must use shared app-contracts and injected backend ports; runtime assembly belongs to hosts';

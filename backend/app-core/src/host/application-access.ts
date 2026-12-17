@@ -11,6 +11,7 @@ export function restrictApplicationFiles(client: ApplicationClient, roots: reado
     const sessionRepository = protectManagementRepository(client.services.sessionRepository, client.backend.superadmin);
     const sessionManager = guardHistoryRefresh(client);
     return { services: { ...client.services, vfs, sessionRepository, sessionManager }, backend: { ...client.backend,
+        calendarView: async () => {resolveRoot(workspaceRoot('calendar')); return client.backend.calendarView();},
         mailView: async () => {resolveRoot(workspaceRoot('emails')); return client.backend.mailView();},
         navigationView: async options => {
             const root = resolveRoot(options.root);

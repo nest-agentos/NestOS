@@ -4,4 +4,6 @@ export {parseWorkspaceHash} from './navigation/workspace-hash';
 
 export {setFileRecoveryOwner} from './persistence/file-recovery-store';
 
-export {initialReadRequest} from './lifecycle/startup-read';
+export {initialReadRequest, initialWorkspaceRead, isFileWorkspace} from './lifecycle/startup-read';
+export {preloadProjectWorkspace} from './workspaces/project-entry';
+export {moduleLoader} from './lifecycle/module-loader';

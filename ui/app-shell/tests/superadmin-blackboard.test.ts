@@ -7,7 +7,7 @@ import type {
     SuperadminPort,
 } from '@nestos/app-contracts/superadmin';
 import {mountManagementConfirmations} from '../src/superadmin/workbench-panels';
-import {mountManagementBlackboard} from '../src/superadmin/BlackboardView';
+import {mountManagementBlackboard} from '../src/superadmin/blackboard';
 
 const mailSnapshot: SuperadminBlackboardSnapshot = {
     sessionId: 'sess-1',

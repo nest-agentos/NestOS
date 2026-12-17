@@ -123,3 +123,78 @@ it('reuses the authenticated snapshot cache on a native deep link without an ide
         expect(requests).toEqual(['bootstrap', 'close']);
     } finally {history.replaceState(null, '', '/'); await server.close();}
 });
+
+it.each([false, true])('releases only the outgoing document on pagehide with live client = %s', async live => {
+    const {connection, kinds, unblock} = await blockedClient();
+    await vi.waitFor(() => expect(kinds).toContain('bootstrap'));
+    if (live) {unblock(); await connection.ready;}
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}));
+    await Promise.resolve();
+    expect(kinds).not.toContain('close');
+    window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: false}));
+    await vi.waitFor(() => expect(kinds).toContain('close'));
+    await connection.close();
+    const posts = vi.mocked(fetch).mock.calls.flatMap(([, init]) => init?.method === 'POST' ? [init] : []);
+    expect(posts.filter(item => item.keepalive).map(item => JSON.parse(String(item.body)).kind)).toEqual(['close']);
+    expect(kinds.filter(kind => kind === 'close')).toHaveLength(1);
+});
+
+it.each(['calendar', 'settings', 'settings/audit', 'twin', 'toolbox', 'private', 'entertainment', 'notes', 'kanban', 'flows'])(
+    'prepares %s documents and event baseline in one authenticated view before subscriptions', async path => {
+        history.replaceState(null, '', '#/' + path);
+        cleanup.push(() => history.replaceState(null, '', '/'));
+        const server = new RpcPeer('server', async () => ({})); cleanup.push(() => server.close());
+        const calls: string[] = [];
+        vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+            const user = new Headers(init?.headers).get('X-NestOS-User');
+            if (url.includes('/events?')) {
+                expect(user).toBe('admin'); calls.push('events'); return new Response(new ReadableStream(), {headers: {'X-NestOS-View-Resume': '1'}});
+            }
+            expect(url).toBe('/api/application');
+            const body = JSON.parse(String(init?.body));
+            calls.push(body.kind);
+            if (body.kind === 'close') return Response.json({});
+            expect(user).toBeNull();
+            expect(body.initialView).toBeUndefined();
+            expect(body.startup.notesRoot).toBe(path === 'notes' ? true : undefined);
+            const request = body.startup.read;
+            expect(request).toMatchObject({eventBaseline: true, documents: expect.arrayContaining(['theme', 'locale'])});
+            const initialRead = {request, documents: {value: {theme: undefined}}, eventBaseline: {value: {streamId: 'app-events', sequence: 9}}};
+            const packet = await server.bootstrap({services: {projects: {}}, backend: {}, initialRead});
+            return Response.json(packet, {headers: {'X-NestOS-Authenticated-User': 'admin'}});
+        }));
+        const {connectApplication} = await import('../src/client/application-connection');
+        const connection = connectApplication(); cleanup.push(() => connection.close());
+        const root = await connection.ready;
+        expect(connection.verifiedUser()).toBe('admin');
+        expect(calls).toEqual(['bootstrap']);
+        expect(root.initialRead).toMatchObject({eventBaseline: {value: {streamId: 'app-events', sequence: 9}}, documents: {value: {theme: undefined}}});
+        await connection.startDeferredEvents!();
+        expect(calls).toEqual(['kanban', 'twin'].includes(path) ? ['bootstrap'] : ['bootstrap', 'events']);
+    });
+
+it('rejects a hosted page bootstrap that omits the authenticated user', async () => {
+    history.replaceState(null, '', '#/calendar');
+    cleanup.push(() => history.replaceState(null, '', '/'));
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({})));
+    const {connectApplication} = await import('../src/client/application-connection');
+    const connection = connectApplication(); cleanup.push(() => connection.close());
+    await expect(connection.ready).rejects.toMatchObject({code: 'HTTP_CONNECTION_LOST'});
+    expect(connection.verifiedUser()).toBeUndefined();
+});
+
+it('keeps a replacement bootstrap pinned to the current page despite a changed storage hint', async () => {
+    history.replaceState(null, '', '#/settings');
+    cleanup.push(() => history.replaceState(null, '', '/'));
+    const {acceptAuthenticatedUser, rememberAuthenticatedUser} = await import('../src/client/identity');
+    acceptAuthenticatedUser('admin');
+    rememberAuthenticatedUser('other');
+    const fetcher = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+        Response.json({}, {headers: {'X-NestOS-Authenticated-User': 'other'}}));
+    vi.stubGlobal('fetch', fetcher);
+    const {connectApplication} = await import('../src/client/application-connection');
+    const connection = connectApplication(); cleanup.push(() => connection.close());
+    await expect(connection.ready).rejects.toMatchObject({code: 'HTTP_CONNECTION_LOST'});
+    expect(new Headers(fetcher.mock.calls[0][1]?.headers).get('X-NestOS-User')).toBe('admin');
+    expect(connection.verifiedUser()).toBeUndefined();
+});

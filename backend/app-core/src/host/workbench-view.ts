@@ -3,20 +3,22 @@ import { createSessionBrowser, type SessionBrowserDependencies } from '../sessio
 import { SessionLifecycleService } from '@nestos/llm-session';
 import { ProjectSearch } from '../projects/project-search';
 
-/** Prepare independent observations together, releasing both if either preparation fails. */
+/** Chat configuration is owned by the caller's view scope. Join all reads before releasing any resources. */
 export async function prepareWorkbenchView(deps: SessionBrowserDependencies, preload: boolean, initialNavigation: boolean,
-    prepareSession?: () => Promise<SessionOpenView | undefined>): Promise<WorkbenchView> {
-    const [workspace, session] = await Promise.allSettled([
-        createWorkbenchView(deps, preload, initialNavigation), prepareSession?.(),
+    prepareSession?: () => Promise<SessionOpenView | undefined>, prepareChat?: () => Promise<WorkbenchView['chat']>): Promise<WorkbenchView> {
+    const [workspace, session, chat] = await Promise.allSettled([
+        createWorkbenchView(deps, preload, initialNavigation), prepareSession?.(), prepareChat?.(),
     ]);
-    if (workspace.status === 'rejected' || session.status === 'rejected') {
+    if (workspace.status === 'rejected' || session.status === 'rejected' || chat.status === 'rejected') {
         await Promise.allSettled([
             workspace.status === 'fulfilled' ? workspace.value.browser.dispose() : undefined,
             session.status === 'fulfilled' ? session.value?.dispose() : undefined,
         ]);
-        throw workspace.status === 'rejected' ? workspace.reason : (session as PromiseRejectedResult).reason;
+        if (workspace.status === 'rejected') throw workspace.reason;
+        if (session.status === 'rejected') throw session.reason;
+        throw (chat as PromiseRejectedResult).reason;
     }
-    return {...workspace.value, initialSession: session.value};
+    return {...workspace.value, initialSession: session.value, chat: chat.value};
 }
 
 /** Assemble one workspace read model where the repository and file queries execute. */

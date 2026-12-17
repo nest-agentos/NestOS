@@ -19,7 +19,8 @@ import { CapabilityFilters, capabilityLabel, capabilityLabels } from './capabili
 import { CategoryFilters } from './category-filters';
 import { CellsUserDirectory, buildCellContextMenu, isCellNodeEnabled, refreshCellNode } from './cells-controls';
 import { NavigationFilters } from '../workbench/navigation-filters';
-import { observeFileChanges, presentationPersistence, type VFSUIShell, type VFSNodeUI, type VFSToolbarContext, type UIPersistencePort } from '@nestos/vfs-ui';
+import {observeToolboxFiles} from './source-observer';
+import { presentationPersistence, type VFSUIShell, type VFSNodeUI, type VFSToolbarContext, type UIPersistencePort } from '@nestos/vfs-ui';
 import type { IFileSystem } from '@nestos/vfs-core';
 import { ACTION_ICONS, createModuleLogger, ENTITY_ICONS, t, type NavigationRequest } from '@nestos/common';
 import { editorResourceId, type EditorFactory, type MenuItem, type ContextMenuConfig } from '@nestos/ui-common-adapter';
@@ -166,20 +167,7 @@ export class ToolboxWorkbench implements WorkspaceController {
         this.cleanups.push(this.ui.on('sessionSelected', ({ item }) => this.selected(item?.id ?? null)));
         this.cleanups.push(this.ui.on('stateChanged', () => this.capabilities.sync()));
         this.cleanups.push(resources.subscribe(() => this.scheduleRefresh()));
-        this.observeSources(resources);
-    }
-
-    private observeSources(resources: ToolboxResources): void {
-        const refresh = () => this.scheduleRefresh();
-        for (const [kind, source] of Object.entries(resources.sources)) {
-            this.cleanups.push(observeFileChanges(source, {
-                created: refresh, updated: refresh, deleted: refresh,
-                relocated: drawerKind(kind) ? nodes => {
-                    const moved = nodes.filter(node => node.oldPath && node.newPath && node.oldPath !== node.newPath);
-                    if (moved.length) void resources.drawers.relocate(kind, moved).then(refresh).catch(error => alert(String(error)));
-                } : undefined,
-            }));
-        }
+        this.cleanups.push(observeToolboxFiles(this.view, resources.drawers, () => this.scheduleRefresh()));
     }
 
     assertRecovery(): void { this.editorLifecycle?.assertRecovery(); this.restoring = false; }

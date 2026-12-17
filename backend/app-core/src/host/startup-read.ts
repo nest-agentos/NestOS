@@ -1,10 +1,10 @@
 import {randomUUID} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
-import type {ApplicationBackend,ApplicationServices,StartupReadRequest,StartupReadResult,StartupReadSection} from '@nestos/app-contracts/services';
+import type {ApplicationBackend,ApplicationServices,StartupReadRequest,StartupReadResult,StartupReadSection,TwinStartupSelector} from '@nestos/app-contracts/services';
 import type {MailClient} from '@nestos/mail/contracts';
 type MailReads = Pick<MailClient, 'queryMail' | 'readThread'>;
 /** Compose only requested reads through their existing authorized domain ports. */
-export async function readStartup<T = undefined>(backend:ApplicationBackend,services:Pick<ApplicationServices,'kanban'>,request:StartupReadRequest,
+export async function readStartup<T = undefined>(backend:ApplicationBackend,services:Pick<ApplicationServices,'kanban'|'digitalTwin'>,request:StartupReadRequest,
     mail?: () => Promise<MailReads>, prepare?: (operationId: string) => Promise<T>):Promise<StartupReadResult & {prepared?: T}> {
     validateRequest(request);
     const operationId=randomUUID();
@@ -13,7 +13,7 @@ export async function readStartup<T = undefined>(backend:ApplicationBackend,serv
     const superadminNavigationRead = request.superadminNavigation ? readSection(operationId, 'superadmin.navigation', async () =>
         (await (backend.superadmin?.capabilities() ?? unavailable())).canView) : undefined;
     const {eventBaseline,unreadNotifications}=await readStartupEvents(backend,request,operationId);
-    const [documents,decision,task,inbox,superadmin,superadminNavigation,kanbanCatalog,prepared]=await Promise.all([
+    const [documents,decision,task,inbox,superadmin,superadminNavigation,kanbanCatalog,twin,prepared]=await Promise.all([
         documentsRead,
         request.decision?readSection(operationId,'decision',()=>services.kanban?.decisionSnapshot?services.kanban.decisionSnapshot(request.decision!.boardId,request.decision!.query):unavailable()):undefined,
         request.task?readSection(operationId,'task',()=>services.kanban?.taskSnapshot?services.kanban.taskSnapshot(request.task!.boardId,request.task!.itemId,
@@ -22,9 +22,12 @@ export async function readStartup<T = undefined>(backend:ApplicationBackend,serv
         superadminRead,
         superadminNavigationRead,
         request.kanbanCatalog ? readSection(operationId, 'kanban.catalog', () => services.kanban?.catalog() ?? unavailable()) : undefined,
+        request.twin && eventBaseline?.value ? readSection(operationId, 'twin', () =>
+            services.digitalTwin?.readView?.({...request.twin!, includeWorkspaces: true}) ?? unavailable()) : undefined,
         prepare?.(operationId),
     ]);
     return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,...(kanbanCatalog?{kanbanCatalog}:{}),...(prepared?{prepared}:{}),
+        ...(twin ? {twin} : {}),
         ...(unreadNotifications?{unreadNotifications}:{}),...(superadmin?{superadmin}:{}),...(superadminNavigation?{superadminNavigation}:{})};
 }
 
@@ -50,7 +53,9 @@ async function readStartupEvents(backend:ApplicationBackend,request:StartupReadR
     return {eventBaseline,unreadNotifications};
 }
 function validateRequest(request:StartupReadRequest):void {
-    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','kanbanCatalog','inbox','inboxPreview','inboxThreadId','superadmin','superadminNavigation'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','kanbanCatalog','calendar','inbox','inboxPreview','inboxThreadId','superadmin','superadminNavigation','twin'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
+    if (request.twin !== undefined) validateTwin(request.twin);
+    if (request.calendar !== undefined && request.calendar !== true) throw new FSError('EINVAL', 'Invalid calendar selector');
     if(request.kanbanCatalog!==undefined&&(request.kanbanCatalog!==true||request.task||request.decision))throw new FSError('EINVAL','Invalid Kanban catalog selector');
     if(request.superadminNavigation!==undefined&&request.superadminNavigation!==true)throw new FSError('EINVAL','Invalid superadmin navigation selector');
     if(request.eventBaseline!==undefined&&typeof request.eventBaseline!=='boolean')throw new FSError('EINVAL','Invalid event baseline request');
@@ -61,6 +66,13 @@ function validateRequest(request:StartupReadRequest):void {
     validateSuperadmin(request.superadmin);
     if(request.task!==undefined&&(!request.task||request.decision||typeof request.task.boardId!=='string'||!request.task.boardId||typeof request.task.itemId!=='string'||!request.task.itemId
         ||(request.task.includeSidebar!==undefined&&typeof request.task.includeSidebar!=='boolean')))throw new FSError('EINVAL','Invalid task read');
+}
+function validateTwin(value: TwinStartupSelector): void {
+    if (!value || typeof value !== 'object' || Object.keys(value).some(key => !['page', 'runId'].includes(key))
+        || !['overview', 'profile', 'memories', 'goals', 'runs'].includes(value.page))
+        throw new FSError('EINVAL', 'Invalid twin startup page');
+    if (value.runId !== undefined && (value.page !== 'runs' || typeof value.runId !== 'string' || !value.runId || value.runId.length > 256))
+        throw new FSError('EINVAL', 'Invalid twin startup run');
 }
 function validateSuperadmin(value: StartupReadRequest['superadmin']): void {
     if (value === undefined) return;

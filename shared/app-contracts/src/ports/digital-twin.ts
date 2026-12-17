@@ -69,6 +69,7 @@ export interface TwinDataRecord<T> {
 
 export interface TwinViewRequest {
     page: 'overview' | 'profile' | 'memories' | 'goals' | 'sources' | 'runs';
+    includeWorkspaces?: boolean;
     tab?: 'plans' | 'sources' | 'runs';
     offset?: number;
     runId?: string;
@@ -79,7 +80,7 @@ export interface TwinViewRequest {
     state?: string;
 }
 export interface TwinPageInfo {offset: number; limit: number; total: number; all?: number}
-export type TwinViewSnapshot = Awaited<ReturnType<DigitalTwinService['snapshot']>>;
+export type TwinViewSnapshot = Awaited<ReturnType<DigitalTwinService['snapshot']>> & {workspaces?: AppContracts.TwinWorkspaceView[]};
 
 export interface DigitalTwinService {
     readView?(request: TwinViewRequest): Promise<TwinViewSnapshot>;

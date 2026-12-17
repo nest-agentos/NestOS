@@ -35,7 +35,7 @@ export async function createChatConfigurationView(service: IAgentConfigService, 
     };
 }
 
-async function readConfiguration(service: IAgentConfigService): Promise<ChatConfigurationSnapshot> {
+async function readAgents(service: IAgentConfigService) {
     const allAgents = await Promise.all(service.listAgents().map(async agent => {
         const revision = await service.getAgentRevision?.(agent.id);
         return revision ? publishedAgentDefinition(revision) : agent;
@@ -43,9 +43,13 @@ async function readConfiguration(service: IAgentConfigService): Promise<ChatConf
     const removedPublishedDefault = !allAgents.some(agent => agent.id === 'default') && await service.getAgentRevision?.('default');
     const fallbackAgentAllowed = !removedPublishedDefault && !allAgents.some(agent => agent.id === 'default' && !isRootCallable(agent));
     const ids = [...new Set(agents.flatMap(agent => agent.config.systemPromptId ? [agent.config.systemPromptId] : []))];
-    const [connections, fallback, presets] = await Promise.all([
-        service.getConnections(), service.getDefaultConnection(),
-        Promise.all(ids.map(async id => [id, (await service.getSystemPrompt(id))?.presets ?? []] as const)),
+    const presets = await Promise.all(ids.map(async id => [id, (await service.getSystemPrompt(id))?.presets ?? []] as const));
+    return {agents, fallbackAgentAllowed, presets};
+}
+
+async function readConfiguration(service: IAgentConfigService): Promise<ChatConfigurationSnapshot> {
+    const [{agents, fallbackAgentAllowed, presets}, connections, fallback] = await Promise.all([
+        readAgents(service), service.getConnections(), service.getDefaultConnection(),
     ]);
     return structuredClone({ agents: agents.map(({id, name, exposure, icon, description, defaultPrompts, config, execution, composition, availability, modelDefaults}) => ({
         id, name, icon, description, defaultPrompts, ...(exposure !== undefined ? {exposure} : {}), ...(composition ? { composition } : {}), ...(modelDefaults ? { modelDefaults } : {}), ...(execution ? { execution } : {}), ...(availability ? { availability } : {}), config: {systemPromptId: config.systemPromptId,

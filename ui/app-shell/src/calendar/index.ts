@@ -1,19 +1,45 @@
 import '../styles/calendar.css';
 import {CalendarSources} from './sidebar';
 import {createInputSurface, type InputSurface, voiceOptions} from '@nestos/ui-common-adapter';
-import type {IFileSystem} from '@nestos/vfs-core';
+import type {CalendarSnapshot} from '@nestos/app-contracts/services';
 import {copyText} from '@nestos/ui-common';
 import {dateKey, matchesCalendarQuery, onDay, parseDateKey, shiftDate, type CalendarEvent, type CalendarViewMode} from './model';
-import {readCalendar, type CalendarSnapshot} from './read';
 import {calendarSidebar, label, renderCalendarMain} from './view';
-import {buildCalendarAiRequest, type CalendarAiAction, type CalendarAiHandler} from './ai';
+import {t} from '@nestos/common';
+import {afterPaint} from '../lifecycle/after-paint';
+import type {PageHost} from '../workspaces/page-entry';
+import {createPageWindows} from '../workspaces/page-windows';
+import {createCalendarAiHandler, buildCalendarAiRequest, type CalendarAiAction, type CalendarAiHandler} from './ai';
 
 export {createCalendarAiHandler, type CalendarAiAction, type CalendarAiHandler, type CalendarAiRequest} from './ai';
 
+export async function createPage(host: PageHost) {
+    const {sidebar, editor, windows, initialResource, selected, services, backend, navigate} = host;
+    const view = host.initialCalendar ?? await backend.calendarView();
+    host.own(() => view.dispose());
+    let initial: CalendarSnapshot | undefined = view.initial;
+    const read = async () => {
+        const ready = initial;
+        initial = undefined;
+        return ready ?? view.readCalendar();
+    };
+    const askAI = createCalendarAiHandler(services, backend, host.prepareChatSubmission, navigate);
+    const module = createPageWindows({
+        sidebar, editor, windows, initialResource, selected, title: t('calendar.title'),
+        titleFor: path => [t('calendar.title'), path.split('/')[1]].filter(Boolean).join(' · '),
+        create: page => new CalendarWorkbench({...page, read, showNavigationTitle: false, askAI,
+            scanners: () => navigate({target: 'twin', resourceId: '/sources'}),
+        }),
+    });
+    const cancel = afterPaint(() => host.own(view.onCalendarChange(() => module.workbench.invalidateFromEvents?.())));
+    host.own(cancel);
+    return module;
+}
+
 interface Options {
-    files: IFileSystem; sidebar: HTMLElement; editor: HTMLElement;
+    read(): Promise<CalendarSnapshot>;
+    sidebar: HTMLElement; editor: HTMLElement;
     selected(path: string): void; scanners(): Promise<void>;
-    sourceNames?(): Promise<Record<string, string>>;
     askAI?: CalendarAiHandler;
     showNavigationTitle?: boolean;
 }
@@ -50,8 +76,6 @@ export class CalendarWorkbench {
         editor.classList.add('calendar');
         editor.innerHTML = '<p class="calendar__status" role="status"></p><p class="calendar__alert" role="alert"></p><div class="calendar__shell" data-calendar-content></div>';
         this.bindEvents(sidebar, editor, signal);
-        const stop = this.options.files.onAny?.(event => {if (event.type.startsWith('node:')) this.invalidateFromEvents();});
-        if (stop) signal.addEventListener('abort', stop, {once: true});
         await this.refresh();
     }
 
@@ -120,11 +144,8 @@ export class CalendarWorkbench {
     private async load(): Promise<void> {
         this.dirty = false;
         try {
-            const [snapshot, names] = await Promise.all([readCalendar(this.options.files, this.abort.signal), this.options.sourceNames?.() ?? Promise.resolve<Record<string, string>>({})]);
+            const snapshot = await this.options.read();
             if (this.abort.signal.aborted) return;
-            for (const source of snapshot.sources) if (source.account && names[source.account]) source.name = names[source.account] + source.name.slice(source.account.length);
-            const sources = new Map(snapshot.sources.map(source => [source.id, source.name]));
-            for (const event of snapshot.events) event.sourceName = sources.get(event.sourceId) ?? event.sourceName;
             this.snapshot = snapshot;
             this.detail = snapshot.events.find(event => event.key === this.detail?.key);
             this.options.editor.querySelector('[role=alert]')!.textContent = snapshot.warnings.length

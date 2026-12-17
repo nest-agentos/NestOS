@@ -195,4 +195,5 @@
     color: var(--reader-swatch-fg, var(--st-text-primary));
 }
 
+.st-appearance__theme-error,
 .st-appearance__reading-error { color: var(--st-color-danger, var(--st-text-primary)); }

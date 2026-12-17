@@ -5,13 +5,12 @@ import {createNavigationRow,navigationTimeDetails} from '@nestos/vfs-ui';
 import {createSwarmStatusBadge} from '@nestos/workbench-ui';
 import {archiveButton} from '../workbench/archive-button';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
-import {chainButton,chainElement} from './chain-plan';
+import {chainButton,chainElement} from './chain-elements';
 import {roomOperation} from './operations';
 import {computeStageStates} from './workflow-stages';
 
 /** The summary read is paged. Only an explicit disclosure reads the branch cut. */
 export class WorkflowFamilyList {
-    readonly element=chainElement('section');
     private readonly bar=chainElement('div');
     private readonly rows=chainElement('div');
     private readonly filter=chainElement('select');
@@ -22,7 +21,7 @@ export class WorkflowFamilyList {
     private project?:string;
     private showArchived=false;
     constructor(private api:RoomWorkflowOperatorPort,private open:(path:string)=>Promise<unknown>,private report:(error:unknown)=>void,
-        private readonly onArchive?:(path:string,archived:boolean)=>Promise<void>) {
+        private readonly onArchive?:(path:string,archived:boolean)=>Promise<void>, readonly element = chainElement('section')) {
         this.element.className='workbench-workflow-families';
         this.element.hidden=true;
         this.bar.className='workbench-workflow-families__bar';

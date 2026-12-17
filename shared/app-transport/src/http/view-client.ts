@@ -203,7 +203,8 @@ export class HttpViewClient {
             'X-NestOS-RPC-Kind':body.kind,'X-NestOS-RPC-Batch-Size':String(calls.length),
             'X-NestOS-RPC-Methods':[...new Set(calls.map(call=>call?.method).filter(name=>typeof name==='string'&&/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(name)))].slice(0,32).join(','),...(calls.some(call => call?.method === 'reportClientDiagnostic') ? {'X-NestOS-Diagnostic':'1'} : {}),
             ...(method && /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(method) ? {'X-NestOS-RPC-Method':method} : {}) },
-            body: JSON.stringify({ ...body, clientId: this.clientId, version: RPC_VERSION }), signal: this.abort.signal }).catch(error => {
+            body: JSON.stringify({ ...body, clientId: this.clientId, version: RPC_VERSION }),
+            ...(body.kind === 'close' && {keepalive: true}), signal: this.abort.signal }).catch(error => {
                 if (body.kind === 'call' && (error as {code?:string})?.code === 'HTTP_CONNECTION_LOST') Object.assign(error, {outcome:'unknown'});
                 throw error;
             });

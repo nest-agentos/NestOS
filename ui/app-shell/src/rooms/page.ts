@@ -1,3 +1,4 @@
+import './workflow.css';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {ApplicationBackend, RoomScope, RoomView} from '@nestos/app-contracts/services';
 import {RoomPage as RoomViewPage} from '@nestos/llm-ui/rooms';

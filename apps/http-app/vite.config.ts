@@ -4,15 +4,18 @@ import {firstPaintStyles} from '../../scripts/first-paint.mjs';
 import { httpBuildGraph } from '../../scripts/httpd-build-graph.mjs';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
 import { workspaceAliases, workspaceExcludes } from '../../scripts/workspace-sources.mjs';
+
+const resolveEntry = createRequire(import.meta.url).resolve;
+const entry = (specifier: string) => normalizePath(resolveEntry(specifier));
 
 export default defineConfig({
     base: './',
     plugins: [moduleSeparationPlugin('frontend'), {
         name: 'nestos-web-shell',
         transformIndexHtml: { order: 'pre', handler() {
-            const source = createRequire(import.meta.url).resolve('nestos-web/index.html');
+            const source = entry('nestos-web/index.html');
             const navigationCss = readFileSync(new URL('./src/startup-navigation.css', import.meta.url), 'utf8');
             const presentation = readFileSync(new URL('./src/startup-presentation.js', import.meta.url), 'utf8');
             return readFileSync(source, 'utf8')
@@ -25,13 +28,12 @@ export default defineConfig({
     }, firstPaintStyles(), preloadShell({
         defaultSlug: 'start',
         fallback: ['/client/hosted-application.ts'],
-        nativeConversation: ['/llm-ui-adapter/src/conversation.ts', '/app-shell/src/projects/index.ts'],
-        sessionDetail: ['/llm-ui-adapter/src/session-editor.ts', '/app-shell/src/projects/index.ts'],
-        workbenchRoot: ['/app-shell/src/projects/index.ts'],
+        nativeConversation: [entry('@nestos/llm-ui-adapter/conversation'), entry('@nestos/app-shell/projects')],
+        workbenchRoot: [entry('@nestos/app-shell/projects')],
         routes: {
-            start: ['/client/direct-page.ts', '/navigation/http-start-page.ts', '/web-app/src/config/modules.ts'],
-            emails: ['/client/direct-page.ts', '/mail/http-page.ts'],
-            kanban: ['/client/hosted-application.ts', '/app-shell/src/kanban/index.ts'],
+            start: ['/client/direct-page.ts', entry('@nestos/app-shell/http-start'), entry('nestos-web/workspaces')],
+            emails: ['/client/direct-page.ts', entry('@nestos/app-shell/http-mail')],
+            kanban: ['/client/hosted-application.ts', entry('@nestos/app-shell/kanban')],
         },
     }), httpBuildGraph()],
     resolve: {

@@ -127,6 +127,8 @@ export interface AppOptions {
     studyGeneration?: StudyCreationOptions;
     recovery?: import('./workbench/recovery').AppRecoveryState;
     applicationEventSource?: import('@nestos/app-contracts/services').ApplicationEvents;
+    initialWorkspace?: import('@nestos/app-contracts/services').HostedApplicationClient['initialWorkspace'];
+    initialCalendar?: import('@nestos/app-contracts/services').CalendarView;
     initialRead?:import('@nestos/app-contracts/services').StartupReadResult;
     initialNotesNavigation?: import('@nestos/app-contracts/services').NavigationView;
     initialView?: import('@nestos/app-contracts/services').OpenedApplicationView;

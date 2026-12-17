@@ -45,7 +45,15 @@ it('retains flow preloading and skips chat on the workspace landing page', () =>
     expect(initialView('#/workbench').request?.workbench.initialNavigation).toBe(false);
     expect(initialView('#/workbench')).toEqual(initialView('#/workbench/%2F'));
 });
+it.each(['notes','private','entertainment'])('selects only the %s file space when opening a document', slug => {
+    const detail = initialView('#/' + slug + '/document.md');
+    expect(detail.workspace).toEqual({fileWorkspace: slug});
+    expect(detail.initialRead?.documents).toContain(slug + '-workspace.ui');
+    expect(detail.deferCatalogs).toBe(true);
+    expect(initialView('#/' + slug).workspace).toEqual(slug === 'notes' ? {notesRoot: true} : {workspaceRoot: slug});
+});
 it('prepares settings presentation only for routes that stay in settings', () => {
+    expect(initialView('#/toolbox/skills/demo').workspace).toEqual({workspaceRoot: 'toolbox'});
     const documents = (route: string) => initialView(route).initialRead?.documents;
     expect(documents('#/settings/personal-models')).toEqual([
         'theme', 'locale', 'nestos_assistant_menu_v1', 'reading-background', 'settings-workspace.ui',

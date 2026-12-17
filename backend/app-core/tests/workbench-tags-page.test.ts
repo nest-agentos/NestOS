@@ -116,6 +116,36 @@ it('counts a nested session family once and reads one level at a time', async ()
     expect(afterDeletion.items).toContainEqual(expect.objectContaining({id: child, hasChildren: false}));
 });
 
+it('only projects direct children of an authorized expanded row already read in this page', async () => {
+    app = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
+    const runtime = app, repo = runtime.sessionRepository, project = await runtime.projects.create('Branch');
+    const projectId = project.project.id, folder = await runtime.projects.sessionFolder(project);
+    const parent = await repo.createSession('match parent', folder);
+    const child = await repo.createSession('child', folder, parent);
+    await repo.createSession('grandchild', folder, child);
+    const other = await repo.createSession('match sibling', folder);
+    await repo.createSession('another', folder, other);
+    const path = (id: string) => folderBrowserPath(folder) + '/' + id;
+    const tags = new SeqProjectTagStore(await runtime.vfs.openFileSystem('/'));
+    await tags.mutate({projectId, op: 'set', entry: {key: 'session:' + child, kind: 'session', path: path(child), title: 'child', tags: ['Follow up']}});
+    const read = (query: WorkbenchTagQuery) => readWorkbenchTags(bindLocalApplicationServices(runtime), repo, query, async () => []);
+    const children = vi.spyOn(repo, 'listChildSummaries'), manifest = vi.spyOn(repo, 'getManifest');
+    const expandedSessionKey = 'session:' + parent;
+    const rootsOnly = await read({...filters, expandedSessionKey});
+    expect(rootsOnly.rows.every(row => !row.children)).toBe(true);
+    const expanded = await read({...filters, query: 'match', expandedSessionKey});
+    const inline = expanded.rows.find(row => row.key === expandedSessionKey)?.children;
+    expect(inline).toMatchObject([{key: 'session:' + child, hasChildren: true, tags: ['Follow up']}]);
+    expect(inline?.[0].children).toBeUndefined();
+    expect(expanded.rows.find(row => row.key === 'session:' + other)?.children).toBeUndefined();
+    const excluded = await read({...filters, query: 'match sibling', expandedSessionKey});
+    expect(excluded.rows.map(row => row.key)).toEqual(['session:' + other]);
+    expect(children).not.toHaveBeenCalled();
+    expect(manifest).not.toHaveBeenCalled();
+    const lazy = await read({...filters, familyParent: {projectId, path: path(parent)}});
+    expect(inline).toEqual(lazy.rows);
+});
+
 it('archives and restores local project sessions and filters workbench tags by archived state', async () => {
     app = await createApplicationRuntime({backend: new MemoryBackend(), ownerKind: 'cli', digitalTwinAutoStart: false});
     const runtime = app, project = await runtime.projects.create('ArchiveTest');

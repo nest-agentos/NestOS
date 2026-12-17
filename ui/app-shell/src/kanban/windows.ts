@@ -96,7 +96,7 @@ export class KanbanWindowWorkbench {
         if(visible&&this.visible&&!this.disposing)await this.startNavigation();
     }
     private startNavigation():Promise<void>{
-        return this.navigationStart??=this.navigation.start().catch(error=>{this.navigationStart=undefined;throw error;});
+        return this.navigationStart??=this.navigation.start(this.boardSnapshots).catch(error=>{this.navigationStart=undefined;throw error;});
     }
     captureRecovery(): unknown {
         for (const tab of this.tabs.values()) tab.value?.view.captureRecovery();

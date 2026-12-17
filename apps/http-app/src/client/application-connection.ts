@@ -3,7 +3,7 @@ import {PreparedHttpBootstrap, SnapshotCache, RPC_VERSION, readPageStartup} from
 import {setFileRecoveryOwner} from '@nestos/app-shell/startup';
 import {BrowserRequestTrace} from './request-trace';
 import {ConnectionStatus, type ConnectionState} from './connection-status';
-import {acceptAuthenticatedUser, authenticatedUserHint, hasPinnedPageUser, rememberAuthenticatedUser, resolveUser} from './identity';
+import {acceptAuthenticatedUser, authenticatedUserHint, pinnedPageUser, rememberAuthenticatedUser, resolveUser} from './identity';
 import {ACCOUNT_MANAGEMENT_HEADER, USER_PERMISSIONS_HEADER} from '@nestos/app-contracts/user-permissions';
 import {cellsIdentities} from './user-permissions';
 import {initialView,useAppBusPageEvents} from './initial-view';
@@ -21,13 +21,14 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
     if (!terminalOnly) tracing.bindNavigation(listeners.signal);
     // A remembered certificate user lets bootstrap start without waiting for /api/identity;
     // every response is still checked against the authenticated user header.
-    const hint = terminalOnly || hasPinnedPageUser() ? undefined : authenticatedUserHint();
-    const deferEvents=demandEvents || !!route.initialRead?.task || route.deferEvents || !!hint;
+    const pinned = pinnedPageUser();
+    const hint = terminalOnly || pinned ? undefined : authenticatedUserHint();
+    const deferEvents = demandEvents || route.deferEvents || !!hint;
     const eventsOnDemand=demandEvents || !terminalOnly && useAppBusPageEvents(route.page);
     let verifiedUser: string | undefined;
     const pinUser=(userId:string)=>{verifiedUser=userId;setFileRecoveryOwner(userId);tracing.restore(userId);};
     const identity=terminalOnly?Promise.resolve(terminalUser):deferEvents?undefined:resolveUser(listeners.signal);
-    const fetchAuthenticated = tracing.wrap(identity ? authenticatedFetch(identity) : authenticatedStartupFetch(pinUser, hint));
+    const fetchAuthenticated = tracing.wrap(identity ? authenticatedFetch(identity) : authenticatedStartupFetch(pinUser, pinned ?? hint));
     let permissionsAvailable = false, accountManagement = false;
     const fetcher: typeof fetch = async (input, init) => {
         const response = await fetchAuthenticated(input, init);
@@ -40,8 +41,8 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
     const clientId = randomUUID();
     const applicationBus = createBrowserAppBus(fetcher, listeners.signal);
     const startup = terminalOnly ? undefined : route.initialRead;
-    const pageInView = route.page === 'notes' || route.page === 'kanban';
-    const page = startup && !pageInView ? readPageStartup(applicationBus.bus, route.page, startup, listeners.signal) : undefined;
+    // The dedicated mail endpoint can read a thread without creating a hosted mail view.
+    const page = startup && !route.pageInView ? readPageStartup(applicationBus.bus, route.page, startup, listeners.signal) : undefined;
     void page?.catch(() => {});
     let live: ReturnType<typeof import('./live-connection').adoptConnection> | undefined;
     const preparing = Promise.resolve(identity).then(userId => {
@@ -49,7 +50,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
         if (userId && !terminalOnly) {pinUser(userId); rememberAuthenticatedUser(userId);}
         const snapshots = !terminalOnly && (userId || deferEvents) ? authenticatedSnapshots(() => userId ?? hint, () => verifiedUser) : undefined;
         const prepared = new PreparedHttpBootstrap({clientId, fetcher, snapshots, initialView: route.request,
-            startup: pageInView && startup ? {read: startup, ...(route.notesRoot && {notesRoot: true})} : undefined,
+            startup: route.pageInView && startup ? {read: startup, ...route.workspace} : undefined,
             deferCatalogs: terminalOnly || route.deferCatalogs});
         tracing.bootstrap(prepared.packet); return prepared;
     });
@@ -85,13 +86,16 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
             void ready.then(() => live!.startEvents()).catch(() => {});
     };
     const prepareCatalogs = () => ready.then(root => root.deferredCatalogs ? live!.prepareCatalogs() : undefined);
+    const close = () => closing ??= (async () => {
+        listeners.abort(); status.close();
+        await Promise.allSettled([applicationBus.bus.close(), live ? live.close() : preparing.then(prepared => prepared.close(), () => {})]);
+    })();
+    // A page in the back/forward cache still owns its view and can resume the event stream.
+    window.addEventListener('pagehide', event => {if (!event.persisted) void close();}, {signal: listeners.signal});
     return {ready, verifiedUser: () => verifiedUser,
         cellsIdentities: () => permissionsAvailable ? cellsIdentities(fetchAuthenticated, accountManagement, verifiedUser === 'admin') : undefined,
         editor: route.editor, startDeferredEvents, prepareWorkspaceEvents, prepareCatalogs, subscribeStatus: (listener: (state: ConnectionState) => void) => status.subscribe(listener),
-        close: () => closing ??= (async () => {
-            listeners.abort(); status.close();
-            await Promise.allSettled([applicationBus.bus.close(), live ? live.close() : preparing.then(prepared => prepared.close(), () => {})]);
-        })()};
+        close};
 }
 export type ApplicationConnection = ReturnType<typeof connectApplication>;
 

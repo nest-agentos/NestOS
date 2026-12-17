@@ -2,7 +2,7 @@ import {StoredChatImages} from './stored-chat-images';
 import type {ImageAssetMetadata} from './image-editing';
 import {createOperationLedger} from '@nestos/llm-ui/operations';
 import type {AttachmentRef, ComposerDraft, OperationLedger} from '@nestos/llm-ui';
-import type {ConversationManifest, ConversationUIState, ISessionRepository} from '@nestos/llm-session/contracts';
+import type {ConversationManifest, ConversationUIState, ISessionRepository, SubmissionRequest} from '@nestos/llm-session/contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {AssetService} from '../services/AssetService';
 import {DraftPersistence, readBranchDraft, type BranchDraft} from '../services/DraftPersistence';
@@ -61,6 +61,16 @@ export class SessionChatStore {
     ledger(): OperationLedger {
         return this.operations ??= createOperationLedger({initial: this.raw?.operationRecords as unknown as import('@nestos/llm-ui').OperationRecord[] | undefined,
             save: records => persistOperations(this.repository, this.sessionId, records, this.writer)});
+    }
+    /** Modern sends already carry their frozen identity. Only unfinished legacy sends need a project lookup. */
+    needsSubmissionLookup(): boolean {
+        return this.ledger().getSnapshot().some(record => {
+            if (record.conversationId !== this.sessionId || record.kind !== 'send') return false;
+            if (record.status !== 'unknown' && record.status !== 'submitting') return false;
+            const input = record.input as {sessionRequest?: SubmissionRequest; request?: SubmissionRequest} | null;
+            const request = input?.sessionRequest ?? input?.request;
+            return !request?.submission && (!request?.expectedBranch || request.expectedBranch === this.branch);
+        });
     }
     save(draft: ComposerDraft): Promise<void> {
         const captured = structuredClone(draft);

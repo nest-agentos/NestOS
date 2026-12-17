@@ -3,11 +3,13 @@ import {afterEach, expect, it, vi} from 'vitest';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {DigitalTwinService} from '@nestos/app-core';
 import {createTwinWindows} from '../src/digital-twin';
+import {initialReadRequest} from '../src/lifecycle/startup-read';
+import type {StartupReadResult} from '@nestos/app-contracts/services';
 import {ASSISTANT_ADD_EVENT} from '../src/navigation/assistant-actions';
 import {cleanupGroup} from '../src/lifecycle/cleanup-group';
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.restoreAllMocks();});
-async function fixture() {
+async function fixture(startup?: 'overview' | 'profile' | 'denied' | 'unobserved') {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
     const service = new DigitalTwinService({fs: await manager.openFileSystem('/'), reader: {sessions: async () => [], read: async spec => ({text: 'Text', hash: 'hash', nativeIdentity: spec.target})},
         extractor: {run: vi.fn(), cleanup: vi.fn(), cancel: vi.fn()}, deleteSession: vi.fn()}); cleanup.push(() => service.dispose());
@@ -21,12 +23,54 @@ async function fixture() {
     const toolboxView = vi.fn(async () => ({resources: {toolPackages: {list, onChange}}, dispose}));
     const lifetime = cleanupGroup(() => false);
     const ports = {agentService: {getConnections: connections}, projects: {list: async () => []}, digitalTwin: service};
-    const pages = createTwinWindows({sidebar, editor, initialResource: '/overview', selected() {}},
+    const initialRead: StartupReadResult | undefined = startup && {
+        request: initialReadRequest({slug: 'twin', resource: startup === 'profile' ? '/profile' : '/overview'}),
+        eventBaseline: startup === 'unobserved' ? undefined : {value: {streamId: 'events', sequence: 1}},
+        twin: startup === 'denied' ? {code: 'EACCES'} : {value: await service.readView({page: 'overview', includeWorkspaces: true})},
+    };
+    read.mockClear();
+    const spaces = vi.spyOn(service, 'workspaces'), observe = vi.spyOn(service, 'onChange');
+    const pages = createTwinWindows({sidebar, editor, initialResource: '/overview', selected() {}, initialRead, sharedEvents: !!startup},
         ports as unknown as Parameters<typeof createTwinWindows>[1], {toolboxView} as unknown as Parameters<typeof createTwinWindows>[2], lifetime.own);
     lifetime.own(pages.dispose);
     cleanup.push(lifetime.close);
-    return {pages, sidebar, editor, read, full, connections, targets, tools, service, toolboxView, onChange, dispose, unsubscribe, lifetime};
+    return {pages, sidebar, editor, read, full, connections, targets, tools, service, toolboxView, onChange, dispose, unsubscribe, lifetime, spaces, observe};
 }
+it('uses a matching twin bootstrap exactly once and refreshes via the shared application feed', async () => {
+    const f = await fixture('overview');
+    await f.pages.workbench.start();
+    expect(f.editor.querySelector('[data-twin-workspace]')).not.toBeNull();
+    expect(f.read).not.toHaveBeenCalled();
+    expect(f.spaces).not.toHaveBeenCalled();
+    expect(f.observe).not.toHaveBeenCalled();
+    f.pages.workbench.invalidateFromEvents?.({type: 'scanner.changed'});
+    await vi.waitFor(() => expect(f.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({page: 'overview', includeWorkspaces: true})));
+    expect(f.spaces).not.toHaveBeenCalled();
+});
+it.each(['profile', 'denied', 'unobserved'] as const)('falls back to the authorized view on %s bootstrap', async state => {
+    const f = await fixture(state);
+    await f.pages.workbench.start();
+    expect(f.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({page: 'overview', includeWorkspaces: true}));
+    expect(f.spaces).not.toHaveBeenCalled();
+});
+it('reads the workspace picker separately for a legacy view that omits it', async () => {
+    const f = await fixture();
+    const legacy = await f.service.readView({page: 'overview'});
+    expect(legacy).not.toHaveProperty('workspaces');
+    f.read.mockClear().mockResolvedValueOnce(legacy);
+    await f.pages.workbench.start();
+    expect(f.read).toHaveBeenCalledOnce();
+    expect(f.spaces).toHaveBeenCalledOnce();
+    expect(f.editor.querySelector('[data-twin-workspace]')).not.toBeNull();
+});
+it('only selects startup views belonging to the default workspace', () => {
+    const startup = (resource?: string) => initialReadRequest({slug: 'twin', resource}).twin;
+    expect(startup()).toEqual({page: 'overview'});
+    expect(startup('/runs/run%201')).toEqual({page: 'runs', runId: 'run 1'});
+    expect(startup('/workspace/other/profile')).toBeUndefined();
+    expect(startup('/sources/plans')).toBeUndefined();
+    expect(startup('/runs/%ZZ')).toBeUndefined();
+});
 it('adds a workspace-scoped page shortcut without navigating or re-reading the page', async () => {
     const f = await fixture(); await f.pages.workbench.start();
     const shortcut = vi.fn();
@@ -43,6 +87,8 @@ it('adds a workspace-scoped page shortcut without navigating or re-reading the p
 });
 it('loads a deep page once and avoids scanner configuration/history on overview', async () => {
     const f = await fixture(); await f.pages.workbench.start();
+    expect(f.observe.mock.invocationCallOrder[0]).toBeLessThan(f.read.mock.invocationCallOrder[0]);
+    expect(f.spaces).not.toHaveBeenCalled();
     expect(f.read).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({page: 'overview'}));
     expect(f.toolboxView).not.toHaveBeenCalled(); expect(f.full).not.toHaveBeenCalled(); expect(f.connections).not.toHaveBeenCalled(); expect(f.targets).not.toHaveBeenCalled(); expect(f.tools).not.toHaveBeenCalled();
     await f.pages.workbench.openResource('/overview'); expect(f.read).toHaveBeenCalledOnce();

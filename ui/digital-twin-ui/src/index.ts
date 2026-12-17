@@ -9,7 +9,7 @@ import { escapeHTML, escapeAttr, t } from '@nestos/common';
 import {ContentReloadGuard, formBaseline, hasFormChanges} from '@nestos/ui-common';
 import {TWIN_KINDS} from '@nestos/app-contracts';
 import type { TwinSourceSpec } from '@nestos/app-contracts';
-import type { DigitalTwinService, TwinScanRuleInput, TwinViewRequest } from '@nestos/app-contracts/services';
+import type { DigitalTwinService, TwinScanRuleInput, TwinViewRequest, TwinViewSnapshot } from '@nestos/app-contracts/services';
 import { TWIN_PAGES, button, label, overview, memories, type TwinSnapshot, type TwinPage } from './view';
 import { scanPage, scanRunPage, scheduledTasksPage, type TwinSourcesTab } from './scan-view';
 import { TwinSettingsAutosave, type TwinSettingsDraft } from './settings-autosave';
@@ -23,6 +23,9 @@ export type {TwinWorkbenchHost} from './host';
 export interface TwinWorkbenchOptions {
     host: TwinWorkbenchHost;
     service: DigitalTwinService; sidebar?: HTMLElement; editor: HTMLElement;
+    initial?(request: TwinViewRequest): TwinViewSnapshot | undefined;
+    /** The host observes changes before reading the default workspace and replays them via invalidateFromEvents. */
+    sharedEvents?: boolean;
     connections(): Promise<Array<{ id: string; name: string }>>;
     scheduledTasks?: boolean;
     packages?: Pick<ToolPackages, 'list' | 'onChange' | 'switchVersion'>;
@@ -190,13 +193,16 @@ export class TwinWorkbench {
         if (visible && this.eventsDirty && !this.abort.signal.aborted) this.serviceChanged();
     }
     private async refresh(): Promise<void> {
-        this.unsubscribe ??= this.options.service.onChange(() => this.serviceChanged());
+        if (!this.options.sharedEvents) this.unsubscribe ??= this.options.service.onChange(() => this.serviceChanged());
         this.unsubscribePackages ??= this.options.packages?.onChange?.(() => this.serviceChanged());
         const generation = ++this.generation;
         this.loading = true; this.refreshQueued = false;
         if (!this.snapshot) this.render();
         try {
-            const [snapshot, connections, targets, workspaces, tools, sourceConnections, packages, projects] = await loadOverview(this.options, this.abort.signal, this.options.service.readView ? {page: this.page, tab: this.sourcesTab, offset: this.viewOffset, ...this.viewFilters, ...(this.page === 'runs' && this.selectedSession ? {runId: this.selectedSession} : {})} : undefined);
+            const request = this.options.service.readView ? {page: this.page, tab: this.sourcesTab, offset: this.viewOffset, ...this.viewFilters,
+                ...(this.page === 'runs' && this.selectedSession ? {runId: this.selectedSession} : {})} : undefined;
+            const [snapshot, connections, targets, workspaces, tools, sourceConnections, packages, projects] =
+                await loadOverview(this.options, this.abort.signal, request, request && !this.workspaceRoute ? this.options.initial?.(request) : undefined);
             if (generation !== this.generation || this.abort.signal.aborted) return;
             this.projects = projects; this.packages = packages; this.tools = tools; this.sourceConnections = sourceConnections; this.snapshot = snapshot; this.connections = connections; this.targets = targets; this.workspaces = workspaces; this.error = ''; this.loading = false; this.render();
             if (this.refreshQueued && !this.dirty) void this.refreshDraft();

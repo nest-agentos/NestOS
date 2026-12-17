@@ -7,8 +7,8 @@ type Entry = {value: WireValue; bytes: number};
 export interface SnapshotStorage { read(): string | null; write(value: string): void; }
 export interface CachedReply {payload: WireValue; cache: Record<string, WireValue>;}
 const bytes = (text: string) => new TextEncoder().encode(text);
-async function digest(text: string): Promise<string> {
-    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes(text)))].map(value => value.toString(16).padStart(2, '0')).join('');
+async function digest(content: Uint8Array<ArrayBuffer>): Promise<string> {
+    return [...new Uint8Array(await crypto.subtle.digest('SHA-256', content))].map(value => value.toString(16).padStart(2, '0')).join('');
 }
 function references(value: WireValue): boolean {
     if (!value || typeof value !== 'object') return false;
@@ -33,8 +33,7 @@ export class SnapshotCache {
             await this.accept(JSON.parse(source));
         } catch { /* Invalid or unavailable persistence falls back to a complete server snapshot. */ }
     }
-    private put(revision: string, text: string): void {
-        const length = bytes(text).length;
+    private put(revision: string, text: string, length: number): void {
         if (length > MAX_BYTES) return;
         const previous = this.values.get(revision); if (previous) this.size -= previous.bytes;
         this.values.delete(revision); this.values.set(revision, previous ?? {value: freeze(JSON.parse(text)), bytes: length}); this.size += length;
@@ -45,12 +44,14 @@ export class SnapshotCache {
     private async accept(data: Record<string, WireValue>): Promise<void> {
         if (!data || typeof data !== 'object' || Array.isArray(data) || Object.keys(data).length > MAX_ENTRIES)
             throw new FSError('EINVAL', 'Invalid snapshot cache');
-        for (const [revision, value] of Object.entries(data)) {
-            const text = JSON.stringify(value);
-            if (!revisionPattern.test(revision) || references(value) || await digest(text) !== revision)
+        // Verify the complete bounded set before advertising any revision. Preserve LRU order.
+        const entries = await Promise.all(Object.entries(data).map(async ([revision, value]) => {
+            const text = JSON.stringify(value), content = bytes(text);
+            if (!revisionPattern.test(revision) || references(value) || await digest(content) !== revision)
                 throw new FSError('EINVAL', 'Invalid cached snapshot revision');
-            this.put(revision, text);
-        }
+            return {revision, text, length: content.length};
+        }));
+        for (const entry of entries) this.put(entry.revision, entry.text, entry.length);
     }
     async pack(payload: WireValue, known: readonly string[]): Promise<CachedReply> {
         if (!Array.isArray(known) || known.length > MAX_ENTRIES || known.some(value => !revisionPattern.test(value)))
@@ -61,12 +62,13 @@ export class SnapshotCache {
     private async packValue(value: WireValue, known: Set<string>, cache: Record<string, WireValue>): Promise<WireValue> {
         if (!value || typeof value !== 'object') return value;
         if ((Array.isArray(value) || '$object' in value) && !references(value)) {
-            const text = JSON.stringify(value), length = bytes(text).length;
-            if (length >= 1024 && length <= 128 * 1024) {
-                const revision = await digest(text);
-                if (known.has(revision) || revision in cache || Object.keys(cache).length < MAX_ENTRIES) {
-                    this.put(revision, text);
-                    if (!known.has(revision)) cache[revision] = this.values.get(revision)!.value;
+            const text = JSON.stringify(value), content = bytes(text);
+            if (content.length >= 1024 && content.length <= 128 * 1024) {
+                const revision = await digest(content);
+                if (known.has(revision) || revision in cache) return {$cache: revision};
+                if (Object.keys(cache).length < MAX_ENTRIES) {
+                    this.put(revision, text, content.length);
+                    cache[revision] = this.values.get(revision)!.value;
                     return {$cache: revision};
                 }
             }
@@ -79,6 +81,7 @@ export class SnapshotCache {
         await this.accept(packet.cache);
         for (const [key, value] of Object.entries(packet.cache)) available.set(key, value);
         const result = this.expand(packet.payload, available);
+        if (!Object.keys(packet.cache).length) return result;
         try {this.storage?.write(JSON.stringify(Object.fromEntries([...this.values].map(([key, entry]) => [key, entry.value]))));}
         catch { /* Storage quotas do not prevent displaying the authoritative response. */ }
         return result;

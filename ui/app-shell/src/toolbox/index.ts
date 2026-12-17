@@ -19,6 +19,7 @@ import mediaProbeExamples from '../config/media-probe-examples.json';
 import type { MediaProbeExamples } from '@nestos/kernel-adapters/contracts';
 
 interface Options {
+    initialView?: import('@nestos/app-contracts/services').ToolboxView;
     backend: import('@nestos/app-contracts/services').ApplicationBackend;
     userPermissions?: import('@nestos/app-contracts').CellsIdentityManagement;
     ocr?: import('../configuration/ocr-controls').OcrConfigurationControls;
@@ -37,7 +38,7 @@ interface Options {
 /** The toolbox owns its projection lifetime and editor wiring as one module. */
 export async function createToolboxModule(options: Options): Promise<WorkspaceModule> {
     const { commandBus, digitalTwin, projects } = options.services;
-    const view = await options.backend.toolboxView(), { inventory, resources, files } = view;
+    const view = options.initialView ?? await options.backend.toolboxView(), { inventory, resources, files } = view;
     try {
         let workbench: ToolboxWorkbench;
         const factories = configurationFactories(options, inventory, resources, id => workbench.openCellsNode(id));

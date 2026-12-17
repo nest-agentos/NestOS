@@ -1,3 +1,4 @@
+import './workflow.css';
 import {randomUUID, t} from '@nestos/common';
 import {createSwarmEmptyState,createSwarmStatusBadge} from '@nestos/workbench-ui';
 import {archiveButton} from '../workbench/archive-button';

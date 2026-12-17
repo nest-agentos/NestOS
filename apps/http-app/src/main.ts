@@ -1,5 +1,6 @@
 import { createStartupStatus } from './client/startup-status';
 import {authenticatedStartupFetch, connectApplication} from './client/application-connection';
+import {isDirectPage} from './client/initial-view';
 import {authenticatedUserHint} from './client/identity';
 import {initialReadRequest, parseWorkspaceHash} from '@nestos/app-shell/startup';
 import {readPageStartup} from '@nestos/app-transport/http/startup';
@@ -10,7 +11,7 @@ import {createBrowserAppBus} from './client/browser-appbus';
 const startup = createStartupStatus(), stopStartupNavigation = installStartupNavigation();
 performance.mark('nestos:entry');
 const route = parseWorkspaceHash(location.hash, 'start');
-if (route.slug === 'emails' || route.slug === 'start') startDirectPage(route);
+if (isDirectPage(route.slug)) startDirectPage(route);
 else startWorkbench();
 
 function startDirectPage(route: {slug: string; resource?: string}) {

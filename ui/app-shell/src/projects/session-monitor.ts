@@ -1,3 +1,4 @@
+import './session-monitor.css';
 import {compareRecentSessions, sessionMonitorBatchSize} from '@nestos/app-contracts';
 import type {SessionMonitorInterest, SessionMonitorPage, SessionMonitorPhase, SessionMonitorResult} from '@nestos/app-contracts/services';
 import {ACTION_ICONS, createModuleLogger, FILE_BROWSER_ICONS, getLocale, randomUUID, t} from '@nestos/common';

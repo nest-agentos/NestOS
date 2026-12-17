@@ -15,7 +15,14 @@ it('stays idle until disconnected and probes with bounded backoff until ready', 
     value.retry(); expect(check).not.toHaveBeenCalled();
     value.start(); value.start();
     await vi.advanceTimersByTimeAsync(30000);
-    expect(times).toEqual([0, 1000, 3000, 7000, 15000, 30000]); expect(ready).toHaveBeenCalledOnce();
+    expect(times).toHaveLength(6); expect(times[0]).toBe(0);
+    // Equal jitter samples each interval from the upper half of its capped backoff.
+    for (const [index, cap] of [1000, 2000, 4000, 8000, 15000].entries()) {
+        const interval = times[index + 1] - times[index];
+        expect(interval).toBeGreaterThanOrEqual(cap / 2);
+        expect(interval).toBeLessThanOrEqual(cap);
+    }
+    expect(ready).toHaveBeenCalledOnce();
     value.start(); value.retry(); await vi.advanceTimersByTimeAsync(60000);
     expect(check).toHaveBeenCalledTimes(6); expect(vi.getTimerCount()).toBe(0);
 });

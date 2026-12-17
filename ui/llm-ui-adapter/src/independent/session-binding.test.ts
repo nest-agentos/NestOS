@@ -71,6 +71,30 @@ function fixture(input?: OperationRecord['input']) {
     };
 }
 
+it('matches frozen submission identity for both visible and older indexed turns without extra receipt queries', async () => {
+    const source = {kind: 'project-draft', ownerId: 'project', id: 'draft'};
+    const host = fixture({sessionRequest: {submission: {id: 'op', source}}} as unknown as OperationRecord['input']);
+    host.options.session.getSessions = () => [
+        {id: 'round-op-user', roundId: 'op', role: 'user', timestamp: 1, committedSource: source},
+        {id: 'new', role: 'assistant', timestamp: 2},
+    ];
+    const binding = createSessionChatBinding({...host.options, historyPageSize: 1});
+    await binding.actions.loadEarlier!({signal: new AbortController().signal});
+    expect(binding.source.getSnapshot().messages[0].acceptance).toBe('confirmed');
+    expect(host.hasCommittedSubmission).not.toHaveBeenCalled();
+    binding.dispose();
+});
+
+it('requires explicit receipt evidence when the indexed source belongs to another owner', async () => {
+    const host = fixture();
+    host.options.session.getSessions = () => [{id: 'round-op-user', roundId: 'op', role: 'user', timestamp: 1,
+        committedSource: {kind: 'conversation', ownerId: 'other', id: 'op'}}];
+    const binding = createSessionChatBinding(host.options);
+    await vi.waitFor(() => expect(host.hasCommittedSubmission).toHaveBeenCalledOnce());
+    expect(binding.source.getSnapshot().messages[0].acceptance).toBe('optimistic');
+    binding.dispose();
+});
+
 it('projects restored assistant history into the markdown view', () => {
     const host = fixture(), path = '/work/tools/cells/src/http/agent_mcp.rs:26';
     const group: SessionGroup = {id: 'round-fixture-round-assistant', role: 'assistant', timestamp: 1,

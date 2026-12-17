@@ -6,6 +6,7 @@ import path from 'node:path';
 import {tmpdir} from 'node:os';
 import {startHost, createCertificates, loadCertificates} from '@nestos/node-host/http';
 import {HttpViewClient} from '@nestos/app-transport/http';
+import {FlowInvocationCommand} from '@nestos/llm-session/contracts';
 import {WORKSPACES} from '../../../apps/web-app/src/config/modules';
 import {createBrowserUI} from '../../../apps/web-app/src/ui';
 import {authenticatedFetch} from '../../../apps/http-app/tests/tls-fixture';
@@ -34,9 +35,13 @@ it('shows the first-paint skeleton while a real HTTPS opening is pending, then m
     history.replaceState({}, '', '/#/chat/' + encodeURIComponent(id));
     let release!: () => void; const gate = new Promise<void>(resolve => {release = resolve;});
     const operations: string[] = [];
+    const beforeEditor: string[] = [];
+    let readInvocations = false;
     const fetcher: typeof fetch = async (url, init) => {
         const body = init?.method === 'POST' ? JSON.parse(String(init.body)) : undefined;
         if (body) operations.push(body.kind === 'call' ? body.call.method : body.kind);
+        if (body && !document.querySelector('.llm-chat__composer')) beforeEditor.push(body.kind);
+        if (body && String(init?.body).includes(FlowInvocationCommand.List)) readInvocations = true;
         const response = await auth.fetcher(url, init);
         if (body?.kind === 'bootstrap') await gate;
         return response;
@@ -54,7 +59,10 @@ it('shows the first-paint skeleton while a real HTTPS opening is pending, then m
     expect(root.services.sessionManager.getSnapshot().sessionId).toBe(id);
     expect(document.body.hasAttribute('data-app-starting')).toBe(false);
     expect(getComputedStyle(document.getElementById('app-initial-view')!).display).toBe('none');
-    for (const method of ['openView', 'workbenchView', 'activate', 'observeView', 'update']) expect(operations).not.toContain(method);
+    expect(beforeEditor).toEqual(['bootstrap']);
+    expect(root.initialView?.initial?.flowInvocations).toBeUndefined();
+    expect(readInvocations).toBe(false);
+    for (const method of ['openView', 'workbenchView', 'activate', 'observeView', 'update', 'submissionForSession']) expect(operations).not.toContain(method);
     const input = document.querySelector<HTMLTextAreaElement>('.llm-chat__input')!;
     input.value = 'Unsent input inserted without an event'; input.setSelectionRange(5, 10);
     document.querySelector<HTMLElement>('#llm-workspace .mm-layout')!.dataset.mobileView = 'list';

@@ -34,3 +34,29 @@ it('returns the requested navigation permission without opening the management w
  expect(capabilities).toHaveBeenCalledOnce();
  expect(overview).not.toHaveBeenCalled();
 });
+
+it('reads one authorized twin page after its event cursor and isolates section failures', async () => {
+    const f = fixture(), readView = vi.fn(async () => ({workspace: {id: 'personal'}}));
+    const services = {digitalTwin: {readView}} as never;
+    const request = {eventBaseline: true, twin: {page: 'runs' as const, runId: 'run-1'}};
+    const result = await readStartup(f.backend, services, request);
+    expect(f.eventBaseline.mock.invocationCallOrder[0]).toBeLessThan(readView.mock.invocationCallOrder[0]);
+    expect(readView).toHaveBeenCalledExactlyOnceWith({...request.twin, includeWorkspaces: true});
+    expect(result.twin?.value?.workspace.id).toBe('personal');
+    readView.mockRejectedValueOnce(Object.assign(new Error(), {code: 'EACCES'}));
+    expect((await readStartup(f.backend, services, request)).twin).toEqual({code: 'EACCES'});
+    await readStartup(f.backend, services, {eventBaseline: true});
+    f.eventBaseline.mockRejectedValueOnce(new Error());
+    expect((await readStartup(f.backend, services, request)).twin).toBeUndefined();
+    expect(readView).toHaveBeenCalledTimes(2);
+});
+
+it('rejects invalid workspace, scanner or pagination selectors before reading twin data', async () => {
+    const f = fixture(), readView = vi.fn();
+    for (const twin of [{page: 'sources'}, {page: 'profile', workspace: 'another'}, {page: 'overview', offset: 5},
+        {page: 'memories', runId: 'run-1'}, {page: 'runs', runId: 'x'.repeat(257)}]) {
+        await expect(readStartup(f.backend, {digitalTwin: {readView}} as never, {eventBaseline: true, twin} as never))
+            .rejects.toMatchObject({code: 'EINVAL'});
+    }
+    expect(readView).not.toHaveBeenCalled();
+});

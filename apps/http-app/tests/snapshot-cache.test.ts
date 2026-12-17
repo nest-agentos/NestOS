@@ -25,3 +25,19 @@ it('does not advertise corrupt persisted data and refuses unavailable snapshot r
     await expect(cache.unpack({payload: {$cache: '0'.repeat(64)}, cache: {}})).rejects.toMatchObject({code: 'ENOENT'});
     await expect(cache.unpack({payload: null, cache: {['0'.repeat(64)]: {$ref: 'server:other:1'}}})).rejects.toMatchObject({code: 'EINVAL'});
 });
+
+it('validates revisions as a set and skips storage writes on a complete warm hit', async () => {
+    const server = new SnapshotCache(), cold = await server.pack(data(), []);
+    let stored = JSON.stringify(cold.cache), writes = 0;
+    const storage = {read: () => stored, write: () => {writes++;}};
+    const next = new SnapshotCache(storage);
+    await next.load();
+    expect(await next.unpack(await server.pack(data(), next.known()))).toEqual(data());
+    expect(writes).toBe(0);
+    const corrupted = new SnapshotCache(storage);
+    stored = JSON.stringify({...cold.cache, ['0'.repeat(64)]: null});
+    await corrupted.load();
+    expect(corrupted.known()).toEqual([]);
+    await next.unpack(await server.pack(data('Changed'), next.known()));
+    expect(writes).toBe(1);
+});

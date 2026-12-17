@@ -7,8 +7,8 @@ export function authenticatedUserHint(): string | undefined {
         return validUser(value) ? value : undefined;
     } catch {return undefined;}
 }
-/** True once this page has verified a certificate user; replacement connections must re-verify it. */
-export function hasPinnedPageUser(): boolean {return pageUser !== undefined;}
+/** Replacement views must request the pinned account and still verify the response. */
+export function pinnedPageUser(): string | undefined {return pageUser;}
 export function rememberAuthenticatedUser(userId?: string): void {
     try {
         if (userId) sessionStorage.setItem(AUTHENTICATED_USER_HINT, userId);

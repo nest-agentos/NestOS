@@ -110,7 +110,7 @@ async function mount(connection: ApplicationConnection, onProgress?: (message: s
     onShellReady?: () => void, recovery?: AppRecoveryState, beforeViewNavigation?: AppOptions['beforeViewNavigation']): Promise<AppHandle> {
     let terminals: TerminalView | undefined;
     try {
-        const [{services, backend, flowLibrary, fileTemplates, initialView, initialRead, initialNotesNavigation, deferredCatalogs, applicationEventSource}] = await Promise.all([connection.ready, stylesReady()]);
+        const [{services, backend, flowLibrary, fileTemplates, initialView, initialRead, initialNotesNavigation, initialWorkspace, initialCalendar, deferredCatalogs, applicationEventSource}] = await Promise.all([connection.ready, stylesReady()]);
         const terminalView = terminals = new TerminalView(connection, backend, () => {
             const user = connection.verifiedUser();
             if (!user) throw new Error(t('terminal.unavailable'));
@@ -121,7 +121,7 @@ async function mount(connection: ApplicationConnection, onProgress?: (message: s
             const value = Reflect.get(target, key);
             return typeof value === 'function' ? value.bind(target) : value;
         }});
-        const app = await initApp({services, backend: applicationBackend, applicationEventSource, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, initialNotesNavigation, recovery,
+        const app = await initApp({services, backend: applicationBackend, applicationEventSource, fileTemplates, workspaces: WORKSPACES, initialView, initialRead, initialNotesNavigation, initialWorkspace, initialCalendar, recovery,
             cellsManagement: connection.verifiedUser() === 'admin' ? cellsManagementAdmin() : undefined,
             hostExtensions: connection.verifiedUser() === 'admin' ? hostExtensionAdmin() : undefined,
             ui: createBrowserUI(flowLibrary), channelSettingsPath: '/api/channel', userPermissions: connection.cellsIdentities?.(), defaultSlug: 'start', startPage: true, onProgress, onShellReady,

@@ -796,7 +796,9 @@ export class TagDrawer {
         this.refreshButton.disabled = true;
         this.renderPageControls();
         try {
-            const page = await this.options.readPage!({...this.state, cursor});
+            const key = this.activeSessionKey;
+            const expand = key && this.sessionPath.has(key) && this.isVisible() && !document.hidden;
+            const page = await this.options.readPage!({...this.state, cursor, ...(expand && {expandedSessionKey: key})});
             if (!this.acceptsPage(generation)) return;
             this.applyPage(page, cursor);
             log.debug('tags.drawer.page', {operationId, stage: cursor ? 'continuation' : 'initial',

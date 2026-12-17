@@ -143,7 +143,7 @@ it('opens a durable branch from the project index and restores its workbench URL
 it('reviews paged materials without retyping the input and opens a completed session card',async()=>{
     setLocale('zh-CN');
     type Api=import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
-    const {mountSessionRunCards}=await import('../src/rooms/workflow-session');
+    const {mountSessionRunCards}=await import('../src/rooms/session-cards');
     const {sessionRoomChainPath,roomRoute}=await import('@nestos/app-contracts');
     const {workbenchHash,workbenchUrlResource}=await import('@nestos/app-contracts/routing');
     const source={sessionId:'managed',branch:'review/一'},path=sessionRoomChainPath(source.sessionId,source.branch);

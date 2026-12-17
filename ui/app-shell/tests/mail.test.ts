@@ -36,7 +36,7 @@ it('serves mail through AppBus and keeps list responses free of bodies', async (
 it('shares an index across view leases and keeps other leases usable after one closes', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
     const files = await manager.openFileSystem('/home/admin/emails'); await files.driver.createFile({parentPath: '/', name: 'a.email', content: 'Subject: A\n\nBody'});
-    const backend = bindApplicationBackend({vfs: manager} as unknown as LocalApplicationServices);
+    const backend = bindApplicationBackend({vfs: manager, kernel: {kernel: {}}} as LocalApplicationServices);
     const [first, second] = await Promise.all([backend.mailView(), backend.mailView()]); cleanup.push(() => second.dispose()); cleanup.push(() => first.dispose());
     const read = vi.spyOn(files.driver, 'readContent'); await first.queryMail(); read.mockClear();
     await first.dispose(); expect((await second.queryMail()).total).toBe(1); expect(read).not.toHaveBeenCalled();

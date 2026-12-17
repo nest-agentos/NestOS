@@ -2,7 +2,6 @@
 import {afterEach, expect, it, vi} from 'vitest';
 import {PageWindows} from '../src/workspaces/page-windows';
 import {WorkbenchWindows} from '../src/workbench/windows';
-import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {CalendarWorkbench} from '../src/calendar';
 
 const cleanup: Array<() => unknown> = [];
@@ -57,10 +56,9 @@ it('retains a background draft across consecutive recoveries without mounting it
     expect(last.pages[1].input.value).toBe('Deferred draft');
 });
 it('adapts the real calendar while preserving the selected date in its window', async () => {
-    const {manager} = await createVFS({rootBackend: new MemoryBackend()}); cleanup.push(() => manager.dispose());
-    const files = await manager.openFileSystem('/'), sidebar = document.createElement('aside'), editor = document.createElement('main'); document.body.append(sidebar, editor);
+    const sidebar = document.createElement('aside'), editor = document.createElement('main'); document.body.append(sidebar, editor);
     const workbench = new PageWindows({sidebar, editor, title: 'Calendar', initialResource: '/2026-11-01', selected: vi.fn(),
-        create: host => new CalendarWorkbench({...host, files, scanners: async () => {}, showNavigationTitle: false})});
+        create: host => new CalendarWorkbench({...host, read: async () => ({events: [], sources: [], warnings: []}), scanners: async () => {}, showNavigationTitle: false})});
     cleanup.push(() => workbench.destroy()); await workbench.start();
     expect(workbench.getActiveResourceId()).toBe('/2026-11-01');
     expect(sidebar.querySelector('.vfs-window-management')).not.toBeNull(); expect(sidebar.querySelector('h2')).toBeNull();

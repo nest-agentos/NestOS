@@ -3,12 +3,11 @@ import {confirmationTiming,type ReportDelivery} from './confirmation-timing';
 import {confirmationDialog} from './confirmation-dialog';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {PendingConfirmationRecord, SessionBlackboardPort, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
-import {openDecisionProposal, ResourcesView} from './ResourcesView';
+import {observePanelVisibility, panelVisible} from '../lifecycle/panel-visibility';
 import {bindConfirmationCards, confirmationStatus, decisionReviewTarget, renderConfirmationCard} from './ConfirmationCard';
-import {SchedulesView} from './SchedulesView';
 import {ViewRefresh} from '../lifecycle/view-refresh';
 import {analysisProgress} from './analysis-progress';
-import {mountManagementBlackboard} from './BlackboardView';
+import {mountManagementBlackboard} from './blackboard';
 
 const log = createModuleLogger('superadmin-confirmations');
 
@@ -22,36 +21,6 @@ export interface ManagementPanels {
     openUrl?(url: string): void;
     openApprovedDecision?(url: string): Promise<void>;
     startDecision?(id: string): Promise<void>;
-}
-
-export async function mountManagementArchive(root: HTMLElement, options: ManagementPanels, open: (id: string) => Promise<void>, report: (error: unknown) => void) {
-    const list = document.createElement('ul');
-    list.className = 'superadmin__list';
-    const refresh = async () => {
-        const rows = (await options.port.listSessions()).filter(session => session.archivedAt !== undefined);
-        list.replaceChildren(...rows.map(session => {
-            const item = document.createElement('li'), show = document.createElement('button'), restore = document.createElement('button');
-            item.className = 'superadmin__row';
-            show.type = restore.type = 'button'; show.textContent = session.title;
-            show.onclick = () => void open(session.sessionId).catch(report);
-            restore.textContent = t('superadmin.session.restore'); restore.hidden = !options.canOperate;
-            restore.onclick = () => void setManagementArchive(options.port, session.sessionId, false).then(refresh).catch(report);
-            item.append(show, restore);
-            return item;
-        }));
-        if (!rows.length) {const empty = document.createElement('li'); empty.textContent = t('superadmin.session.archiveEmpty'); list.append(empty);}
-    };
-    await refresh(); root.append(list);
-    return () => list.remove();
-}
-
-export async function setManagementArchive(port: SuperadminPort, sessionId: string, archived: boolean, operationId = randomUUID()): Promise<void> {
-    const outcome = await port.setSessionsArchived({operationId, sessionIds: [sessionId], archived});
-    const failed = outcome.items.filter(item => item.status === 'failed');
-    if (!outcome.items.length || failed.length) {
-        const code = failed[0]?.code ?? 'UNKNOWN';
-        throw Object.assign(new Error(t('superadmin.session.archivePartial', {count: outcome.items.length - failed.length, details: code})), {code});
-    }
 }
 
 export function mountManagementConfirmations(host: HTMLElement, options: ManagementPanels, sessionId: string | null,
@@ -79,7 +48,8 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         records = [record, ...records.filter(item => item.requestId !== record.requestId)].slice(0,30);
         renderAll(records);
     };
-    const refresh = new ViewRefresh({visible: () => !closed, report: error => {if (!closed) report(error);}, run: async () => {
+    const visible = () => !closed && panelVisible(host, isActive);
+    const refresh = new ViewRefresh({visible, report: error => {if (!closed) report(error);}, run: async () => {
         const started = revision, timing = pendingTiming;
         pendingTiming = undefined;
         timing?.reading();
@@ -123,28 +93,21 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         }
         if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
     };
-    const visibility = new MutationObserver(() => {
-        if (host.hidden || host.inert || isActive?.() === false) dialog.dismiss();
+    // Subscribe before the first read, including when the tab is retained offscreen.
+    blackboard = mountBlackboard();
+    const stop = options.observe?.(listen) ?? options.port.onChange(listen, undefined, sessionId ?? undefined);
+    const releaseVisibility = observePanelVisibility(host, () => {
+        if (!visible()) {dialog.dismiss(); refresh.pause();}
+        else void refresh.settle();
     });
-    visibility.observe(host, {attributes:true, attributeFilter:['hidden','inert']});
-    let stop: (() => void) | undefined;
-    const startAuxiliary = () => {
-        if (closed) return;
-        blackboard = mountBlackboard();
-        stop = options.observe?.(listen) ?? options.port.onChange(listen,undefined,sessionId ?? undefined);
-        progress?.start();
-        blackboard?.start();
-        if (!initial) void refresh.flush();
-    };
-    let deferTimer: ReturnType<typeof setTimeout> | undefined;
-    if (initial) {
-        renderAll(records);
-        startAuxiliary();
-    } else {
-        // Defer secondary superadmin panels and subscriptions so the primary session editor renders with zero extra API calls.
-        deferTimer = setTimeout(startAuxiliary, 350);
-    }
-    return {upsert, close: () => {closed = true; clearTimeout(deferTimer); visibility.disconnect(); dialog.dismiss(); void refresh.close(); stop?.(); release(); progress?.close(); blackboard?.close(); dock.remove();}};
+    if (initial) renderAll(records);
+    else {refresh.mark('open', false); void refresh.settle();}
+    progress?.start();
+    blackboard?.start();
+    return {upsert, close: () => {
+        closed = true; releaseVisibility(); dialog.dismiss(); void refresh.close(); stop(); release();
+        progress?.close(); blackboard?.close(); dock.remove();
+    }};
 }
 
 async function requestDecisionReview(port: SuperadminPort, record: PendingConfirmationRecord, records: readonly PendingConfirmationRecord[], allowed: boolean) {
@@ -168,7 +131,7 @@ async function discussDecision(options: ManagementPanels, record: PendingConfirm
         return;
     }
     if (record.action !== 'kanban.decision.create') return;
-    const projects = await options.port.listResources({kind: 'project', limit: 100});
+    const [projects, {openDecisionProposal}] = await Promise.all([options.port.listResources({kind: 'project', limit: 100}), import('./ResourcesView')]);
     if (!active()) return;
     const candidates = projects.items.filter(row => row.source === 'cells' && row.projectId);
     if (!candidates.length) throw new Error(t('superadmin.confirm.selectExecutionProject'));
@@ -237,18 +200,4 @@ function placeConfirmationNodes(parent: HTMLElement, children: readonly HTMLElem
         cursor = element.nextElementSibling;
     }
     while (cursor) {const next = cursor.nextElementSibling; cursor.remove(); cursor = next;}
-}
-
-export async function mountManagementPage(root: HTMLElement, id: 'resources' | 'schedules', options: ManagementPanels, report: (error: unknown) => void) {
-    const confirmation = mountManagementConfirmations(root, options, null, report);
-    const body = document.createElement('div');
-    body.className = 'superadmin__pane';
-    root.append(body);
-    const settings = {superadmin: options.port, canOperate: () => options.canOperate,
-        onProposed: confirmation.upsert, onOpenSession: options.openUrl};
-    const view = id === 'resources' ? new ResourcesView(body, {...settings, onOpenRoute: options.openUrl, onStartDecision: options.startDecision})
-        : new SchedulesView(body, {...settings, isAdmin: () => options.isAdmin});
-    try {await view.refresh();}
-    catch (error) {confirmation.close(); body.remove(); throw error;}
-    return () => {confirmation.close(); body.remove();};
 }

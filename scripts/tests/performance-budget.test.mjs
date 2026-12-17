@@ -1,3 +1,4 @@
+import {assessSessionStartup, sessionStartupRequests, singleBootstrap} from '../session-startup-budget.mjs';
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {assessPerformance, createPerformanceMeasurement} from '../performance-budget.mjs';
@@ -40,4 +41,31 @@ test('rejects API-count regressions even when the operation becomes faster', () 
 test('requires a passing baseline from the same scenario and dataset', () => {
     for (const baseline of [sample({dataset: 'other'}), sample({scope: 'other'}), sample({apiCalls: 30})])
         assert.equal(assessPerformance(sample(), baseline).passed, false);
+});
+
+
+test('requires exactly one bootstrap before editor ready, including on reload', () => {
+    const requests = sessionStartupRequests();
+    requests.observe({type:'Document', loaderId:'new', request:{url:'https://server/'}});
+    const send = (wallTime, packet, loaderId = 'new') => requests.observe({loaderId, wallTime,
+        request:{url:'https://server/api/application', method:'POST', postData:JSON.stringify(packet)}});
+    send(1, {kind:'close'}, 'previous');
+    send(2, {kind:'bootstrap'});
+    send(3, {kind:'queries', calls:[{}, {}]});
+    assert.equal(singleBootstrap(requests.summary(1500)), false);
+    assert.equal(singleBootstrap(requests.summary(2500)), true);
+    assert.equal(singleBootstrap(requests.summary(3000)), false);
+    assert.equal(requests.summary(3000).apiCalls, 3);
+    assert.equal(singleBootstrap({...requests.summary(2500), bootstrapRequests:0}), false);
+    assert.equal(singleBootstrap({...requests.summary(2500), unknownRequests:1}), false);
+});
+
+test('enforces warm startup below one second as well as the full interaction gate', () => {
+    const ready = {httpApiRequests:1, bootstrapRequests:1, apiCalls:1, unknownRequests:0};
+    const assess = (durationMs, change = {}) => assessSessionStartup(sample({durationMs, ...change}), ready, 'warm');
+    assert.equal(assess(999).passed, true);
+    assert.equal(assess(1000).passed, false);
+    assert.equal(assess(750, {apiCalls:30}).passed, false);
+    assert.equal(assessSessionStartup(sample(), ready, 'cold').passed, true);
+    assert.equal(assessSessionStartup(sample(), {...ready, apiCalls:2}, 'cold').passed, false);
 });

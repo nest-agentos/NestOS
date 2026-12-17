@@ -89,6 +89,30 @@ it('appends tag pages and ignores a continuation superseded by a new search', as
     } finally {drawer.destroy();}
 });
 
+it('requests existing direct children only for the active expanded row without a second family read', async () => {
+    const row = (id: string) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const, title: id,
+        tags: [], activityAt: 1, projectId: 'p', projectName: 'Project', hasChildren: true});
+    const readPage = vi.fn(async (query: WorkbenchTagQuery) => ({
+        rows: [{...row('parent'), ...(query.expandedSessionKey && {children: [row('child')]})}], failures: [],
+    }));
+    const drawer = new TagDrawer({store: new ResourceTagStore(createMemoryBackend()), projects: async () => [], showDream: false,
+        open: vi.fn(), report: error => {throw error;}, readPage});
+    document.body.append(drawer.element);
+    try {
+        drawer.setActiveSession('parent');
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        const toggles = () => drawer.element.querySelectorAll<HTMLButtonElement>('.workbench-tag-family__toggle');
+        await vi.waitFor(() => expect(toggles()).toHaveLength(2));
+        expect(readPage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({expandedSessionKey: 'session:parent'}));
+        toggles()[0]!.click();
+        drawer.invalidate();
+        await vi.waitFor(() => expect(toggles()).toHaveLength(1));
+        expect(readPage).toHaveBeenCalledTimes(2);
+        expect(readPage.mock.calls[1]![0].expandedSessionKey).toBeUndefined();
+    } finally {drawer.destroy();}
+});
+
 it('expands only the opened session and its ancestors while keeping the root count', async () => {
     const row = (id: string, hasChildren = false) => ({key: 'session:' + id, path: '/' + id, kind: 'session' as const,
         title: id, tags: [], createdAt: Date.UTC(2026, 0, 1), activityAt: Date.UTC(2026, 0, 2), projectId: 'p', projectName: 'Project', hasChildren});

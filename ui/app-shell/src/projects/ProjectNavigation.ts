@@ -29,7 +29,7 @@ interface Actions {
     projectRenamed?(from: ProjectFolder, to: ProjectFolder): void;
     showDream?: boolean;
     rooms?(projectId: string): RoomSummary[];
-    workflows?:import('../rooms/workflow-family').WorkflowFamilyList;
+    workflows?:import('../rooms/workflow-list').WorkflowList;
     projectSettings?(projectId: string): Promise<void>;
     projectStatus?(projectId: string): Promise<void>;
     projectMenu?(event: MouseEvent, project: ProjectFolder): Promise<void>;

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
 import {expect, it, vi} from 'vitest';
-import {createVFS, MemoryBackend} from '@nestos/vfs-core';
+import {cleanupGroup} from '../src/lifecycle/cleanup-group';
 import {parseCalendarEvent, onDay, monthDays, weekDays, matchesCalendarQuery} from '../src/calendar/model';
 import {detectDayConflicts, findFreeSlots, layoutDayEvents, summarizeDay, findNextUp} from '../src/calendar/insights';
-import {readCalendar} from '../src/calendar/read';
-import {CalendarWorkbench, type CalendarAiRequest} from '../src/calendar';
+import {initialReadRequest} from '../src/lifecycle/startup-read';
+import {CalendarWorkbench, createPage, type CalendarAiRequest} from '../src/calendar';
 
 const event = (title = 'Meeting') => ({id: 'same-id', source: {name: 'Other provider'}, summary: title,
     start: {date: '2026-11-01'}, end: {date: '2026-11-03'}});
@@ -13,14 +13,10 @@ const timedEvent = (id: string, title: string, start: string, end: string, extra
     id, source: {name: 'Work'}, summary: title, start: {dateTime: start}, end: {dateTime: end}, ...extra,
 });
 
-async function fixture() {
-    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
-    const files = await manager.openFileSystem('/home/admin/calendar');
-    for (const account of ['account-one', 'account-two']) {
-        await files.driver.createDirectory({name: account, recursive: true});
-        await files.driver.createFile({name: 'event.json', parentPath: '/' + account, content: JSON.stringify(event(account))});
-    }
-    return {files, manager};
+async function read() {
+    const events = ['account-one', 'account-two'].map(account =>
+        parseCalendarEvent(JSON.stringify(event(account)), '/' + account + '/event.json')!);
+    return {events, sources: events.map(item => ({id: item.sourceId, name: item.sourceName})), warnings: []};
 }
 
 it('scopes equal event IDs to separate sources and respects exclusive all-day ends', () => {
@@ -105,27 +101,11 @@ it('computes conflicts, free focus slots, column packing, and next-up status', (
     expect(upcoming?.event.id).toBe('e3');
 });
 
-it('reads multiple providers, preserves empty sources and surfaces invalid material without reading checkpoints', async () => {
-    const {files, manager} = await fixture();
-    try {
-        await files.driver.createFile({name: '.sync.json', parentPath: '/account-one', content: '{private-checkpoint'});
-        await files.driver.createDirectory({name: 'empty', recursive: true});
-        await files.driver.createFile({name: '.calendar-source.json', parentPath: '/empty', content: JSON.stringify({format: 'nestos.calendar-source', version: 1, name: 'Empty calendar', archivedAt: 1})});
-        await files.driver.createFile({name: 'bad.json', parentPath: '/account-two', content: 'private invalid data'});
-        const snapshot = await readCalendar(files, new AbortController().signal);
-        expect(snapshot.events).toHaveLength(2); expect(snapshot.sources).toHaveLength(3);
-        expect(snapshot.warnings).toEqual(['CALENDAR_EVENT_JSON_INVALID']);
-        expect(snapshot.sources.some(source => source.name === 'Empty calendar')).toBe(true);
-    } finally {await manager.dispose();}
-});
-
-it('filters sources independently, restores the date route and releases subscriptions', async () => {
-    const {files, manager} = await fixture();
+it('filters sources independently, restores the date route and releases UI handlers', async () => {
     const sidebar = document.createElement('aside'), editor = document.createElement('main');
     document.body.append(sidebar, editor);
-    const selected = vi.fn(), scanners = vi.fn(async () => {}), unsubscribe = vi.fn();
-    const observer = vi.spyOn(files, 'onAny').mockReturnValue(unsubscribe);
-    const workbench = new CalendarWorkbench({files, sidebar, editor, selected, scanners});
+    const selected = vi.fn(), scanners = vi.fn(async () => {});
+    const workbench = new CalendarWorkbench({read, sidebar, editor, selected, scanners});
     try {
         await workbench.start(); await workbench.openResource('/2026-11-01');
         expect(editor.querySelectorAll('.calendar__event')).toHaveLength(2);
@@ -143,12 +123,10 @@ it('filters sources independently, restores the date route and releases subscrip
         workbench.suspendForRecovery(); await workbench.destroy();
         manage.click();
         expect(scanners).toHaveBeenCalledOnce();
-        expect(unsubscribe).toHaveBeenCalledOnce();
-    } finally {observer.mockRestore(); await workbench.destroy(); await manager.dispose(); sidebar.remove(); editor.remove();}
+    } finally {await workbench.destroy(); sidebar.remove(); editor.remove();}
 });
 
 it('switches views, persists view recovery, and invokes AI only on explicit user actions with error handling', async () => {
-    const {files, manager} = await fixture();
     const sidebar = document.createElement('aside'), editor = document.createElement('main');
     document.body.append(sidebar, editor);
     const requests: CalendarAiRequest[] = [];
@@ -156,7 +134,7 @@ it('switches views, persists view recovery, and invokes AI only on explicit user
         requests.push(req);
         if (req.action === 'conflicts') throw Object.assign(new Error('CALL_TARGET_UNAVAILABLE'), {code: 'CALL_TARGET_UNAVAILABLE'});
     });
-    const workbench = new CalendarWorkbench({files, sidebar, editor, selected: vi.fn(), scanners: vi.fn(async () => {}), askAI});
+    const workbench = new CalendarWorkbench({read, sidebar, editor, selected: vi.fn(), scanners: vi.fn(async () => {}), askAI});
     try {
         await workbench.start();
         await workbench.openResource('/2026-11-01');
@@ -192,5 +170,33 @@ it('switches views, persists view recovery, and invokes AI only on explicit user
 
         editor.querySelector<HTMLButtonElement>('[data-calendar-ai=conflicts]')!.click();
         await vi.waitFor(() => expect(editor.querySelector('.calendar__ai-error')?.textContent).toContain('CALL_TARGET_UNAVAILABLE'));
-    } finally {await workbench.destroy(); await manager.dispose(); sidebar.remove(); editor.remove();}
+    } finally {await workbench.destroy(); sidebar.remove(); editor.remove();}
+});
+
+it('consumes the hosted calendar once and defers the shared observer until after paint', async () => {
+    expect(initialReadRequest({slug: 'calendar'}).calendar).toBe(true);
+    expect(initialReadRequest({slug: 'notes'}).calendar).toBeUndefined();
+    const sidebar = document.createElement('aside'), editor = document.createElement('main');
+    document.body.append(sidebar, editor);
+    const unsubscribe = vi.fn(), calendarView = vi.fn(), cleanup = cleanupGroup();
+    const view = {initial: await read(), readCalendar: vi.fn(read), dispose: vi.fn(),
+        onCalendarChange: vi.fn((_listener: () => void) => unsubscribe)};
+    const page = await createPage({sidebar, editor, own: cleanup.own, selected: vi.fn(), navigate: vi.fn(),
+        services: {}, backend: {calendarView}, initialCalendar: view, initialResource: '/2026-11-01'} as never);
+    try {
+        await page.workbench.start();
+        expect(editor.querySelectorAll('.calendar__event')).toHaveLength(2);
+        expect(calendarView).not.toHaveBeenCalled();
+        expect(view.readCalendar).not.toHaveBeenCalled();
+        expect(view.onCalendarChange).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(view.onCalendarChange).toHaveBeenCalledOnce());
+        page.workbench.setVisible?.(false);
+        const [listener] = view.onCalendarChange.mock.calls[0]!;
+        listener(); listener();
+        expect(view.readCalendar).not.toHaveBeenCalled();
+        page.workbench.setVisible?.(true);
+        await vi.waitFor(() => expect(view.readCalendar).toHaveBeenCalledOnce());
+    } finally {await page.dispose(); await cleanup.close(); sidebar.remove(); editor.remove();}
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    expect(view.dispose).toHaveBeenCalledOnce();
 });

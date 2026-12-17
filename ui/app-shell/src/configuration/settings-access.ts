@@ -1,3 +1,6 @@
+import {connectEditorLifecycle} from '../browser/editor-connector';
+import {ConfigurationDeletionDialog} from './delete-dialog';
+import {saveInterfaceLanguage} from './interface-language';
 import { createSettingsFactory, createSettingsNavigation, harnessSettingsSections } from '@nestos/app-settings';
 import type { SettingsFactoryOptions } from '@nestos/app-settings';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
@@ -7,7 +10,7 @@ import type { SettingsWorkspaceSource } from '@nestos/app-contracts/settings';
 import type { EditorFactory } from '@nestos/ui-common-adapter';
 import type { IFileSystem } from '@nestos/vfs-core';
 import type { WorkspaceConfig } from '../types';
-import { traceBoot } from '@nestos/common';
+import { READING_BACKGROUND_DOCUMENT, traceBoot } from '@nestos/common';
 import { lazyResource } from '../lifecycle/lazy-resource';
 import mediaProbeExamples from '../config/media-probe-examples.json';
 import {defaultDiscussionGroups} from '../rooms/catalog';
@@ -43,4 +46,36 @@ function settingsSources(workspaces: readonly WorkspaceConfig[]): SettingsWorksp
         && !['settings', 'skills', 'toolbox', 'twin', 'kanban'].includes(workspace.type ?? ''))
         .map(workspace => ({ name: workspace.workspaceName, description: workspace.title,
             ...(workspace.files ? { fs: workspace.files.fs } : { workspace: workspace.workspaceName }) }));
+}
+
+type SettingsHost = Pick<import('../types').AppOptions, 'services' | 'backend' | 'userPermissions' | 'hostExtensions' |
+    'channelSettingsPath' | 'cellsManagement' | 'ui' | 'initialRead'>;
+
+function initialAppearance(read: SettingsHost['initialRead']) {
+    const documents = read?.documents?.value, names = read?.request.documents;
+    if (!documents || !names?.includes('theme') || !names.includes(READING_BACKGROUND_DOCUMENT)) return;
+    return {theme: documents.theme, readingBackground: documents[READING_BACKGROUND_DOCUMENT]};
+}
+
+export function settingsWorkspace(host: SettingsHost, workspaces: () => readonly WorkspaceConfig[],
+    ocr: import('./ocr-controls').OcrConfigurationControls, toolbox: boolean) {
+    const {services, backend, userPermissions, hostExtensions, channelSettingsPath, cellsManagement, ui} = host;
+    const deletion = new ConfigurationDeletionDialog(services.configuration, undefined, ocr.deletionImpact);
+    return createSettingsAccess(backend, workspaces, {
+        initialAppearance: () => initialAppearance(host.initialRead),
+        cells: services.projects.remoteMounts, channelSettingsPath, hostExtensions, cellsManagement, userPermissions,
+        saveLanguage: locale => saveInterfaceLanguage(backend, locale),
+        kanban: services.kanban, ocr,
+        agentService: services.agentService, connectionService: services.llmDriver, llmUiEditors: ui.llmUiEditors,
+        excludedPages: [
+            ...(toolbox ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
+            ...(channelSettingsPath ? [] : ['channel']),
+            ...(hostExtensions ? [] : ['extensions', 'audit']),
+            ...(cellsManagement ? [] : ['cells-management']),
+            ...(userPermissions ? [] : ['user-permissions']),
+        ],
+        connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, {readOnly: true}),
+        restoreFlows: ui.restoreFlowLibrary ? () => ui.restoreFlowLibrary!(services.commandBus) : undefined,
+        requestDelete: targets => deletion.request(targets),
+    });
 }

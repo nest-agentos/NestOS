@@ -55,3 +55,18 @@ it('rejects append without replacing an existing skill', async () => {
         .rejects.toMatchObject({code: 'ECAPABILITY'});
     expect(service.saveSkill).not.toHaveBeenCalled();
 });
+
+it('forwards committed skill changes to a mounted view until the observer is released', async () => {
+    const {engine, service} = fixture();
+    const receive = vi.fn(), stop = engine.onAny(receive);
+    service.saveSkill.mockRejectedValueOnce(new Error('offline'));
+    await expect(engine.driver.rename('/original', 'Failed')).rejects.toThrow('offline');
+    expect(receive).not.toHaveBeenCalled();
+    await engine.driver.rename('/original', 'Changed');
+    expect(receive).toHaveBeenCalledWith(expect.objectContaining({type: 'node:renamed', viewId: 'skills',
+        payload: {nodes: [expect.objectContaining({oldPath: '/original', newPath: '/original', newName: 'Changed'})]}}));
+    stop();
+    await engine.driver.rename('/original', 'Next');
+    expect(receive).toHaveBeenCalledOnce();
+    await engine.dispose();
+});

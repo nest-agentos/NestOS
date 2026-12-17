@@ -85,7 +85,6 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const loaded = await this.sessions.loadSession(this.config.sessionId, this.config.title ?? '', this.config.target?.kind === 'session' ? this.config.target.branch : undefined, this.config.initialData);
         measurement.mark('bindSession'); this.config.initialData = undefined; this.settings = loaded.settings; this.config.title = loaded.title;
         this.connections = await buildConnectionOptions(this.config.agentService, this.config.configuration?.getConfigurationSnapshot(), loaded.modelConnections);
-        await this.resolveSubmission();
         this.checkAlive();
         this.initialManifest = loaded.manifest;
         try {await this.mount(loaded.manifest.currentBranch, loaded.manifest, loaded);}
@@ -100,6 +99,10 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const assets = new AssetService(this.config.assets);
         const store = await SessionChatStore.open(this.service, this.config.sessionId, branch, assets, initial);
         this.checkAlive();
+        if (this.config.resolveSubmission && (this.handoff && !this.view || store.needsSubmissionLookup())) {
+            await this.resolveSubmission();
+            this.checkAlive();
+        }
         const lifetime = new AbortController(), binding = this.createBinding(store, lifetime.signal, presentation);
         try {
             if (!presentation?.targets) await binding.refreshTargets(false);

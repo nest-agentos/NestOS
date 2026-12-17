@@ -2,6 +2,7 @@ import {createModuleLogger,randomUUID,t} from '@nestos/common';
 import {workbenchHash} from '@nestos/app-contracts/routing';
 import {SUPERADMIN_PROJECT_ID,type SuperadminAnalysisProgress as Snapshot,type SuperadminChangeEvent} from '@nestos/app-contracts/superadmin';
 import {ViewRefresh} from '../lifecycle/view-refresh';
+import {observePanelVisibility, panelVisible} from '../lifecycle/panel-visibility';
 
 const log=createModuleLogger('mcp.analysis.progress');
 type Read=()=>Promise<Snapshot|undefined>;
@@ -51,21 +52,18 @@ function progressCard(host:HTMLElement) {
 
 function observe(host:HTMLElement,refresh:ViewRefresh,disconnected:()=>void) {
     const resume=()=>refresh.mark('resume');
-    const observer=new MutationObserver(resume);
-    observer.observe(host,{attributes:true,attributeFilter:['hidden','inert']});
+    const stop = observePanelVisibility(host, resume);
     window.addEventListener('online',resume);window.addEventListener('offline',disconnected);
-    document.addEventListener('visibilitychange',resume);
     return ()=>{
-        observer.disconnect();
+        stop();
         window.removeEventListener('online',resume);window.removeEventListener('offline',disconnected);
-        document.removeEventListener('visibilitychange',resume);
     };
 }
 
 export function analysisProgress(host:HTMLElement,sessionId:string,read:Read,active?:()=>boolean) {
     const card=progressCard(host);
     let closed=false,revision=0;
-    const visible=()=>!closed&&!document.hidden&&!host.hidden&&!host.inert&&(active?.()??true);
+    const visible=()=>!closed&&panelVisible(host,active);
     const refresh=new ViewRefresh({visible,delay:200,report:()=>{},run:async()=>{
         const started=performance.now(),operationId=randomUUID(),requested=revision;
         const entry={operation:'mcp.analysis.progress',operationId,sessionId,stage:'read'};

@@ -24,5 +24,6 @@ export function initialViewRequest(documents: string[], resource?: string): Open
         }
     } catch { /* The normal resource loader owns malformed-route diagnostics. */ }
     return {documents, resourceId: initialResource, branch, taskAttachmentKey: 'ui.privileged.active-task', ...(initialPage && {initialPage}),
+        ...(initialSessionId && {includeFlowInvocations: false}),
         workbench: {chatControls: true, initialNavigation: !resource, initialSessionId, displayedFilesPolicy: 'gitignore' as const}};
 }

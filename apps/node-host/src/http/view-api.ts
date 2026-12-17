@@ -66,11 +66,11 @@ export class ViewApi {
         const body = await readApplicationBody(request, response) as ApplicationRequest;
         const identity = this.identity(request, body.clientId);
         if (body.version !== RPC_VERSION) this.expire(response, 'VIEW_PROTOCOL_MISMATCH', 'Unsupported view protocol version', identity);
-        if (body.kind === 'close') { await this.release(identity); json(response, 200, {}); return; }
+        if (body.kind === 'close') { await this.closeView(identity, response); return; }
         const preparing = Date.now();
         const client = await (body.kind === 'bootstrap' ? this.client(identity) : this.requireClient(identity, response)); client.lastSeen = Date.now();
         recordRequestPhase(response, 'viewReadyMs', Date.now() - preparing);
-        if (body.kind === 'bootstrap') return this.respondBootstrap(client, identity, body, response);
+        if (body.kind === 'bootstrap') return this.respondBootstrap(client, identity, body, response, preparing);
         if (body.kind === 'bootstrap-data') {await compressedJson(response, 200, await client.bootstrap!); return;}
         if (body.kind === 'bootstrap-catalogs') return this.respondCatalogs(client, response);
         if (body.kind === 'updates-read') return this.readUpdates(client, body.id, response);
@@ -135,10 +135,16 @@ export class ViewApi {
                 result: code ? 'failure' : 'success', code, count:updateCount, durationMs: Date.now() - started});
         }
     }
-    private async respondBootstrap(client: Client, identity: string, body: BootstrapRequest, response: ServerResponse): Promise<void> {
+    private async respondBootstrap(client: Client, identity: string, body: BootstrapRequest, response: ServerResponse, preparing: number): Promise<void> {
         const started = Date.now(), existing = client.bootstrap;
         this.acquire(client);
-        try {await compressedJson(response, 200, await bootstrapView(client, body, this.snapshots));}
+        try {
+            const timing = {open: 0, encode: 0, pack: 0};
+            const packet = await bootstrapView(client, body, this.snapshots, timing);
+            response.setHeader('Server-Timing', `view;dur=${started - preparing}, bootstrap;dur=${Date.now() - started}, `
+                + `open;dur=${timing.open}, encode;dur=${timing.encode}, pack;dur=${timing.pack}`);
+            await compressedJson(response, 200, packet);
+        }
         catch (error) {if (!existing) await this.release(identity); throw error;}
         finally {
             client.active--; client.lastSeen = Date.now();
@@ -330,6 +336,19 @@ export class ViewApi {
             'X-NestOS-View-Resume': '1', ...(resume ? {'X-NestOS-View-Head': String(client.events.head)} : {})});
         client.events.attach(response, after, resume || url.searchParams.get('resume') === '1');
         if(responseOpen(response))writeText(response, ': connected\n\n');
+    }
+    private async closeView(identity: string, response: ServerResponse): Promise<void> {
+        const started = Date.now(), existed = this.clients.has(identity);
+        const fields = {event: 'view.close', operation: 'view.release', stage: 'client', viewTag: viewTag(identity),
+            requestId: String(response.getHeader('X-Request-ID') ?? ''), existed};
+        try {
+            await this.release(identity);
+            this.audit?.write({...fields, result: 'success', durationMs: Date.now() - started});
+            json(response, 200, {});
+        } catch (error) {
+            this.audit?.write({...fields, result: 'failure', code: 'VIEW_CLIENT_RELEASE_FAILED', durationMs: Date.now() - started});
+            throw error;
+        }
     }
     private async releaseIdle(): Promise<void> {
         for (const [id, ready] of this.clients) {

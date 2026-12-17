@@ -1,8 +1,7 @@
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {IFileSystem, FSNode} from '@nestos/vfs-core';
-import {parseCalendarEvent, type CalendarEvent, type CalendarSource} from './model';
+import {parseCalendarEvent, type CalendarEvent, type CalendarSource, type CalendarSnapshot} from '@nestos/app-contracts/calendar';
 const log = createModuleLogger('calendar');
-export interface CalendarSnapshot {events: CalendarEvent[]; sources: CalendarSource[]; warnings: string[]}
 const codeOf = (error: unknown) => (error as {code?: string})?.code ?? (error instanceof Error ? error.message : 'CALENDAR_READ_FAILED');
 
 interface ReadState {events: CalendarEvent[]; warnings: string[]; declared: Map<string, CalendarSource>; bytes: number}
@@ -25,7 +24,7 @@ export async function readCalendar(files: IFileSystem, signal: AbortSignal): Pro
         return {events, sources, warnings};
     } catch (error) {
         log.warn('calendar.read', {operationId, stage: 'read', result: 'failure', code: safeCode(error), durationMs: Date.now() - started});
-        throw new Error(safeCode(error));
+        throw Object.assign(new Error(safeCode(error)), {code: safeCode(error)});
     }
 }
 async function* calendarFiles(files: IFileSystem, signal: AbortSignal): AsyncGenerator<FSNode> {
@@ -44,7 +43,7 @@ async function* calendarFiles(files: IFileSystem, signal: AbortSignal): AsyncGen
 async function readEntry(files: IFileSystem, node: FSNode, state: ReadState, signal: AbortSignal): Promise<void> {
     if (node.type !== 'file') return;
     if (node.name === '.calendar-source.json') {
-        const source = await readSource(files, node.path, signal); state.declared.set(source.id, source); return;
+        const source = await readSource(files, node, signal); state.declared.set(source.id, source); return;
     }
     if ((node.size ?? 0) > 128 * 1024) throw new Error('CALENDAR_FILE_TOO_LARGE');
     const content = await files.driver.readContent(node.path, {encoding: 'utf-8', signal});
@@ -53,8 +52,8 @@ async function readEntry(files: IFileSystem, node: FSNode, state: ReadState, sig
     if (bytes > 128 * 1024) throw new Error('CALENDAR_FILE_TOO_LARGE');
     const event = parseCalendarEvent(content, node.path); if (event) state.events.push(event);
 }
-async function readSource(files: IFileSystem, path: string, signal: AbortSignal): Promise<CalendarSource> {
-    const node = await files.driver.getNode(path, {signal});
+async function readSource(files: IFileSystem, node: FSNode, signal: AbortSignal): Promise<CalendarSource> {
+    const path = node.path;
     if (node?.type !== 'file' || (node.size ?? 0) > 4096) throw new Error('CALENDAR_SOURCE_INVALID');
     const content = await files.driver.readContent(path, {encoding: 'utf-8', signal});
     if (content.length > 4096) throw new Error('CALENDAR_SOURCE_INVALID');

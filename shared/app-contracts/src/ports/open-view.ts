@@ -7,6 +7,8 @@ export interface OpenViewRequest {
     workbench: NonNullable<Parameters<ApplicationBackend['workbenchView']>[0]>;
     branch?: string;
     taskAttachmentKey?: string;
+    /** Legacy editors render a separate Flow panel. Omit its initial list when that panel is absent. */
+    includeFlowInvocations?: boolean;
     managementSession?: {sidebar: boolean};
     initialPage?: import('./conversation-workbench').WorkbenchOpenRequest['initialPage'];
 }
