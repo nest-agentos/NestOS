@@ -144,7 +144,6 @@ export class ToolboxWorkbench implements WorkspaceController {
         const stopUsage = this.options.executorUsage?.subscribe?.(() => this.ui.refreshList());
         if (stopUsage) this.cleanups.push(stopUsage);
         await this.ui.start(); this.setFilter(this.prefs.filter, false);
-        void this.cellsUsers.reload(this.abort.signal, () => this.ui?.refreshList());
     }
     private cellConnectionAction(): import('@nestos/vfs-ui').DirectoryAction | undefined {
         const remote = this.options.projects?.remoteMounts;
@@ -239,6 +238,11 @@ export class ToolboxWorkbench implements WorkspaceController {
         this.ui?.setSelection([]);
         this.ui?.setQuery(this.prefs.queries[filter] ?? '');
         this.ui?.refreshList(); this.updateToolbar(); this.persist();
+        this.syncCellUsers();
+    }
+    private syncCellUsers(): void {
+        const visible = this.visible && (this.prefs.filter === 'all' || this.prefs.filter === 'cells');
+        this.cellsUsers.sync(visible, this.abort.signal, () => this.ui.refreshList());
     }
     private updateToolbar(): void {
         this.ui?.setToolbar({ fileLabel: t(this.prefs.filter === 'cells' ? 'cells.new' : 'toolbox.new'), fileTitle: t(this.prefs.filter === 'cells' ? 'cells.new' : 'toolbox.create'),
@@ -307,6 +311,7 @@ export class ToolboxWorkbench implements WorkspaceController {
     }
 
     private applyNavigation(navigation: ToolboxNavigation): void {
+        this.cellsUsers.invalidate(navigation);
         this.descriptions = navigation.descriptions;
         this.loadedDirectories.splice(0, this.loadedDirectories.length, ...navigation.loadedDirectories);
         this.snapshot.seed(navigation.directories);
@@ -404,9 +409,9 @@ export class ToolboxWorkbench implements WorkspaceController {
             this.dirty = false; this.refreshing = true;
             try {
                 const navigation = await this.options.resources.navigation();
-                void this.cellsUsers.reload(this.abort.signal, () => this.ui?.refreshList());
                 if (!this.closed) this.applyNavigation(navigation);
                 if (!this.closed) await this.ui.refresh();
+                if (!this.closed) this.syncCellUsers();
             } finally { this.refreshing = false; }
         }).catch(error => { this.dirty = true; throw error; });
         this.refreshTail = work.catch(() => {}); return work;
@@ -416,7 +421,8 @@ export class ToolboxWorkbench implements WorkspaceController {
         this.visible = visible; this.ui?.setVisible?.(visible);
         this.scheduledTasks?.setVisible(visible && this.getActiveResourceId() === SCHEDULED_TASKS_PATH);
         if (!visible) { clearTimeout(this.timer); if (this.refreshing) this.dirty = true; }
-        else if (this.dirty) await this.refresh();
+        else if (this.dirty) return this.refresh();
+        this.syncCellUsers();
     }
     async openResource(path: string): Promise<void> {
         const settings = /^\/tools\/packages\/([a-zA-Z0-9._-]{1,128})$/.exec(path);

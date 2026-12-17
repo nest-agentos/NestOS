@@ -1251,6 +1251,80 @@ it('lists actual Cells nodes in the sidebar and opens only the selected node ove
     await vi.waitFor(()=>expect(f.main.querySelector('[data-cells-title]')?.textContent).toBe(t('cells.new')));
 });
 
+async function cellDirectoryFixture(filter: string, connected: boolean) {
+    const cells = {
+        connections: () => connected ? [{id: 'my-cell', name: 'Test cell', endpoint: 'https://example.invalid'}] : [],
+        connectionStatus: () => 'unknown',
+    };
+    const users = (userId: string) => ({nodes: [{mode: 'individual', users: [{connectionId: 'my-cell', userId}]}]});
+    const overview = vi.fn(async (_signal: AbortSignal) => users('visible-user'));
+    const prefs = {load: () => ({filter}), save: vi.fn()};
+    const f = await setup(undefined, prefs, undefined, false, cells as never, false, {overview} as never);
+    return {...f, overview, users, connect: () => {connected = true;}};
+}
+
+it('skips the user directory for the create-only Cells list and loads it after adding a node', async () => {
+    const f = await cellDirectoryFixture('all', false);
+    f.workbench.setFilter('cells');
+    expect(f.sidebar.querySelector('[data-item-id="/cells/manage"]')).not.toBeNull();
+    expect(f.overview).not.toHaveBeenCalled();
+    await f.workbench.setVisible(false);
+    f.connect();
+    f.workbench.invalidateFromEvents();
+    expect(f.overview).not.toHaveBeenCalled();
+    await f.workbench.setVisible(true);
+    await vi.waitFor(() => expect(f.sidebar.textContent).toContain('visible-user'));
+    expect(f.overview).toHaveBeenCalledOnce();
+});
+
+it('shares one user directory across all and Cells and defers unrelated refreshes until they are needed', async () => {
+    const f = await cellDirectoryFixture('models', true);
+    expect(f.overview).not.toHaveBeenCalled();
+    f.workbench.setFilter('all');
+    f.workbench.setFilter('cells');
+    await vi.waitFor(() => expect(f.sidebar.textContent).toContain('visible-user'));
+    expect(f.overview).toHaveBeenCalledOnce();
+    f.workbench.setFilter('tools');
+    await f.workbench.setVisible(false);
+    f.workbench.invalidateFromEvents();
+    await f.workbench.setVisible(true);
+    expect(f.overview).toHaveBeenCalledOnce();
+    f.overview.mockResolvedValueOnce(f.users('updated-user'));
+    f.workbench.setFilter('cells');
+    await vi.waitFor(() => expect(f.sidebar.textContent).toContain('updated-user'));
+    expect(f.overview).toHaveBeenCalledTimes(2);
+});
+
+it('ignores late user bindings from a hidden toolbox and retries when visible', async () => {
+    const f = await cellDirectoryFixture('tools', true);
+    let finish!: (value: ReturnType<typeof f.users>) => void;
+    f.overview.mockImplementationOnce(() => new Promise(resolve => {finish = resolve;}));
+    f.workbench.setFilter('all');
+    await f.workbench.setVisible(false);
+    expect(f.overview.mock.calls[0][0].aborted).toBe(true);
+    await f.workbench.setVisible(true);
+    await vi.waitFor(() => expect(f.sidebar.textContent).toContain('visible-user'));
+    finish(f.users('stale-user'));
+    await Promise.resolve();
+    expect(f.sidebar.textContent).not.toContain('stale-user');
+    expect(f.overview).toHaveBeenCalledTimes(2);
+});
+
+it('drops obsolete user names on permission denial and retries through the same authorized port', async () => {
+    const f = await cellDirectoryFixture('cells', true);
+    await vi.waitFor(() => expect(f.sidebar.textContent).toContain('visible-user'));
+    await f.workbench.setVisible(false);
+    f.overview.mockRejectedValueOnce(Object.assign(new Error('denied'), {code: 'EACCES'}));
+    f.workbench.invalidateFromEvents();
+    await f.workbench.setVisible(true);
+    expect(f.sidebar.textContent).not.toContain('visible-user');
+    expect(f.overview).toHaveBeenCalledTimes(2);
+    f.workbench.setFilter('tools');
+    f.workbench.setFilter('all');
+    await vi.waitFor(() => expect(f.sidebar.textContent).toContain('visible-user'));
+    expect(f.overview).toHaveBeenCalledTimes(3);
+});
+
 it('displays each Cell bound users in Toolbox and supports enable, disable, and refresh connection', async () => {
     let enabled = true;
     let status: 'online' | 'offline' | 'unknown' = 'online';

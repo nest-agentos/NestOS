@@ -1,5 +1,5 @@
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
-import type {ProjectRemoteMountPort} from '@nestos/app-contracts/services';
+import type {ProjectRemoteMountPort, ToolboxNavigation} from '@nestos/app-contracts/services';
 import type {CellsIdentityManagement, CellsIdentityOverview} from '@nestos/app-contracts/user-permissions';
 import type {MenuItem} from '@nestos/ui-common-adapter';
 import type {VFSNodeUI} from '@nestos/vfs-ui';
@@ -15,12 +15,25 @@ export interface CellUserDisplay {
 export class CellsUserDirectory {
     private overview?: CellsIdentityOverview;
     private readAbort?: AbortController;
+    private hasNodes = false;
 
     constructor(private readonly port?: Pick<CellsIdentityManagement, 'overview'>) {}
 
-    async reload(parentSignal: AbortSignal, onUpdated: () => void): Promise<void> {
+    invalidate(navigation: ToolboxNavigation): void {
+        this.cancel();
+        this.overview = undefined;
+        const cells = navigation.directories.find(directory => directory.path === '/cells');
+        // An incomplete snapshot cannot rule out nodes loaded by the live file view.
+        this.hasNodes = !cells || !!cells.stale || cells.nodes.some(node => node.path !== '/cells/manage');
+    }
+
+    sync(visible: boolean, parentSignal: AbortSignal, onUpdated: () => void): void {
+        if (!visible || !this.hasNodes) {this.cancel(); return;}
+        if (!this.overview && !this.readAbort) void this.reload(parentSignal, onUpdated);
+    }
+
+    private async reload(parentSignal: AbortSignal, onUpdated: () => void): Promise<void> {
         if (!this.port || parentSignal.aborted) return;
-        this.readAbort?.abort();
         const controller = this.readAbort = new AbortController();
         const onParentAbort = () => controller.abort();
         parentSignal.addEventListener('abort', onParentAbort, {once: true});
@@ -38,6 +51,7 @@ export class CellsUserDirectory {
                     result: 'failure', code: safeCode(error, 'CELLS_USERS_READ_FAILED'), durationMs: Math.round(performance.now() - started)});
             }
         } finally {
+            if (this.readAbort === controller) this.readAbort = undefined;
             parentSignal.removeEventListener('abort', onParentAbort);
         }
     }
@@ -57,7 +71,8 @@ export class CellsUserDirectory {
         return {label: '', searchText: ''};
     }
 
-    destroy(): void { this.readAbort?.abort(); }
+    private cancel(): void {this.readAbort?.abort(); this.readAbort = undefined;}
+    destroy(): void {this.cancel(); this.overview = undefined;}
 
     private findMappedUsers(connectionId: string, serverId?: string) {
         if (!this.overview) return undefined;
