@@ -151,3 +151,7 @@
 	path = tools/mail-tools
 	url = git@github.com:nest-agentos/mail-tools.git
 	branch = main
+[submodule "tools/agentgw"]
+	path = tools/agentgw
+	url = git@github.com:nest-agentos/agentgw.git
+	branch = main

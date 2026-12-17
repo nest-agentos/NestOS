@@ -2,6 +2,7 @@ import {spawnSync} from 'node:child_process';
 import {lifecycleLog} from './httpd-process.mjs';
 
 const unit = 'firecracker-server.service';
+const gatewayUnit = 'nestos-agentcore-gateway.service';
 const localCellsUnit = 'nestos-cells-local.service';
 
 function failure(code) {
@@ -13,7 +14,7 @@ function runCommand(command, args, privileged = false) {
         args = ['-n', '--', command, ...args];
         command = 'sudo';
     }
-    const result = spawnSync(command, args, {timeout: args.includes('--no-block') || args.includes(unit) ? 2000 : undefined, encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe']});
+    const result = spawnSync(command, args, {timeout: args.includes(gatewayUnit) ? 15000 : args.includes('--no-block') || args.includes(unit) ? 2000 : undefined, encoding: 'utf8', stdio: ['inherit', 'pipe', 'pipe']});
     if (result.error) throw result.error;
     if (result.status === 0) return result.stdout;
     const sudoError = /^sudo: (?:a (?:password|terminal) is required|.*is not (?:allowed|in the sudoers file))/m.test(result.stderr);
@@ -72,4 +73,23 @@ export function prepareManagedHost(operationId, run = runCommand) {
     } catch {
         // The admin UI must remain available for diagnosis and recovery.
     }
+}
+
+export function prepareAgentGateway(operationId, run = runCommand) {
+    const hint = `Inspect systemctl status ${gatewayUnit} and journalctl -u ${gatewayUnit}.`;
+    const status = () => {
+        const output = run('systemctl', ['show', '--property=LoadState,ActiveState,ExecStart', gatewayUnit]);
+        const details = serverStatus(output);
+        if (details.value && !/^ExecStart=\{ path=\S+\/agentgw ;/m.test(output)) {
+            throw failure('AGENTGW_UNIT_MIGRATION_REQUIRED');
+        }
+        return details;
+    };
+    const active = step(operationId, 'agentgw.status', hint, status);
+    if (!active || active === 'active') return;
+    step(operationId, 'agentgw.start', hint, () => {
+        run('systemctl', ['start', gatewayUnit], true);
+        if (status().value !== 'active') throw failure('AGENTGW_NOT_READY');
+        return {code: 'AGENTGW_READY'};
+    });
 }

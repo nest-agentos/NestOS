@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {prepareManagedHost, prepareRestartLocalCells} from '../httpd-restart-dependencies.mjs';
+import {prepareAgentGateway, prepareManagedHost, prepareRestartLocalCells} from '../httpd-restart-dependencies.mjs';
 
 const unit = 'firecracker-server.service';
 const unitStatus = (load, active) => `LoadState=${load}\nActiveState=${active}\n`;
@@ -38,4 +38,25 @@ test('starts the installed local Cells service only when inactive and confirms r
     }
     assert.throws(() => prepareRestartLocalCells('test-restart', () => unitStatus('loaded', 'failed')),
         {code: 'CELLS_LOCAL_NOT_ACTIVE', message: /^cells\.local\.start:/});
+});
+
+test('httpd starts the independent gateway once and checks readiness', () => {
+    const gateway = 'nestos-agentcore-gateway.service';
+    const status = active => unitStatus('loaded', active) + 'ExecStart={ path=/opt/agentgw ; argv[]=/opt/agentgw }';
+    for (const initial of ['active', 'inactive', 'failed', 'activating']) {
+        const calls = [];
+        prepareAgentGateway('test-agentgw', (...call) => {
+            calls.push(call);
+            return calls.length === 1 ? status(initial) : status('active');
+        });
+        assert.equal(calls.length, initial === 'active' ? 1 : 3);
+        if (calls.length > 1) assert.deepEqual(calls[1], ['systemctl', ['start', gateway], true]);
+    }
+    prepareAgentGateway('no-unit', (_, args) => {
+        assert.equal(args[0], 'show');
+        return unitStatus('not-found', 'inactive');
+    });
+    assert.throws(() => prepareAgentGateway('pending', () => status('failed')), {code: 'AGENTGW_NOT_READY'});
+    assert.throws(() => prepareAgentGateway('legacy', () => unitStatus('loaded', 'active') +
+        'ExecStart={ path=/opt/cells ; argv[]=/opt/cells }'), {code: 'AGENTGW_UNIT_MIGRATION_REQUIRED'});
 });
