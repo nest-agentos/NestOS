@@ -34,7 +34,15 @@
 .book-options{position:relative}
 .book-options>summary{padding:6px 10px;border:1px solid #8885;border-radius:7px;background:var(--bg-secondary,#8881);list-style:none}
 .book-options>div{position:absolute;inset-inline-end:0;top:calc(100% + 4px);z-index:12;min-width:220px;display:flex;flex-direction:column;gap:8px;padding:12px;border:1px solid #8885;border-radius:10px;background:var(--bg-primary,white);box-shadow:0 8px 24px #0002}
-.book-more-fields,.book-split-tools{margin:8px 0;padding:8px 10px;border:1px solid #8883;border-radius:8px}
+.book-more-fields{margin:8px 0;padding:8px 10px;border:1px solid #8883;border-radius:8px}
+.book-split-tools{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none;margin:6px 0;padding:6px 8px;border:1px solid #8883;border-radius:8px}
+.book-split-tools::-webkit-scrollbar{display:none}
+.book-split-tools button{white-space:nowrap;flex:0 0 auto;font-size:12px;padding:4px 8px}
+.book-card-preview{margin:6px 0;padding:10px 12px;border:1px solid #8884;border-radius:8px;background:var(--bg-primary,white);max-height:32dvh;overflow:auto}
+.book-card-preview .document-conversion__review{height:auto;min-height:0}
+.book-card-preview .document-conversion__render{height:auto;border:none;padding:0;overflow:visible}
+.book-card-preview .document-conversion__switches{display:none}
+.book-markdown .document-conversion__review{flex:1;min-height:46dvh}
 .book-more-fields>summary{font-size:13px;color:var(--text-secondary,#666)}
 .book-crop-picker{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;margin:6px 0;border:1px solid #4353bd66;border-radius:8px;background:#4353bd14}
 .book-crop-picker[hidden]{display:none}

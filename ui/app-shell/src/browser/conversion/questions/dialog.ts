@@ -9,6 +9,7 @@ import {missingFigure,paperRole,readPaper} from './paper';
 import {BookWriter,type Assets} from './save';
 import {filterImage} from '../color-filter';
 import {Originals} from './preview';
+import {Proofreader} from '../proofreader';
 import {outputName} from '../files';
 import './book.css';
 
@@ -77,10 +78,12 @@ class Book {
     private moreOpen=false;
     private area=el('div');
     private mdView=el('section');
-    private mdInput=el('textarea');
+    private mdProof:Proofreader;
+    private cardProof:Proofreader;
     private mdToggle=btn('',()=>this.toggleMarkdown());
     private mdMode=false;
     private mdEdited=false;
+    private mdValue='';
     private operationId=randomUUID();
     private pending=new Map<string,{draftId:string;operationId:string}>();
     private get row(){return this.rows[this.index]!;}
@@ -88,6 +91,11 @@ class Book {
         this.metadata={...input.metadata,type:'mistake-book'};
         this.orig=new Originals(this.life.signal,this.asset,input.image);
         this.orig.monochrome=!!input.monochrome;
+        this.cardProof=new Proofreader(this.life.signal,this.operationId,this.asset,()=>{});
+        this.cardProof.locked=true;
+        this.mdProof=new Proofreader(this.life.signal,this.operationId,this.asset,(_,text)=>{
+            this.mdValue=text;this.mdEdited=true;this.dirty=true;this.refresh();
+        });
         this.writer=new BookWriter(host.fs,input.sources,this.asset,this.life.signal);
         this.role=paperRole(input.sheets[0]?.name??host.path,input.sheets);
         this.rows=this.parseRows();
@@ -145,12 +153,10 @@ class Book {
         this.mdView.className='book-markdown';this.mdView.hidden=true;
         const mdBar=el('div');mdBar.className='book-markdown-bar';
         mdBar.append(el('small',t('convert.cards.fullMarkdownHint')),btn(t('convert.cards.syncFromCards'),()=>{
-            this.mdInput.value=this.buildFullMarkdown();this.mdEdited=false;this.dirty=true;
+            this.mdValue=this.buildFullMarkdown();this.mdEdited=false;this.dirty=true;
+            this.mdProof.show(new Map([[1,this.mdValue]]));this.mdProof.select(1);
         }));
-        this.mdInput.className='book-markdown-editor';
-        this.mdInput.setAttribute('aria-label',t('convert.cards.fullMarkdown'));
-        this.mdInput.oninput=()=>{this.mdEdited=true;this.dirty=true;this.refresh();};
-        this.mdView.append(mdBar,this.mdInput);
+        this.mdView.append(mdBar,this.mdProof.panel);
         this.controls.append(top,area,this.mdView);
         bottom.append(this.status,btn(t('convert.cancel'),close),this.save);
         this.root.append(this.controls,bottom);document.body.append(this.root);this.root.showModal();
@@ -227,7 +233,10 @@ class Book {
     }
     private toggleMarkdown(){
         this.mdMode=!this.mdMode;
-        if(this.mdMode&&!this.mdEdited)this.mdInput.value=this.buildFullMarkdown();
+        if(this.mdMode){
+            if(!this.mdEdited)this.mdValue=this.buildFullMarkdown();
+            this.mdProof.show(new Map([[1,this.mdValue]]));this.mdProof.select(1);
+        }
         this.area.hidden=this.mdMode;
         this.mdView.hidden=!this.mdMode;
         this.mdToggle.setAttribute('aria-pressed',String(this.mdMode));
@@ -240,7 +249,7 @@ class Book {
         while(this.list.children.length>this.rows.length)this.list.lastElementChild!.remove();
         this.rows.forEach((row,i)=>this.updateItem(row,i,repeated.has(Number(row.number))));
         const count=this.rows.filter(r=>r.selected).length;
-        const canSave=this.mdEdited?Boolean(this.mdInput.value.trim()):count>0;
+        const canSave=this.mdEdited?Boolean(this.mdValue.trim()):count>0;
         this.save.textContent=this.mdEdited?t('convert.saveFile'):t('convert.saveFile')+' ('+count+')';
         this.save.disabled=this.busy||!canSave;
     }
@@ -276,7 +285,10 @@ class Book {
         if(!this.input.image&&/\.pdf$/i.test(this.input.sheets[0]!.name))this.form.append(this.originalPage());
         if(missingFigure(row))this.form.append(el('small',t('convert.cards.missingFigure')));
         if(row.inferred)this.form.append(el('small',t('convert.cards.inferred')));
-        if(row.uncertain)this.form.append(el('small',t('convert.cards.hand')));
+        const previewBox=el('div');previewBox.className='book-card-preview';
+        previewBox.append(this.cardProof.panel);
+        this.cardProof.show(new Map([[row.page,row.question]]));this.cardProof.select(row.page);
+        this.form.append(previewBox);
         for(const key of PRIMARY_FIELDS)this.addField(row,key,this.form);
         this.form.append(this.extraFields(row));
         if(this.host.generation)this.form.append(this.ai(row,this.host.generation));
@@ -300,11 +312,25 @@ class Book {
     private addField(row:Draft,key:StudyField,target:HTMLElement){
         const input=el('textarea');input.value=row[key];input.rows=key==='question'?5:key==='explanation'?3:2;
         input.dataset.field=key;
-        input.oninput=()=>{row[key]=input.value;this.dirty=true;if(key==='question')this.refresh();};
+        input.oninput=()=>{
+            row[key]=input.value;this.dirty=true;
+            if(key==='question'){
+                this.cardProof.show(new Map([[row.page,row.question]]));this.cardProof.select(row.page);
+                this.refresh();
+            }
+        };
         const prop=studyProperties.find(k=>k===key);
         if(prop){input.placeholder=this.metadata[prop]??'';input.rows=1;}
-        target.append(field(t(`convert.cards.${key}`),input));
-        if(key!=='question')return;
+        if(key==='question'){
+            const wrap=el('label');
+            input.setAttribute('aria-label',t('convert.cards.question'));
+            input.placeholder=t('convert.cards.question');
+            wrap.append(input);
+            target.append(wrap);
+        }else{
+            target.append(field(t(`convert.cards.${key}`),input));
+            return;
+        }
         const bar=el('div');bar.className='book-split-tools';
         bar.setAttribute('role','group');
         bar.setAttribute('aria-label',t('convert.cards.splitTools'));
@@ -350,7 +376,7 @@ class Book {
     }
     private async persist(){
         const path=this.input.sources[0]!.path;
-        const customBody=this.mdEdited&&!this.each?this.mdInput.value:undefined;
+        const customBody=this.mdEdited&&!this.each?this.mdValue:undefined;
         const saved=await this.writer.save({metadata:this.metadata,rows:this.rows,cloze:this.cloze,each:this.each,title:this.title.value,path,customBody});
         try{await this.host.open(saved);this.close();this.input.done?.();}
         catch{this.status.textContent=t('convert.saved');}
