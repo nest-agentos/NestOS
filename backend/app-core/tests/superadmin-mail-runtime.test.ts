@@ -338,3 +338,25 @@ it('withholds the Gmail mutation for a message that changed after preview',async
         expect(fixture.trashed).toEqual(['mail1']);
     } finally {await run.close();}
 },20000);
+
+it('reads the latest local messages without touching a revoked Gmail connection',async()=>{
+    const accessToken=vi.fn(async()=>{throw new Error('TOOL_AUTH_REAUTHORIZE_REQUIRED');});
+    const access={snapshot:async()=>({types:[],connections:[{id:'one',type:'google-mail',name:'Test'}]}),
+        accessToken,resolve:vi.fn()};
+    const run=await textRuntime(false,access as never),fixture=fiftyMailFixture();
+    try {
+        const files=await run.runtime.vfs.openFileSystem(workspaceRoot('emails'));
+        for(let i=0;i<51;i++) await files.driver.createFile({parentPath:'/source',name:i+'.email',recursive:true,
+            content:'From: test@example.org\nDate: '+new Date(Date.UTC(2026,0,i+1)).toUTCString()+'\nSubject: Shared\n\nLocal '+i});
+        const {sessionId}=await run.runtime.superadmin!.createSessionDraft({title:'Local'});
+        await run.runtime.commandBus.execute(SessionCommand.Bind,{sessionId});
+        const selected=await managedTurn(run,fixture,sessionId,1,'mail_search',{limit:50});
+        expect(selected).toMatchObject({selected:50,selectionComplete:true});
+        const result=await managedTurn(run,fixture,sessionId,2,'collection_read',
+            {collectionId:selected.collectionId,mode:'full',offset:0,limit:1});
+        expect(result).toMatchObject({read:1,failed:0});
+        expect(JSON.stringify(result)).toContain('Local 50');
+        expect(accessToken).not.toHaveBeenCalled();
+        expect(fixture.counts.lists).toBe(0);
+    } finally {await run.close();}
+},30000);

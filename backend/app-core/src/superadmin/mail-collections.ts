@@ -3,7 +3,7 @@ import {sha256HexSync, t} from '@nestos/common';
 import {KernelErrorCode} from '@nestos/durable-kernel';
 import type {FileSystemsPort} from '@nestos/app-contracts/services';
 import type {MailArchive} from '@nestos/mail';
-import type {MailQuery} from '@nestos/mail/contracts';
+import type {MailQuery, MailSelectedMessage} from '@nestos/mail/contracts';
 import {attachments, executeMail, failure, google, googleBody, listGmail, load, operation, supported,
     type Archive, type Filter, type Header, type Scope} from '@nestos/mail-tools';
 import {withMailArchive} from '../host/mail-view';
@@ -35,6 +35,13 @@ async function localSelection(archive: MailArchive, filter: Filter, signal: Abor
     if (filter.query || filter.threadId) throw failure('MAIL_ARGUMENT_INVALID');
     const {sender,subject,view} = filter;
     const query: MailQuery = {...prepareQuery(filter, Date.now()).query, sender, subject, view: view ?? 'all', limit: 50};
+    if (filter.limit && filter.limit <= 50 && query.view === 'all' && !sender && !subject && !filter.search) {
+        const {sourceId, fromDate, toDate} = query;
+        const page = await archive.selectMessages({sourceId, fromDate, toDate, limit: filter.limit});
+        signal.throwIfAborted();
+        if (!page.sourceFound) throw failure('MAIL_SOURCE_NOT_FOUND');
+        return localPage(page.messages, page.revision, page.warnings);
+    }
     const first = await archive.queryMail(query);
     if (filter.sourceId && !first.sources.some(source => source.id === filter.sourceId)) throw failure('MAIL_SOURCE_NOT_FOUND');
     if (first.revision === undefined) throw failure("MAIL_QUERY_STALE");
@@ -48,8 +55,12 @@ async function localSelection(archive: MailArchive, filter: Filter, signal: Abor
     }
     const selected = await archive.inspectEvidence({...query, revision:first.revision}, threads.map(t => t.id), 1000);
     if (selected.count !== first.messageCount || selected.messages.length !== selected.count) throw failure('MAIL_QUERY_STALE');
-    return {total: selected.count, revision: first.revision, warnings: first.warnings.slice(0,8),
-        items: selected.messages.map(m => ({id:sha256HexSync(m.id), revision:m.version, threadId:m.threadId, sourceId:m.sourceId,
+    return localPage(selected.messages, first.revision, first.warnings);
+}
+
+function localPage(messages: MailSelectedMessage[], revision: number, warnings: string[]) {
+    return {total: messages.length, revision, warnings: warnings.slice(0,8),
+        items: messages.map(m => ({id:sha256HexSync(m.id), revision:m.version, threadId:m.threadId, sourceId:m.sourceId,
             subject:m.subject.slice(0,240), from:m.from.slice(0,320), date:m.date, url:'#/emails/'+encodeURIComponent(m.threadId)}))};
 }
 

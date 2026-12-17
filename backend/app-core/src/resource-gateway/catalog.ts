@@ -22,9 +22,9 @@ const archiving = ['mail.archive.propose','session.archive.propose','swarm.archi
 const proposals = [...deletion,...archiving];
 const archivePaths = 'Use /mail/collections/{collectionId}, /sessions/{id} or /swarms/{id}.json. Requires human confirmation.';
 const tools = [
-    tool('fs_list','List authorized projections. Start at /. List /mail to discover connections. On /sessions and /swarms use view for active, archived or all.',page,['path']),
+    tool('fs_list','List authorized projections. Start at /. List /mail only for requested account discovery. On /sessions and /swarms use view for active, archived or all.',page,['path']),
     tool('fs_stat','Inspect projected metadata.',{path},['path']),
-    tool('fs_query','Query a projection. /mail requires operationId and freezes up to 50 messages. Use connection for Gmail, omit for local. Reuse operationId for replay. Filter /mail, /sessions or /swarms by view.',
+    tool('fs_query','Query a projection. /mail requires operationId and freezes up to 50 messages. Default to local mail. For latest messages pass limit only with path and operationId. Use connection only for explicit online Gmail requests. Reuse operationId for replay. Filter /mail, /sessions or /swarms by view.',
         {...page,...select},['path']),
     tool('fs_read','Read a resource. For mail use /mail/collections/{collectionId}/{index}/body.',{path,cursor:string(128)},['path']),
     tool('fs_read_many','Read up to four previews from a mail selection.',
