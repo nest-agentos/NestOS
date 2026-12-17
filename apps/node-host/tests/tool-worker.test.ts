@@ -15,6 +15,13 @@ async function fixture() {
     const module = path.join(root, 'tool.mjs');
     await writeFile(module, `export function createTools(){return [{name:'worker-probe',version:'1',async call(args,ctx){
       if(args.mode==='busy'){await ctx.onProgress({message:'started',output:String(process.pid)});while(true){}}
+      if(args.mode==='slot'){
+        const slot=await ctx.acquireServer('example.test');
+        await ctx.releaseServer({next:1234,failures:0});
+        const value=await ctx.vfs.readCollectionCheckpoint();
+        await ctx.vfs.saveCollectionCheckpoint(value+'!',{processed:1});
+        return {data:slot.next};
+      }
       if(args.mode==='crash')process.exit(7);
       const text=await ctx.vfs.readFile('/file');await ctx.vfs.writeFile('/result',text+'!');
       return {data:{pid:process.pid,text,identity:ctx.executionIdentity}};
@@ -62,3 +69,14 @@ it('reaps a spinning business worker when its owning host crashes', async () => 
     owner.kill('SIGKILL'); await exited;
     await expect.poll(() => {try {process.kill(pid, 0); return false;} catch {return true;}}, {timeout: 5000}).toBe(true);
 }, 10000);
+
+it('shares server cooldown across worker processes and forwards authorized checkpoints', async () => {
+    const f = await fixture();
+    let cursor = 'progress';
+    f.context.vfs!.readCollectionCheckpoint = async () => cursor;
+    f.context.vfs!.saveCollectionCheckpoint = async value => {cursor = value;};
+    const run = () => runToolProcess(f.options, {name:'worker-probe'}, 'invoke', {mode:'slot'}, f.context);
+    expect(await run()).toEqual({data:0});
+    expect(await run()).toEqual({data:1234});
+    expect(cursor).toBe('progress!!');
+});

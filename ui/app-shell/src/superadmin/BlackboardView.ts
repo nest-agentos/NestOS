@@ -1,3 +1,4 @@
+import './superadmin.css';
 import {createModuleLogger, escapeHTML, randomUUID, t} from '@nestos/common';
 import type {
     BlackboardItemPreview,
@@ -102,7 +103,7 @@ function matchesFilter(item: SuperadminBlackboardItem, query: string): boolean {
 
 function renderItemRow(item: SuperadminBlackboardItem, checked: boolean, pinned: boolean, liveStatus?: string): string {
     const id = escapeHTML(item.id);
-    const status = liveStatus ?? item.status;
+    const status = liveStatus ? t(`superadmin.confirm.status.${liveStatus}` as Parameters<typeof t>[0]) : item.status;
     const time = item.timestamp ? new Date(item.timestamp).toLocaleString() : '';
     const meta = [item.subtitle, item.source, time].filter(Boolean).join(' · ');
     return `<li class="superadmin__blackboard-item" data-bb-item="${id}" data-selected="${checked}"${liveStatus ? ` data-op-status="${escapeHTML(liveStatus)}"` : ''}>
@@ -138,11 +139,13 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
     let busy = false;
     let closed = false;
     let revision = 0;
-    let feedback: {text: string; error?: boolean} | undefined;
+    let feedback: {text: string; error?: boolean; requestId?: string} | undefined;
     const selectedByTab = new Map<string, Set<string>>();
     const mdTasksByTab = new Map<string, Set<number>>();
     const pinnedMap = new Map<string, PreviewModalItem>();
     const liveStatuses = new Map<string, string>();
+    const proposedRows = new Map<string, {datasetId:string; itemId:string}>();
+    const rowKey = (datasetId:string,itemId:string) => JSON.stringify([datasetId,itemId]);
 
     const visible = () => !closed && !document.hidden && !host.hidden && !host.inert && (options.isActive?.() ?? true);
 
@@ -274,6 +277,27 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         return activeTab === PINNED_TAB ? undefined : snapshot?.datasets.find(ds => ds.id === activeTab);
     }
 
+    function clearSelection(datasetId:string, itemId:string) {
+        const changed = selectionFor(datasetId).delete(itemId);
+        return (pinnedMap.get(itemId)?.datasetId === datasetId && selectionFor(PINNED_TAB).delete(itemId)) || changed;
+    }
+
+    function updateStatus(seen: Set<string>, key: string, status: string): boolean {
+        if (seen.has(key)) return false;
+        seen.add(key);
+        if (liveStatuses.get(key) === status) return false;
+        liveStatuses.set(key, status);
+        return true;
+    }
+
+    function clearMatchingSelection(key: string) {
+        for (const ds of snapshot?.datasets ?? []) {
+            for (const entry of ds.items) {
+                if (entry.ref && refKey(entry.ref) === key) clearSelection(ds.id, entry.id);
+            }
+        }
+    }
+
     function currentEntries(): PreviewModalItem[] {
         if (activeTab === PINNED_TAB) return [...pinnedMap.values()];
         const ds = currentDataset();
@@ -370,7 +394,7 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
             ? t('superadmin.blackboard.partialNotice', {total: ds.totalCount}) : '';
         const listMarkup = shown.length
             ? `<ul class="superadmin__blackboard-list">${shown.map(entry => {
-                const status = entry.item.ref ? liveStatuses.get(refKey(entry.item.ref)) : undefined;
+                const status = liveStatuses.get(entry.item.ref ? refKey(entry.item.ref) : rowKey(entry.datasetId,entry.item.id));
                 return renderItemRow(entry.item, sel.has(entry.item.id), pinnedMap.has(entry.item.id), status);
             }).join('')}</ul>`
             : `<div class="superadmin__blackboard-empty">${escapeHTML(t(activeTab === PINNED_TAB ? 'superadmin.blackboard.pinnedEmpty' : 'superadmin.blackboard.empty'))}</div>`;
@@ -431,8 +455,13 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
             const record = await options.port.proposeBlackboardAction({
                 sessionId: options.sessionId, branch: options.branch, datasetId, action, itemIds,
             });
+            if (closed) return;
+            // The host freezes the selected collection in request order. Receipts use operation IDs.
+            if (record.items.length === itemIds.length && record.action === action && record.sessionId === options.sessionId) {
+                record.items.forEach((item,i) => proposedRows.set(item.operationId,{datasetId,itemId:itemIds[i]}));
+            }
+            feedback = {text: t('superadmin.blackboard.actionProposed'), requestId: record.requestId};
             options.onProposed?.(record);
-            feedback = {text: t('superadmin.blackboard.actionProposed')};
             log.info('blackboard.action', {
                 operation: 'superadmin.blackboard.propose', operationId, sessionId: options.sessionId,
                 action, count: itemIds.length, requestId: record.requestId,
@@ -650,18 +679,25 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         },
         syncConfirmations(records: readonly PendingConfirmationRecord[]) {
             let changed = false;
+            const seen = new Set<string>();
             for (const record of records) {
+                if (feedback?.requestId === record.requestId && record.status !== 'pending') {
+                    feedback = undefined;
+                    changed = true;
+                }
                 if (record.status !== 'confirmed') continue;
-                for (const item of record.items) {
-                    const key = refKey(item.target);
-                    const nextStatus = item.status === 'pending' && record.receipt?.status === 'executing' ? 'executing' : item.status;
-                    if (liveStatuses.get(key) !== nextStatus) {liveStatuses.set(key, nextStatus); changed = true;}
-                    if (nextStatus === 'succeeded') {
-                        for (const ds of snapshot?.datasets ?? []) {
-                            const match = ds.items.find(row => row.ref && refKey(row.ref) === key);
-                            if (match && selectionFor(ds.id).delete(match.id)) changed = true;
-                        }
+                for (const item of record.receipt?.items ?? record.items) {
+                    const status = item.status === 'pending' && (!record.receipt || record.receipt.status === 'executing')
+                        ? 'executing' : item.status;
+                    const row = proposedRows.get(item.operationId);
+                    if (row && updateStatus(seen, rowKey(row.datasetId, row.itemId), status)) {
+                        changed = true;
+                        if (status === 'succeeded') clearSelection(row.datasetId, row.itemId);
                     }
+                    const key = refKey(item.target);
+                    if (!updateStatus(seen, key, status)) continue;
+                    changed = true;
+                    if (status === 'succeeded') clearMatchingSelection(key);
                 }
             }
             if (changed && !closed && !root.hidden) {render(); previewModal.refreshMeta();}

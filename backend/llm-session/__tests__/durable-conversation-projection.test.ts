@@ -43,10 +43,11 @@ describe('DurableConversationProjection', () => {
         const engine = { getManifest: async () => { reads++; return manifest; } } as unknown as ISessionRepository;
         const projection = new DurableConversationProjection(engine);
         // A bind passes the manifest it just loaded, so the projection must not re-read it.
-        await projection.sync(session, '/chat/session.chat', undefined, manifest);
+        expect(await projection.syncAndReadBranch(session, '/chat/session.chat', undefined, manifest)).toBe('main');
         expect(reads).toBe(0);
         // Event-driven syncs have no fresh manifest and must read the current one.
-        await projection.sync(session, '/chat/session.chat');
+        manifest = {...manifest, currentBranch: 'review', branches: {main: null, review: null}};
+        expect(await projection.syncAndReadBranch(session, '/chat/session.chat')).toBe('review');
         expect(reads).toBe(1);
     });
 

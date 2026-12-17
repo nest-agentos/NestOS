@@ -6,13 +6,19 @@ const MANIFEST_KEY = 'conversation/manifest';
 export const RUNTIME_KEY = 'conversation/runtime';
 
 export class DurableConversationProjection {
-    private readonly tails = new Map<string, Promise<void>>();
+    private readonly tails = new Map<string, Promise<string>>();
 
     constructor(private readonly engine: ISessionRepository) {}
 
     /** `manifest` lets a caller that just read it (a bind) skip re-reading the Session record. */
     sync(handle: SessionHandle, sessionId: string, runtime?: SessionRuntime,
         manifest?: ConversationManifest): Promise<void> {
+        return this.syncAndReadBranch(handle, sessionId, runtime, manifest).then(() => {});
+    }
+
+    /** Return the branch of the exact manifest used by this serialized projection. */
+    syncAndReadBranch(handle: SessionHandle, sessionId: string, runtime?: SessionRuntime,
+        manifest?: ConversationManifest): Promise<string> {
         const previous = this.tails.get(handle.id) ?? Promise.resolve();
         const current = previous.catch(() => {}).then(() => this.syncNow(handle, sessionId, runtime, manifest));
         this.tails.set(handle.id, current);
@@ -22,13 +28,14 @@ export class DurableConversationProjection {
     }
 
     private async syncNow(handle: SessionHandle, sessionId: string, runtime?: SessionRuntime,
-        loaded?: ConversationManifest): Promise<void> {
+        loaded?: ConversationManifest): Promise<string> {
         const manifest = loaded ?? await this.engine.getManifest(sessionId);
         // One snapshot for both keys: each getShared otherwise opens its own transaction, and the
         // sync runs per settle during a bind.
         const current = await readShared(handle, runtime ? [MANIFEST_KEY, RUNTIME_KEY] : [MANIFEST_KEY]);
         await syncValue(handle, MANIFEST_KEY, manifest as unknown as JsonValue, current[MANIFEST_KEY]);
         if (runtime) await syncValue(handle, RUNTIME_KEY, runtimeValue(runtime), current[RUNTIME_KEY]);
+        return manifest.currentBranch;
     }
 }
 

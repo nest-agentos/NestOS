@@ -18,6 +18,7 @@
       "default": "./src/startup.ts"
     },
     "./style.css": "./src/styles/index.css",
+    "./session-editor": "./src/session-editor.ts",
     "./chat": {
       "types": "./src/chat.ts",
       "import": "./src/chat.ts",
@@ -61,6 +62,10 @@
         "import": "./dist/startup.js"
       },
       "./style.css": "./dist/style.css",
+      "./session-editor": {
+        "types": "./dist/session-editor.d.ts",
+        "import": "./dist/session-editor.js"
+      },
       "./chat": {
         "types": "./dist/chat.d.ts",
         "import": "./dist/chat.js"

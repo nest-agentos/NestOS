@@ -1,3 +1,4 @@
+import '@nestos/digital-twin-ui/style.css';
 import {t} from '@nestos/common';
 import type {ApplicationBackend, ApplicationServices} from '@nestos/app-contracts/services';
 import {TwinWorkbench, type TwinWorkbenchHost, type TwinWorkbenchOptions} from '@nestos/digital-twin-ui';

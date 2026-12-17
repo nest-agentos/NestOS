@@ -70,7 +70,7 @@ function planCard(snapshot: TwinSnapshot, plan: TwinDataRecord<TwinScanPlan>, ta
     const next = snapshot.scans.schedules.find(schedule => schedule.planId === plan.id)?.nextAt ?? 0;
     const query = [plan.data.name, plan.data.focus, ...(plan.data.rules?.include ?? []), ...(plan.data.rules?.exclude ?? []), ...plan.data.kinds].join(' ').toLocaleLowerCase();
     return `<article class="twin__card" data-scan-row="${escapeAttr(plan.id)}" data-scan-text="${escapeAttr(query)}" data-scan-enabled="${plan.data.enabled}"><header class="twin__section-header"><h3>${escapeHTML(plan.data.name)}</h3>
-        <span class="twin__badge">${escapeHTML(label(plan.data.enabled ? 'ruleEnabled' : 'disabled'))} · ${escapeHTML(label('scannerTrigger.' + plan.data.trigger))}${['interval', 'changes'].includes(plan.data.trigger) ? ' · ' + plan.data.intervalMinutes + ' ' + escapeHTML(label('minutes')) : ''}</span></header>
+        <span class="twin__badge">${escapeHTML(label(plan.data.enabled ? 'ruleEnabled' : 'disabled'))} · ${escapeHTML(label('scannerTrigger.' + plan.data.trigger))}${['interval', 'changes'].includes(plan.data.trigger) ? ' · ' + plan.data.intervalMinutes + ' ' + escapeHTML(label('minutes')) : ''}${plan.data.anchorMinuteUtc === undefined ? '' : ' · '+anchorTime(plan.data.anchorMinuteUtc)+' UTC'}</span></header>
         ${!plan.data.executor ? `<p>${escapeHTML(plan.data.focus || label('allTopics'))}</p>` : ''}
         ${plan.data.executor ? `<p>${escapeHTML(plan.data.executor.target.kind)} · ${escapeHTML(plan.data.executor.target.id)} · ${escapeHTML(plan.data.executor.target.version)}</p>` : ''}
         <p>${escapeHTML(label('operation.' + (plan.data.mode === 'collect' ? 'collect' : 'analyze')))}</p>
@@ -115,7 +115,8 @@ function triggerFields(data: TwinScanPlan | undefined, trigger: 'manual' | 'inte
     return `<fieldset class="twin__step"><legend>${escapeHTML(label('scannerStepTrigger'))}</legend>
         ${select('trigger', ['manual', 'interval', 'changes', 'event'].map(id => ({id, name: label('scannerTrigger.' + id)})), data?.trigger ?? trigger)}
         <p class="twin__help">${escapeHTML(label('scannerTriggerHelp'))}</p>
-        <div data-scanner-interval>${input('intervalMinutes', 'scanInterval', String(data?.intervalMinutes ?? 30), 'number')}</div>
+        <div data-scanner-interval>${input('intervalMinutes', 'scanInterval', String(data?.intervalMinutes ?? 30), 'number')}
+        <label>${escapeHTML(label('scanAnchor'))}<input name="anchorUtc" type="time" value="${anchorTime(data?.anchorMinuteUtc)}"></label></div>
         ${check('enabled', 'on', label('enabled'), data?.enabled ?? true)}</fieldset>`;
 }
 function scheduleFields(data?: TwinScanPlan): string {
@@ -156,5 +157,9 @@ function collectionSessionLink(run: TwinScanRun, id: string, selected?: string):
     return `<a href="${escapeAttr(href)}">${escapeHTML(label('collectionSession'))}</a>`;
 }
 const date = (value: number, enabled = true) => value && enabled ? escapeHTML(formatDateTime(new Date(value))) : escapeHTML(label('scanNotScheduled'));
+function anchorTime(minutes?: number) {
+    return minutes === undefined ? '' : new Date(minutes * 60000).toISOString().slice(11, 16);
+}
+
 const input = (name: string, title: string, value: string, type = 'text') => `<label>${escapeHTML(label(title))}<input name="${name}" type="${type}" value="${escapeAttr(value)}" required${type === 'number' ? ' min="1" max="10080" step="1"' : ' maxlength="200"'}></label>`;
 const check = (name: string, value: string, title: string, checked: boolean) => `<label><input type="checkbox" name="${name}" value="${escapeAttr(value)}"${checked ? ' checked' : ''}>${escapeHTML(title)}</label>`;

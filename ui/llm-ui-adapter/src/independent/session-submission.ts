@@ -4,7 +4,6 @@ import {isTargetRef} from '@nestos/llm-flow/contracts';
 import type {IAgentConfigService} from '@nestos/kernel-adapters/contracts';
 import type {ICommandBus, RootCallTarget, SubmissionRequest} from '@nestos/llm-session/contracts';
 import type {ChatSubmission} from '@nestos/llm-ui';
-import {prepareAgentFlow, prepareCallTarget} from '../flows/agent-flow';
 import {buildExecutorOptions} from '../shell/AgentProvider';
 import {AssetService} from '../services/AssetService';
 import type {IFileSystem} from '@nestos/vfs-core';
@@ -26,6 +25,8 @@ export async function prepareSessionChatRequest(options: {
     if (/^\/run(?:\s|$)/.test(draft.text) && choice.target.kind !== 'flow' && !choice.input)
         throw new Error('Select a Flow before using /run');
     if (choice.input || choice.target.kind === 'flow') {
+        const {prepareAgentFlow, prepareCallTarget} = await import('../flows/agent-flow');
+        signal.throwIfAborted();
         const agent = choice.target.kind === 'agent' ? (await buildExecutorOptions(agents)).find(agent => agent.id === choice.target.id) : undefined;
         const prepared = choice.target.kind === 'flow' ? await prepareCallTarget(commands, choice, signal, draft)
             : agent ? await prepareAgentFlow(commands, agent, signal, draft) : null;
@@ -35,7 +36,8 @@ export async function prepareSessionChatRequest(options: {
         return {...request, source: {kind: 'arguments', value: flowParameters}, presentation: {text: draft.text},
             attachments: [], overrides: {...request.overrides, ...overrides}};
     }
-    const attachments = (await new AssetService(options.assets).prepareUpload(draft.files, request.submission!.id)).files;
+    const attachments = draft.files.length
+        ? (await new AssetService(options.assets).prepareUpload(draft.files, request.submission!.id)).files : [];
     signal.throwIfAborted();
     return {...request, attachments, source: {kind: 'composer', text: draft.text, attachments: [], values: {}}};
 }

@@ -53,7 +53,7 @@ export interface SuperadminConfirmationDeps {
     sessions?: Pick<ISessionRepository, 'getManifest'>;
     checkSource?(sessionId:string,branch:string):Promise<void>;
     stopSession?: (id: string) => Promise<void>;
-    onChanged?: (kind: 'confirmation', resourceId: string) => void;
+    onChanged?: (kind: 'confirmation', resourceId: string, proposal?: PendingConfirmationRecord) => void;
     onArchiveChanged?: (operationId: string, stage: 'admitted' | 'settled') => Promise<void>;
 }
 
@@ -324,7 +324,7 @@ export class SuperadminConfirmationService {
                 itemOperationIds: items.map(item => item.operationId),
             });
         }
-        this.deps.onChanged?.('confirmation', requestId);
+        this.deps.onChanged?.('confirmation', requestId, record);
         return record;
     }
 

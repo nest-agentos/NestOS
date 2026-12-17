@@ -4,7 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { FSError } from '@nestos/vfs-core';
 import { RemoteConnectionUnavailableError } from '@nestos/app-core';
 import { t } from '@nestos/common';
-import {projectConversationEntryPath, projectConversationsPath} from '@nestos/app-contracts';
+import {SUPERADMIN_PROJECT_PATH, SUPERADMIN_SESSIONS_FOLDER} from '@nestos/app-contracts/superadmin';
+import {folderBrowserPath, projectConversationEntryPath, projectConversationsPath} from '@nestos/app-contracts';
 import { createVFSUI } from '@nestos/vfs-ui';
 vi.mock('@nestos/vfs-ui', async (importOriginal) => ({ ...(await importOriginal<typeof import('@nestos/vfs-ui')>()),
     filterGitignoredFiles: async (_fs: unknown, _path: string, nodes: unknown[]) => nodes,
@@ -286,7 +287,7 @@ it('keeps cleanup failures visible and permits retrying reset', async () => {
 
 it('releases a deleted active Session and replaces its stale route', async () => {
     const f = setup(); await f.workbench.start(); await f.workbench.openResource('s');
-    f.repository.getManifest.mockRejectedValueOnce(Object.assign(new Error('Session missing'), { code: 'ENOENT' }));
+    f.repository.getManifest.mockRejectedValue(Object.assign(new Error('Session missing'), { code: 'ENOENT' }));
     f.changed();
     try {
         await vi.waitFor(() => expect(f.workbench.getActiveResourceId()).toBeNull());
@@ -297,11 +298,10 @@ it('releases a deleted active Session and replaces its stale route', async () =>
 
 it('retains the active Session when reading its manifest fails without proving deletion', async () => {
     const f = setup(); await f.workbench.start(); await f.workbench.openResource('s');
-    const calls = f.repository.getManifest.mock.calls.length;
-    f.repository.getManifest.mockRejectedValueOnce(Object.assign(new Error('Storage unavailable'), { code: 'EIO' }));
+    f.repository.getManifest.mockRejectedValue(Object.assign(new Error('Storage unavailable'), { code: 'EIO' }));
     f.changed();
     try {
-        await vi.waitFor(() => expect(f.repository.getManifest.mock.calls.length).toBeGreaterThan(calls));
+        await (f.workbench as any).viewRefresh.settle();
         expect(f.workbench.getActiveResourceId()).toBe('s?branch=main');
         expect(f.destroy).not.toHaveBeenCalled(); expect(f.release).not.toHaveBeenCalled();
     } finally { await f.workbench.destroy(); }
@@ -311,17 +311,16 @@ it('finishes deletion reconciliation before opening a newly selected Session', a
     const f = setup(); await f.workbench.start(); await f.workbench.openResource('s');
     let rejectRead!: (error: Error) => void;
     const read = new Promise<never>((_, reject) => { rejectRead = reject; });
-    const calls = f.repository.getManifest.mock.calls.length;
-    f.repository.getManifest.mockReturnValueOnce(read);
+    const reconciliation = vi.spyOn(f.workbench as any, 'getSessionManifest').mockReturnValueOnce(read);
     f.changed();
-    await vi.waitFor(() => expect(f.repository.getManifest.mock.calls.length).toBeGreaterThan(calls));
+    await vi.waitFor(() => expect(reconciliation).toHaveBeenCalledWith('s'));
     const opening = f.workbench.openResource('next');
     rejectRead(Object.assign(new Error('Session missing'), { code: 'ENOENT' }));
     try {
         await opening;
         expect(f.workbench.getActiveResourceId()).toBe('next?branch=main');
         expect(f.destroy).toHaveBeenCalledOnce(); expect(f.release).toHaveBeenCalledOnce();
-        expect(f.onSelect).toHaveBeenLastCalledWith('next?branch=main');
+        expect(f.onSelect).toHaveBeenLastCalledWith('next?branch=main', undefined);
     } finally { await f.workbench.destroy(); }
 });
 
@@ -334,6 +333,32 @@ it('reopens the saved branch when the Session route has no branch parameter', as
     await f.workbench.openResource('s?branch=main');
     expect(f.factory.mock.calls.at(-1)?.[1].target.branch).toBe('main');
     await f.workbench.destroy();
+});
+
+it('opens a management draft without waiting for a second capability query or a separate sidebar listing', async () => {
+    const f = setup(); await f.workbench.start();
+    const w = f.workbench as any, capabilities = vi.fn(async () => ({canView: true, canOperate: true}));
+    const createSessionDraft = vi.fn(async ({sessionId}) => ({sessionId}));
+    w.management = {port: {capabilities, createSessionDraft}};
+    const refresh = w.sidebarUI.refresh = vi.fn();
+    const select = vi.spyOn(w, 'selectPath').mockResolvedValue(undefined);
+    const opening = vi.spyOn(w, 'openResource').mockImplementation(async id => {
+        await w.refreshRootAccess(); w.active = id;
+    });
+    w.navigationVisible = false;
+    try {
+        const id = await f.workbench.createResource({parentPath: folderBrowserPath(SUPERADMIN_PROJECT_PATH)});
+        expect(opening).toHaveBeenCalledOnce();
+        expect(capabilities).toHaveBeenCalledOnce();
+        expect(refresh).not.toHaveBeenCalled();
+        expect(select).toHaveBeenCalledWith(folderBrowserPath(SUPERADMIN_SESSIONS_FOLDER) + '/' + id);
+        expect(f.repository.getManifest).not.toHaveBeenCalledWith(id);
+        expect(w.navigationDirty).toBe(true);
+        capabilities.mockResolvedValueOnce({canView: false, canOperate: false});
+        await expect(w.refreshRootAccess(true)).rejects.toThrow();
+        await w.refreshRootAccess();
+        expect(capabilities).toHaveBeenCalledTimes(3);
+    } finally { await f.workbench.destroy(); }
 });
 
 it('starts the new editor while the sidebar listing is still pending', async () => {
@@ -456,4 +481,16 @@ it('routes Cells mount actions through workbench dialogs and rejects root-direct
         await expect(w.openResource('@project/demo/detach/missing')).rejects.toThrow('MOUNT_NOT_FOUND');
         expect(open).not.toHaveBeenCalled();
     } finally {await f.workbench.destroy();}
+});
+
+it('revisits a retained Session tab without a workbench manifest read', async () => {
+    const f = setup();
+    f.repository.getManifest.mockImplementation(async (id: string) => ({id, title: 'Session', folder: '/p', currentBranch: 'main'}));
+    await f.workbench.start(); await f.workbench.openResource('s?branch=main'); await f.workbench.openResource('t?branch=main');
+    f.repository.getManifest.mockClear();
+    try {
+        await f.workbench.openResource('s');
+        expect(f.repository.getManifest).not.toHaveBeenCalled();
+        expect(f.workbench.getActiveResourceId()).toBe('s?branch=main');
+    } finally { await f.workbench.destroy(); }
 });

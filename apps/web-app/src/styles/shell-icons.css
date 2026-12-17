@@ -8,8 +8,10 @@
 .fa-circle-user, .fa-user-circle { --nestos-shell-icon: url("@fortawesome/fontawesome-free/svgs/solid/circle-user.svg"); }
 .fa-comment-dots, .fa-commenting { --nestos-shell-icon: url("@fortawesome/fontawesome-free/svgs/solid/comment-dots.svg"); }
 .fa-toolbox { --nestos-shell-icon: url("@fortawesome/fontawesome-free/svgs/solid/toolbox.svg"); }
-:is(.fa, .fas, .fa-solid):is(.fa-gear, .fa-cog, .fa-lock, .fa-pen-to-square, .fa-edit, .fa-envelope, .fa-ellipsis, .fa-ellipsis-h, .fa-circle-user, .fa-user-circle, .fa-comment-dots, .fa-commenting, .fa-toolbox) { font-family: inherit; }
-:is(.fa, .fas, .fa-solid):is(.fa-gear, .fa-cog, .fa-lock, .fa-pen-to-square, .fa-edit, .fa-envelope, .fa-ellipsis, .fa-ellipsis-h, .fa-circle-user, .fa-user-circle, .fa-comment-dots, .fa-commenting, .fa-toolbox)::before {
+.fa-clipboard-list { --nestos-shell-icon: url("@fortawesome/fontawesome-free/svgs/solid/clipboard-list.svg"); }
+.fa-print { --nestos-shell-icon: url("@fortawesome/fontawesome-free/svgs/solid/print.svg"); }
+:is(.fa, .fas, .fa-solid):is(.fa-gear, .fa-cog, .fa-lock, .fa-pen-to-square, .fa-edit, .fa-envelope, .fa-ellipsis, .fa-ellipsis-h, .fa-circle-user, .fa-user-circle, .fa-comment-dots, .fa-commenting, .fa-toolbox, .fa-clipboard-list, .fa-print) { font-family: inherit; }
+:is(.fa, .fas, .fa-solid):is(.fa-gear, .fa-cog, .fa-lock, .fa-pen-to-square, .fa-edit, .fa-envelope, .fa-ellipsis, .fa-ellipsis-h, .fa-circle-user, .fa-user-circle, .fa-comment-dots, .fa-commenting, .fa-toolbox, .fa-clipboard-list, .fa-print)::before {
     content: ""; display: inline-block; width: 1em; height: 1em; background-color: currentColor;
     -webkit-mask: var(--nestos-shell-icon) center / contain no-repeat;
     mask: var(--nestos-shell-icon) center / contain no-repeat;

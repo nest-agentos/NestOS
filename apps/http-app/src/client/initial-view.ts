@@ -16,9 +16,9 @@ export function initialView(hash: string) {
         (chat && Boolean(route.resource) && editor !== 'chat') ||
         LIGHTWEIGHT_DEFERRED_SLUGS.has(route.slug) ||
         (route.slug === 'settings' && route.resource === 'terminal');
-    const deferEvents = Boolean(resourceId) || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
+    const deferEvents = Boolean(resourceId || request?.workbench.initialSessionId) || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
     const initialRead = chat ? undefined : initialReadRequest(route);
-    const deferCatalogs = isRemoteChat || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
+    const deferCatalogs = editor === 'chat' || isRemoteChat || isFileOrLightweightRoute || useAppBusPageEvents(route.slug);
     if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
     return {deferEvents, deferCatalogs, page: route.slug, initialRead, request, notesRoot: route.slug === 'notes' && !route.resource, editor: isRemoteChat ? 'native' : editor};
 }

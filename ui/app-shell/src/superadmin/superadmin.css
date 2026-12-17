@@ -1133,3 +1133,32 @@
     background: var(--surface-card, rgba(0, 0, 0, 0.02));
     flex: 0 0 auto;
 }
+
+.superadmin__confirm-dialog {
+    box-sizing: border-box;
+    width: min(42rem, 94vw);
+    max-height: 86dvh;
+    padding: 12px;
+    border: 1px solid var(--border-color, #d0d5dd);
+    border-radius: 12px;
+    background: var(--surface-card, Canvas);
+    color: inherit;
+    overflow-wrap: anywhere;
+    overscroll-behavior: contain;
+}
+
+.superadmin__confirm-dialog::backdrop {
+    background: rgba(10, 18, 32, .48);
+}
+
+.superadmin__confirm-dialog > button {
+    display: block;
+    margin: 0 0 8px auto;
+}
+
+.superadmin__confirm-dialog .superadmin__confirm-actions {
+    position: sticky;
+    bottom: 0;
+    background: var(--surface-card, Canvas);
+    padding-block: 8px;
+}

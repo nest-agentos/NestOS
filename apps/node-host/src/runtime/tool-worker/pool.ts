@@ -10,7 +10,7 @@ export class ToolWorkerPool {
         const release = await this.acquire(signal);
         try {signal?.throwIfAborted(); return await work();} finally {release();}
     }
-    private acquire(signal?: AbortSignal): Promise<() => void> {
+    acquire(signal?: AbortSignal): Promise<() => void> {
         signal?.throwIfAborted();
         if (this.active < this.limit) {this.active++; return Promise.resolve(() => this.release());}
         if (this.waiting.length >= 256) return Promise.reject(workerError('TOOL_WORKER_QUEUE_FULL'));

@@ -15,7 +15,7 @@ export interface TwinScanRuleInput extends TwinScanRules {
     runTokenLimit?: number | null;
     focus?: string;
     name: string;
-    intervalMinutes: number;
+    anchorMinuteUtc?: number; intervalMinutes: number;
     enabled: boolean;
     kinds?: TwinMemoryKind[];
 }
@@ -46,7 +46,7 @@ export interface TwinScanPlanInput {
     kinds: TwinMemoryKind[];
     mode: 'analyze' | 'reconcile' | 'collect';
     trigger: 'manual' | 'interval' | 'changes' | 'event';
-    intervalMinutes: number;
+    anchorMinuteUtc?: number; intervalMinutes: number;
     tokenLimit: number;
     enabled: boolean;
 }

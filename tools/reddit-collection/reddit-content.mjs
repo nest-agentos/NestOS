@@ -28,7 +28,7 @@ export function redditContent(page) {
         '## 帖子正文\n\n' + (body || '此帖的公开页面未提供可提取的文字正文。请打开原帖查看媒体。'),
         '## 热门讨论\n\n' + (discussion || '公开页面未提供可提取的评论。'),
     ];
-    return {title, text: sections.join('\n\n'), hasDiscussion: Boolean(discussion)};
+    return {title, text: sections.join('\n\n'), hasBody: Boolean(body), hasDiscussion: Boolean(discussion)};
 }
 
 function readDiscussion(content) {

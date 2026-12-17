@@ -1,5 +1,5 @@
-import { TOOLBOX_KINDS, toolboxPath, type ToolboxKind } from '@nestos/app-contracts';
-export { TOOLBOX_KINDS, toolboxPath, toolboxKind, toolboxSourcePath, type ToolboxKind } from '@nestos/app-contracts';
+import { TOOLBOX_KINDS, toolboxPath, type ToolboxKind } from '@nestos/app-contracts/client';
+export { TOOLBOX_KINDS, toolboxPath, toolboxKind, toolboxSourcePath, type ToolboxKind } from '@nestos/app-contracts/client';
 export const SCHEDULED_TASKS_PATH = '/scheduled-tasks';
 export const TOOLBOX_FILTERS = ['all', 'models', 'flows', 'tools', 'mcp', 'cells', 'skills', 'prompts', 'agents'] as const;
 export type ToolboxFilter = typeof TOOLBOX_FILTERS[number];

@@ -63,3 +63,20 @@ it('uses a color-preserving JPEG recipe for photos', async () => {
     }));
     await host.port.dispose();
 });
+
+it('keeps revision reads and plain files independent of a failed image processor import', async () => {
+    const load = vi.fn(() => {throw new Error('engine offline');});
+    vi.doMock('@nestos/image-parser', load);
+    const port = createImageEditingPort({getResize: () => ({mode:'max-edge',maxEdge:1024}), upload:vi.fn(),
+        read:vi.fn(), loadMetadata:vi.fn(), saveMetadata:vi.fn()});
+    const signal = new AbortController().signal;
+    try {
+        const revision = port.getRevision!();
+        const text = new File(['text'], 'text.txt', {type:'text/plain'});
+        expect(await port.prepare!(text,{signal})).toBe(text);
+        expect(load).not.toHaveBeenCalled();
+        await expect(port.prepare!(new File(['pixels'],'image.png',{type:'image/png'}),{signal})).rejects.toThrow();
+        expect(load).toHaveBeenCalledOnce();
+        expect(port.getRevision!()).toBe(revision);
+    } finally {vi.doUnmock('@nestos/image-parser'); await port.dispose();}
+});

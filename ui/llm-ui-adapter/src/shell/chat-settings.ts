@@ -1,13 +1,10 @@
 import {CHAT_ICONS, ENTITY_ICONS, t} from '@nestos/common';
-import {resolveResize} from '@nestos/image-parser';
+export {chatSettings} from '../independent/text-settings';
 import type {ChatView, SelectorView} from '@nestos/llm-ui';
 import {ChatInputTemplates} from '../components/templates/ChatInputTemplates';
 import type {ChatInputSettings} from '../domain/ports/IChatInputPresenter';
 import type {ConnectionOption} from '../domain/types';
 
-const booleans = ['streamMode', 'thinkingEnabled', 'webSearchEnabled'] as const;
-const numbers = ['temperature', 'historyLength'] as const;
-const strings = ['connectionId', 'modelTier', 'executionMode', 'reasoningEffort', 'systemPromptAppend'] as const;
 const HISTORY_PRESETS = [
     {value: '0', label: () => t('chatSettings.fresh')},
     {value: '5', label: () => '5'},
@@ -35,19 +32,6 @@ export function thinkingSelection(preset: string): {thinkingEnabled: string; rea
 }
 
 /** Only known presentation preferences cross into Session execution settings. */
-export function chatSettings(selection: Readonly<Record<string, string>> | undefined, base: ChatInputSettings = {}): ChatInputSettings {
-    const result = {...base};
-    for (const key of booleans) if (selection && Object.hasOwn(selection, key)) result[key] = selection[key] === 'true' ? true : selection[key] === 'false' ? false : undefined;
-    for (const key of numbers) if (selection && Object.hasOwn(selection, key)) {
-        const value = selection[key]; if (value && !Number.isFinite(Number(value))) throw new Error('Invalid numeric chat preference');
-        result[key] = value === '' ? undefined : Number(value);
-    }
-    for (const key of strings) if (selection && Object.hasOwn(selection, key)) Object.assign(result, {[key]: selection[key] || undefined});
-    if (selection?.imageResize) result.imageResize = resolveResize(JSON.parse(selection.imageResize));
-    if (base.executionModeLocked) result.executionMode = base.executionMode;
-    return result;
-}
-
 export function chatSelectors(connections: readonly ConnectionOption[], settings: ChatInputSettings): SelectorView[] {
     const follow = {id: '', label: t('chatSettings.followDefault')};
     const variants = Object.fromEntries(['', ...connections.map(item => item.id)].map(id => {

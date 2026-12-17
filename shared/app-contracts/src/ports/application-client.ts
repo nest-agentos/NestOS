@@ -146,7 +146,8 @@ export interface ApplicationBackend {
 /** Client-reported metadata only; no message, stack, input or arbitrary details. */
 export interface ClientDiagnostic {
     operation: string; operationId: string; sessionId?: string; stage: string;
-    code: string; result: 'retrying' | 'failure'; durationMs: number;
+    code: string; result: 'retrying' | 'failure' | 'success'; durationMs: number;
+    confirmation?: {receivedAt:number; publishedAt:number; queueMs:number; readMs:number; renderMs:number; frameMs:number};
     remoteCode?: string; requestId?: string;
     scroll?: {
         gestures: number; steps: number; dropped: number; batches: number; maxBatch: number;

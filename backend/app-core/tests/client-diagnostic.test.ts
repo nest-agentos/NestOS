@@ -65,3 +65,16 @@ it.each([
     expect(() => reportClientDiagnostic(value as never)).toThrow(expect.objectContaining({code: 'CLIENT_DIAGNOSTIC_INVALID'}));
     expect(warn).not.toHaveBeenCalled();
 });
+
+it('only accepts bounded confirmation timings without content',()=>{
+    const info=vi.spyOn(console,'info').mockImplementation(()=>{});
+    const confirmation={receivedAt:1000,publishedAt:999,queueMs:0,readMs:0,renderMs:3,frameMs:25};
+    const metric={...diagnostic,operation:'confirmation.delivery',stage:'paint',code:'CONFIRMATION_INLINE',result:'success' as const,confirmation};
+    reportClientDiagnostic(metric);
+    expect(info).toHaveBeenCalledOnce();
+    for(const extra of [{body:'secret'},{readMs:-1},{frameMs:Infinity}]) {
+        expect(()=>reportClientDiagnostic({...metric,confirmation:{...confirmation,...extra}})).toThrow();
+    }
+    expect(()=>reportClientDiagnostic({...metric,operation:'other'})).toThrow();
+    expect(info).toHaveBeenCalledOnce();
+});

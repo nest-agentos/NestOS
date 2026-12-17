@@ -12,6 +12,7 @@
       "import": "./src/index.ts",
       "default": "./src/index.ts"
     },
+    "./assets": "./src/assets.ts",
     "./style.css": "./src/styles/index.css"
   },
   "publishConfig": {
@@ -29,6 +30,10 @@
           "types": "./dist/index.d.cts",
           "default": "./dist/index.cjs"
         }
+      },
+      "./assets": {
+        "import": {"types": "./dist/assets.d.ts", "default": "./dist/assets.js"},
+        "require": {"types": "./dist/assets.d.cts", "default": "./dist/assets.cjs"}
       },
       "./style.css": "./dist/index.css"
     }

@@ -294,3 +294,42 @@ describe('Superadmin collaborative blackboard UI', () => {
         }
     });
 });
+
+it('requires approval in a single dialog and reconciles unreferenced rows by operation ID', async () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const snapshot = structuredClone(mailSnapshot);
+    snapshot.datasets[0].items.forEach(item => delete item.ref);
+    const record = confirmationRecord();
+    const first = record.items[0];
+    const second = {...first, operationId:'op-item-2', target:{...first.target,id:'b'.repeat(64)}};
+    const proposal = {...record, items:[first,second]};
+    const confirmAction = vi.fn(async () => ({status:'executing',items:proposal.items}));
+    const port = {readBlackboard:async () => snapshot, proposeBlackboardAction:async () => proposal,
+        confirmAction, onChange:() => () => {}} as unknown as SuperadminPort;
+    const dock = mountManagementConfirmations(host,{port,canOperate:true,isAdmin:true},'sess-1',vi.fn(),{branch:'main',initial:[]});
+    const dialog = host.querySelector('dialog')!;
+    dialog.showModal = () => dialog.setAttribute('open','');
+    dialog.close = () => dialog.removeAttribute('open');
+    const click = (selector:string) => host.querySelector<HTMLButtonElement>(selector)!.click();
+    try {
+        await vi.waitFor(() => expect(host.querySelectorAll('[data-bb-select]')).toHaveLength(2));
+        click('[data-bb-bulk="all"]');
+        click('[data-bb-action="mail.delete"]');
+        await vi.waitFor(() => expect(dialog.open).toBe(true));
+        expect(host.querySelectorAll('[data-request-id]')).toHaveLength(1);
+        click('dialog > button');
+        expect(host.querySelector('.superadmin__confirm-dock-content [data-confirm-approve]')).toBeTruthy();
+        expect(confirmAction).not.toHaveBeenCalled();
+        click('[data-bb-action="mail.delete"]');
+        await vi.waitFor(() => expect(dialog.open).toBe(true));
+        click('dialog [data-confirm-approve]');
+        click('dialog [data-confirm-approve]');
+        await vi.waitFor(() => expect(dialog.querySelector('progress')).toBeTruthy());
+        expect(confirmAction).toHaveBeenCalledTimes(1);
+        expect(confirmAction).toHaveBeenCalledWith({requestId:'req-1',expectedDigest:'digest-1',expectedAuthorizationRevision:1,background:true});
+        dock.upsert({...proposal,status:'confirmed',items:[{...second,status:'failed'},{...first,status:'succeeded'}]});
+        expect(Array.from(host.querySelectorAll<HTMLInputElement>('[data-bb-select]'),el => el.checked)).toEqual([false,true]);
+        expect(dialog.querySelector('progress')?.value).toBe(2);
+    } finally {dock.close();host.remove();}
+});

@@ -22,6 +22,7 @@
       "default": "./src/services.ts"
     },
     "./routing": "./src/routing.ts",
+    "./client": "./src/client.ts",
     "./user-permissions": "./src/user-permissions.ts",
     "./superadmin": "./src/superadmin.ts"
   },

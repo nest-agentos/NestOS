@@ -180,3 +180,23 @@ it.each([true, false])('opens a successful handoff only when its originating ses
         expect(openUrl).toHaveBeenCalledExactlyOnceWith(url);
     } finally {dock.close();}
 });
+
+it('renders a scoped proposal immediately, reports timing and keeps confirmation explicit',async()=>{
+    const host=document.body.appendChild(document.createElement('div'));
+    const listConfirmations=vi.fn(async()=>[]),confirmAction=vi.fn(),reportDelivery=vi.fn();
+    const onChange=vi.fn(()=>()=>{}),port={listConfirmations,confirmAction,onChange} as unknown as SuperadminPort;
+    const dock=mountManagementConfirmations(host,{port,canOperate:true,isAdmin:true,reportDelivery},'session',vi.fn(),{initial:[]});
+    try {
+        expect(onChange).toHaveBeenCalledWith(expect.any(Function),undefined,'session');
+        const notify=vi.mocked(port.onChange).mock.calls[0][0],proposal={...record('one'),sessionId:'session'};
+        notify({kind:'confirmation',resourceId:'one',operationId:'one',revision:1,publishedAt:Date.now(),proposal});
+        expect(host.querySelector('[data-request-id="one"]')).toBeTruthy();
+        await vi.waitFor(()=>expect(reportDelivery).toHaveBeenCalledWith(expect.objectContaining({operationId:'one',code:'CONFIRMATION_INLINE'})));
+        expect(listConfirmations).not.toHaveBeenCalled();
+        notify({kind:'confirmation',resourceId:'two',operationId:'two',revision:2,publishedAt:Date.now(),
+            proposal:{...record('two'),sessionId:'other'}});
+        expect(host.querySelector('[data-request-id="two"]')).toBeNull();
+        await vi.waitFor(()=>expect(listConfirmations).toHaveBeenCalledOnce());
+        expect(confirmAction).not.toHaveBeenCalled();
+    } finally {dock.close();}
+});

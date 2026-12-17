@@ -1,4 +1,4 @@
-import { isApplicationReadCommand } from '@nestos/app-contracts';
+import { isApplicationReadCommand } from '@nestos/app-contracts/client';
 import { applicationSnapshot, observeApplication, observeSession, sessionSnapshot } from './session-snapshots';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
 import type { CapabilitySchema, MethodMode } from '../rpc/capabilities';

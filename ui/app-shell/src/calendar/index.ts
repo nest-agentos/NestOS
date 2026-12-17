@@ -1,3 +1,4 @@
+import '../styles/calendar.css';
 import {CalendarSources} from './sidebar';
 import {createInputSurface, type InputSurface, voiceOptions} from '@nestos/ui-common-adapter';
 import type {IFileSystem} from '@nestos/vfs-core';

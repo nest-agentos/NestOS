@@ -1,5 +1,5 @@
-import {createNestosAppBusClient} from '@nestos/app-transport/http';
-import {createModuleLogger} from '@nestos/common';
+import {createNestosAppBusClient} from '@nestos/app-transport/http/startup';
+import {createModuleLogger} from '@nestos/common/startup';
 
 const log = createModuleLogger('appbus');
 

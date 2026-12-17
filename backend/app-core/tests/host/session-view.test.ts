@@ -19,6 +19,7 @@ it('prepares one file lease without rebinding, then activates once the caller is
     expect(runtime.sessionManager.getSnapshot().sessionId).not.toBe(id);
     const initial = await view.activate();
     expect(initial).toMatchObject({ sessionId: id, manifest: { title: 'Prepared' }, snapshot: { sessionId: id } });
+    expect((await view.activate()).snapshot.boundBranch).toBe(initial.manifest.currentBranch);
     await view.dispose(); await view.dispose();
     expect(runtime.sessionManager.getSnapshot().sessionId).toBe(id);
     await expect(view.activate()).rejects.toThrow('closed');

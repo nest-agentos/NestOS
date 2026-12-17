@@ -11,7 +11,7 @@ export interface TwinScanRuleInput extends TwinScanRules {
     maxOutputTokens?: number;
     runTokenLimit?: number | null;
     focus?: string;
-    name: string; intervalMinutes: number; enabled: boolean;
+    name: string; anchorMinuteUtc?: number; intervalMinutes: number; enabled: boolean;
     kinds?: import('./domain').TwinMemoryKind[];
 }
 const MAX_LINES = 200;

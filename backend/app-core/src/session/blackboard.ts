@@ -35,6 +35,7 @@ export const SESSION_BLACKBOARD_TOOL_IDS = [
 export const SESSION_BLACKBOARD_INSTRUCTIONS = [
     'When you produce important structured findings, comparison lists, action checklists, or key Markdown reports/plans worth keeping visible across turns, call session_blackboard_publish to place them on the session blackboard.',
     'Normal replies never overwrite existing blackboard tabs. Use session_blackboard_list to inspect existing tab IDs, pass an existing id to session_blackboard_publish to update a tab in place, and use session_blackboard_remove to clear outdated or superseded tabs.',
+    'After a successful blackboard publish, give the main findings, coverage gaps and tab title. Do not reproduce the full table or report in chat unless requested.',
     'When the user references selected blackboard items, checked task items, or highlighted Markdown excerpts, operate strictly on those selected items.',
 ].join('\n');
 

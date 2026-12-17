@@ -20,3 +20,18 @@ it('invalidates the view on refresh failure and never sends a later event across
     queue.enqueueView({sequence: 3, topic: 'files', value: {}}); await vi.advanceTimersByTimeAsync(1000);
     expect(refresh).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0); queue.close();
 });
+
+it('correlates a publication with the ordered stream without logging payloads', async () => {
+    vi.useFakeTimers();
+    const log=vi.spyOn(console,'info').mockImplementation(()=>{});
+    const stream={destroyed:false,write:vi.fn(),end:vi.fn()};
+    const notifications=new ViewNotifications(()=>stream,async()=>[],vi.fn());
+    try {
+        const operationId='12345678-1234-1234-1234-123456789abc';
+        await notifications.enqueue({target:'listener',method:'call',args:[{$object:{operationId,publishedAt:Date.now(),body:'secret'}}]});
+        await vi.advanceTimersByTimeAsync(16);
+        expect(stream.write).toHaveBeenCalledOnce();
+        expect(log).toHaveBeenCalledWith('[ViewDelivery]',expect.stringContaining(operationId));
+        expect(JSON.stringify(log.mock.calls)).not.toContain('secret');
+    } finally {notifications.close();log.mockRestore();}
+});

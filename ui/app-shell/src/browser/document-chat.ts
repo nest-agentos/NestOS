@@ -1,3 +1,4 @@
+import {sessionReferenceCandidates} from '@nestos/llm-ui-adapter/presentation';
 import {fileContentFormat} from './file-format';
 import {folderBrowserPath, projectRelativePath, sessionRoute, DOCUMENT_CHAT_META_KEY} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, t, type NavigationRequest} from '@nestos/common';
@@ -26,7 +27,6 @@ export function createDocumentChatFactory(factory: EditorFactory, services: Appl
             association?: Association; host?: AiChatHost; storedAnchors?: boolean; savedContent?: () => string;
         } | undefined;
         if (supplied?.host) return factory(container, options);
-        const {sessionReferenceCandidates} = await import('@nestos/llm-ui-adapter/independent');
         const association = supplied?.association ?? ('sessionId' in target && target.sessionId ? {sessionId: target.sessionId} : undefined);
         const scope = () => documentReferenceScope(services, association, isSession ? target.sessionId : undefined);
         const onMention = sessionReferenceCandidates(services.commandBus, scope, true);

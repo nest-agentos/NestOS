@@ -322,6 +322,8 @@ export type RegenerateTrigger = 'from_assistant' | 'from_user' | 'from_edit';
 
 export interface SessionSnapshot {
     sessionId: string;
+    /** Present on bind replies even when a full view was not loaded. */
+    boundBranch?: string;
     instructionQueue?: import('../contracts/instruction-queue').SessionInstructionQueue;
     /**
      * Projection read together with the binding, when the host reads it in the same snapshot.

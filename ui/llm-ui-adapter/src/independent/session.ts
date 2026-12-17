@@ -291,8 +291,9 @@ class SessionChatBinding {
             if(last?.role!=='assistant') {
                 const placeholder:SessionGroup={id:'live-'+part.id,role:'assistant',timestamp:last?.timestamp??0};
                 messages.push({...projectGroup(placeholder,undefined,this.confirmed,false),parts:[part],revision,allowed:[]});
-            } else if(!last.parts.some(p=>p.id===part.id)) {
-                messages[messages.length-1]={...last,parts:[...last.parts,part],revision:last.revision+revision};
+            } else {
+                const parts=last.parts.some(p=>p.id===part.id)?last.parts.map(p=>p.id===part.id?part:p):[...last.parts,part];
+                messages[messages.length-1]={...last,parts,revision:last.revision+revision};
             }
         }
         return {
@@ -548,8 +549,11 @@ class SessionChatBinding {
         return manifest.title === receipt.previous ? receipt.title : manifest.title;
     }
     async refreshTargets(force = true, refreshCalls = force): Promise<void> {
-        if (force) await this.targets?.refreshCurrent(); else await this.targets?.refresh();
-        if (refreshCalls) await this.presentation?.refresh();
+        // Call history is scoped by the bound session and branch, not the target catalog.
+        await Promise.all([
+            force ? this.targets?.refreshCurrent() : this.targets?.refresh(),
+            refreshCalls ? this.presentation?.refresh() : undefined,
+        ]);
     }
     private refreshHistory(): Promise<void> {
         if (!this.active || !this.current() || !this.branch) return Promise.resolve();
@@ -677,7 +681,7 @@ function projectNode(node?: ExecutionNode): MessagePart[] {
             ...(node.data.thought ? [{id: `${node.id}-thought`, kind: 'reasoning' as const, text: node.data.thought}] : []), flowNodeDocument(node)];
     const parts: MessagePart[] = [];
     if(node.executorType==='tool' && (node.data.toolCall?.name??node.name)==='session_batch') {
-        const report=batchPart(node.data.output);
+        const report=batchPart(node.data.output,{startTime:node.startTime,endTime:node.endTime,name:node.data.toolCall?.args?.name});
         if(report)parts.push(report);
     }
     if (node.executorType === 'tool') parts.push({ id: node.id, kind: 'tool', name: node.name,

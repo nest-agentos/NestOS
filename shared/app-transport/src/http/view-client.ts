@@ -5,7 +5,7 @@ import type {ApplicationViewEvent, OpenViewRequest} from '@nestos/app-contracts/
 import {SnapshotCache, type CachedReply} from './snapshot-cache';
 import {ApplicationObservation} from './application-observation';
 import type { HostedApplicationClient } from '@nestos/app-contracts/services';
-import { FSError } from '@nestos/vfs-core';
+import { FSError } from '@nestos/vfs-core/protocol';
 import { RpcPeer } from '../application/peer';
 import type { Reply, CallbackRequest, Call, WireValue } from '../rpc/protocol';
 import { RPC_VERSION } from '../rpc/protocol';

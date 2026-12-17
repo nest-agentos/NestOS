@@ -167,6 +167,9 @@ it('reviews paged materials without retyping the input and opens a completed ses
     const close=mountSessionRunCards(dock,api,source,open,()=>true);
     try {
         await page.mount(panel);
+        expect(inspectSession).not.toHaveBeenCalled();
+        dock.querySelector('summary')!.click();
+        await vi.waitFor(()=>expect(dock.querySelector('article')).toBeTruthy());
         button('新建编排').click();
         await vi.waitFor(()=>expect(panel.querySelector('form')).toBeTruthy());
         const materials=panel.querySelector('fieldset')!;
@@ -191,6 +194,13 @@ it('reviews paged materials without retyping the input and opens a completed ses
         dock.querySelector('button')!.click();expect(open).toHaveBeenCalledWith('run','main');
         cards.length=0;window.dispatchEvent(new Event('online'));
         await vi.waitFor(()=>expect(dock.querySelector('article')).toBeNull());
+        dock.querySelector('summary')!.click();
+        inspectSession.mockClear();
+        window.dispatchEvent(new Event('online'));
+        await Promise.resolve();
+        expect(inspectSession).not.toHaveBeenCalled();
+        dock.querySelector('summary')!.click();
+        await vi.waitFor(()=>expect(inspectSession).toHaveBeenCalledOnce());
     } finally {close();await page.destroy();dock.remove();panel.remove();}
 });
 

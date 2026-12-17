@@ -248,13 +248,13 @@ export class SessionManager implements ISession, SessionQuery {
             await this.registry.attachSession(sessionId);
             this.assertBinding(version);
             stage = 'projection';
-            await this.bindDurableProjection(handle);
+            const boundBranch = await this.bindDurableProjection(handle);
             this.assertBinding(version);
             stage = 'instructions';
             await this.instructions.restore(sessionId);
             this.assertBinding(version);
             this.host.logger.debug('session.bind', {...fields, stage, outcome: 'success', durationMs: Date.now() - started});
-            return { ...this.getSnapshot(), view: this.registry.getLoadedView(sessionId) };
+            return { ...this.getSnapshot(), boundBranch, view: this.registry.getLoadedView(sessionId) };
         } catch (error) {
             if (this.bindingVersion === version) this.unbindSession();
             this.host.logger.debug('session.bind', {...fields, stage, outcome: 'failure', durationMs: Date.now() - started,
@@ -336,7 +336,7 @@ export class SessionManager implements ISession, SessionQuery {
 
 
 
-    private async bindDurableProjection(handle: SessionHandle): Promise<void> {
+    private async bindDurableProjection(handle: SessionHandle): Promise<string> {
         const sessionId = handle.id;
         const binding: ProjectionBinding = {handle, queued: false, running: true,
             stop: this.registry.eventBus.onSession(sessionId, event => {
@@ -344,10 +344,11 @@ export class SessionManager implements ISession, SessionQuery {
                 this.queueDurableProjectionForSession(sessionId);
             })};
         this.binding = binding;
-        await this.durableProjection.sync(handle, sessionId, this.registry.getSessionRuntime(sessionId),
+        const branch = await this.durableProjection.syncAndReadBranch(handle, sessionId, this.registry.getSessionRuntime(sessionId),
             this.registry.getLoadedView(sessionId)?.manifest);
         binding.running = false;
         if (binding.queued && this.binding === binding) this.queueDurableProjectionForSession(sessionId);
+        return branch;
     }
 
     private queueDurableProjectionForSession(sessionId: string): void {

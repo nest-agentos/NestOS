@@ -71,6 +71,8 @@ export type ToolHandler = (
  * `cwd` 是当前模块的 VFS 根路径，由调用方注入。
  */
 export interface ToolVFSContext {
+    readCollectionCheckpoint?(): Promise<string | undefined>;
+    saveCollectionCheckpoint?(cursor: string, progress: unknown): Promise<void>;
     readBinaryFile?(path: string, options?: {maxBytes?: number}): Promise<Uint8Array>;
     writeBinaryFile?(path: string, content: Uint8Array): Promise<void>;
     /** 读取 VFS 文件，返回 UTF-8 字符串。 */

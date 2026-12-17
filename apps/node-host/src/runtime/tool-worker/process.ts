@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import type {ToolUseContext} from '@nestos/tools';
 import type {ToolConnectionAccess} from '@nestos/app-contracts/services';
 import {ToolWorkerChannel, workerError, type WorkerPacket} from './channel';
+import {serverSlots} from './server-slots';
 import {workerContext} from './context';
 import {toolWorkerBudget, type ToolWorkerPool} from './pool';
 
@@ -16,16 +17,17 @@ export function runToolProcess(options: ToolWorkerOptions, tool: {name: string; 
 }
 async function ownToolProcess(options: ToolWorkerOptions, tool: {name: string; version?: string}, phase: 'invoke' | 'reconcile', args: Record<string, unknown>, context: ToolUseContext): Promise<unknown> {
     context.signal?.throwIfAborted();
-    const worker = new WorkerProcess(options, context);
+    const worker = new WorkerProcess(options, context), slots = serverSlots(context.signal);
     try {
-        const input = {module: options.module, tool: tool.name, version: tool.version ?? '1', phase, args, context: workerContext(context),
+        const input = {module: options.module, tool: tool.name, version: tool.version ?? '1', phase, args, context: {...workerContext(context),
+            acquireServer: slots.acquireServer, releaseServer: slots.releaseServer},
             executables: options.executables, ...(options.connections ? {connections: connectionPorts(options.connections, context)} : {})};
         await worker.channel.send({kind: 'bootstrap', value: await worker.channel.peer.expose(input)});
         const value = await worker.result; context.signal?.throwIfAborted(); return value;
     } catch (error) {
         worker.log('execute', 'failure', (error as {code?: string})?.code);
         context.signal?.throwIfAborted(); throw error;
-    } finally {await worker.close();}
+    } finally {slots.close(); await worker.close();}
 }
 function spawnWorker(options: ToolWorkerOptions): ChildProcess {
     const source = import.meta.url.endsWith('.ts'), entry = options.entry ?? new URL(source ? './bootstrap.ts' : './tool-worker.js', import.meta.url);

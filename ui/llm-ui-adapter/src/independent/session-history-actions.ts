@@ -1,4 +1,4 @@
-import {rerunSessionFlow, type FlowRerunContext} from '../flows/rerun-flow';
+import type {FlowRerunContext} from '../flows/rerun-flow';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import {SessionCommand, type ICommandBus, type SessionViewPort, type SessionGroup} from '@nestos/llm-session/contracts';
 import type {ConversationSnapshot, MessageTarget, OperationContext, OperationReceipt, MessageAction, RenderContext} from '@nestos/llm-ui';
@@ -38,7 +38,10 @@ export class SessionHistoryActions {
     private async rerun(group: SessionGroup, target: MessageTarget, viewId: string): Promise<void> {
         if (!group.roundId) throw new Error(t('flow.rerun.unavailable'));
         this.rerunAbort?.abort(); const abort = this.rerunAbort = new AbortController();
-        const context = await this.options.commands.execute<FlowRerunContext>(SessionCommand.FlowRerunContext, {sourceRoundId: group.roundId});
+        const [context, {rerunSessionFlow}] = await Promise.all([
+            this.options.commands.execute<FlowRerunContext>(SessionCommand.FlowRerunContext, {sourceRoundId: group.roundId}),
+            import('../flows/rerun-flow'),
+        ]);
         abort.signal.throwIfAborted(); this.resolve(target, viewId);
         await rerunSessionFlow(this.options.commands, abort.signal, context);
     }

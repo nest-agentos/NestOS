@@ -113,7 +113,7 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 
 
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
-import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
+import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH, SUPERADMIN_SESSIONS_FOLDER} from '@nestos/app-contracts/superadmin';
 import {mountManagementArchive, mountManagementConfirmations, mountManagementPage, setManagementArchive, type ManagementPanels} from '../superadmin/workbench-panels';
 import {mountManagementBlackboard} from '../superadmin/BlackboardView';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
@@ -273,6 +273,9 @@ interface RetainedEditor {
     draft?: {id: string; projectId: string; remote?: import('@nestos/app-contracts/services').ProjectConversationPort};
 }
 
+/** How long a successful management capability check stays fresh on the client. */
+const ROOT_ACCESS_TTL_MS = 15_000;
+
 /** vfs-ui owns the sidebar; this host owns business views and their file leases. */
 export class SessionWorkbench implements WorkspaceController {
     private remoteStatus!: RemoteSessionStatusView;
@@ -412,6 +415,9 @@ export class SessionWorkbench implements WorkspaceController {
     private initialData?: import('@nestos/app-contracts/services').SessionEditorInitialData;
     private readonly management: SessionWorkbenchOptions['management'];
     private rootAccess?: Promise<void>;
+    /** Folder of each Session opened in this workbench; lets retained tabs skip a manifest read on revisit. */
+    private readonly sessionFolders = new Map<string, string>();
+    private rootAccessCheckedAt = Number.NEGATIVE_INFINITY;
     private chatConfiguration?: WorkbenchChatControls['configuration'];
     constructor(options: SessionWorkbenchOptions) {
         this.onUnavailableResource=options.onUnavailableResource;
@@ -603,6 +609,12 @@ export class SessionWorkbench implements WorkspaceController {
         const view = this.opening?.workbench ?? await this.backend.workbenchView({ displayedFilesPolicy: 'gitignore', chatControls: !!this.createFactory,
             initialNavigation: this.resourceNavigationVisible, initialSessionId: initialSessionId(this.initialResource) });
         this.initialSession = view.initialSession;
+        const initialCaps = view.initialSession?.managementCapabilities;
+        if (this.management && initialCaps?.canView) {
+            this.management.canOperate = initialCaps.canOperate;
+            this.management.isAdmin = initialCaps.isAdmin;
+            this.rootAccessCheckedAt = performance.now();
+        }
         this.initialData = view.initialData;
         this.chatConfiguration = view.chat?.configuration;
         this.configureChatFactory(view.chat);
@@ -1559,12 +1571,12 @@ export class SessionWorkbench implements WorkspaceController {
         const rootPage = /^@root\/(resources|schedules|archive)$/.exec(resourceId)?.[1] as 'resources' | 'schedules' | 'archive' | undefined;
         const room = roomRoute(resourceId);
         if (rootPage || this.inRoot(resourceId) || room?.projectId === SUPERADMIN_PROJECT_ID) {
-            await this.refreshRootAccess();
-            if (rootPage) return this.openManagementPage(rootPage);
             if (resourceId.endsWith('/@new')) {
                 await this.createResource({...options, parentPath: folderBrowserPath(SUPERADMIN_PROJECT_PATH), reuseUnsent: true});
                 return;
             }
+            await this.refreshRootAccess();
+            if (rootPage) return this.openManagementPage(rootPage);
         }
         const navigationStarted = performance.now();
         if (room?.branchId && room.roomId) return this.selectRoomBranch(room.projectId, room.roomId, room.branchId);
@@ -1654,7 +1666,16 @@ export class SessionWorkbench implements WorkspaceController {
                 await this.flushEditor(); saved = true; load.check();
                 await load.read(async () => { opened = await this.prepareEditorSession(target.sessionId); });
             } else if ('sessionId' in target && target.kind !== 'session') await load.read(async () => { await this.prepareSession?.(target.sessionId); });
-            const openingManifest = opened?.manifest ?? ('sessionId' in target ? await load.read(() => this.getSessionManifest(target.sessionId)) : undefined);
+            // Revisiting a retained Session tab needs no manifest read: activation binds the Session again and remounts on a branch change.
+            const cachedFolder = target.kind === 'session' ? this.sessionFolders.get(id) : undefined;
+            const retainedRevisit = target.kind === 'session' && !!reusable?.value && !reusable.failed && !options.reload
+                && branch === undefined && cachedFolder !== undefined;
+            const openingManifest = opened?.manifest ?? ('sessionId' in target && !retainedRevisit
+                ? await load.read(() => this.getSessionManifest(target.sessionId)) : undefined);
+            if (openingManifest && target.kind === 'session') {
+                if (openingManifest.folder) this.sessionFolders.set(id, openingManifest.folder);
+                else this.sessionFolders.delete(id);
+            }
             load.check();
             const tabId = id;
             const old = origin = this.tabs.current;
@@ -1668,13 +1689,14 @@ export class SessionWorkbench implements WorkspaceController {
             if (!replaceDirectory && old?.value && !old.value.editor && !old.value.previewCleanup && old.id !== id && id.startsWith(old.id + '/')) this.tabs.keep(old.id);
             await this.leaveEditor(saved); load.check();
             const existing = this.tabs.get(tabId);
-            if (existing?.value && !existing.failed && !options.reload && target.kind !== 'task' && target.kind !== 'tasks' && (target.kind !== 'session' || existing.value.branch === (branch ?? openingManifest!.currentBranch ?? 'main'))) {
+            if (existing?.value && !existing.failed && !options.reload && target.kind !== 'task' && target.kind !== 'tasks' && (target.kind !== 'session' || !openingManifest || existing.value.branch === (branch ?? openingManifest.currentBranch ?? 'main'))) {
                 this.tabs.activate(tabId); await this.restoreEditor(existing.value);
                 if (!await load.read(() => this.checkRemoteFiles(path, target, load))) { this.onSelect(this.getActiveResourceId()!); return; }
                 if (directoryTarget || (target.kind === 'files' || target.kind === 'project-files') && !existing.value.editor && !existing.value.previewCleanup) {
                     await refreshDirectoryList(existing.panel); load.check();
                 }
-                const navigationPath = openingManifest ? `${folderBrowserPath(openingManifest.folder)}/${openingManifest.id}` : path;
+                const navigationFolder = openingManifest ? openingManifest.folder : cachedFolder;
+                const navigationPath = navigationFolder !== undefined && 'sessionId' in target ? `${folderBrowserPath(navigationFolder)}/${target.sessionId}` : path;
                 if (target.kind === 'project-files' || target.kind === 'files') this.scheduleFileNavigation(path, options.fileNavigation);
                 else if (directoryTarget) {
                     if (!options.preserveProject) this.projectNavigation?.selectScope(path);
@@ -1688,6 +1710,7 @@ export class SessionWorkbench implements WorkspaceController {
                     await this.tabs.commitDefault(existing, await this.fileWindowLabelFor(fileTarget, openingManifest?.folder));
                 this.onSelect(this.getActiveResourceId()!); return;
             }
+            const openingManifestChecked = openingManifest ?? ('sessionId' in target ? await load.read(() => this.getSessionManifest(target.sessionId)) : undefined);
             if (existing?.value) await this.tabs.close(tabId, false);
             if (replaceDirectory && old) await this.tabs.close(old.id, false);
             load.check();
@@ -1796,7 +1819,7 @@ export class SessionWorkbench implements WorkspaceController {
                     project: target.archived ? project : undefined, reuseScope: !target.archived});
                 return;
             }
-            const manifest = openingManifest!;
+            const manifest = openingManifestChecked!;
             const suffix = target.kind === 'session' ? '' : target.kind === 'files' ? '/files' + (target.path === '/' ? '' : target.path)
                 : target.kind === 'tasks' ? '/tasks' : '/tasks/' + target.taskId;
             path = `${folderBrowserPath(manifest.folder)}/${target.sessionId}${suffix}`;
@@ -2011,14 +2034,18 @@ export class SessionWorkbench implements WorkspaceController {
         const root = folderBrowserPath(SUPERADMIN_PROJECT_PATH);
         return resource === root || resource.startsWith(root + '/');
     }
-    private async refreshRootAccess(): Promise<void> {
+    private async refreshRootAccess(force = false): Promise<void> {
         if (!this.management) throw new Error(t('conversationNavigation.adminDenied'));
         const management = this.management;
+        // A recent successful check is reused; the server re-authorizes every operation itself.
+        if (force) this.rootAccessCheckedAt = Number.NEGATIVE_INFINITY;
+        if (!this.rootAccess && performance.now() - this.rootAccessCheckedAt < ROOT_ACCESS_TTL_MS) return;
         if (!this.rootAccess) this.rootAccess = management.port.capabilities().then(capabilities => {
             management.canOperate = capabilities.canOperate;
             management.isAdmin = capabilities.isAdmin;
             this.projectNavigation?.refreshActions();
             if (!capabilities.canView) throw new Error(t('conversationNavigation.adminDenied'));
+            this.rootAccessCheckedAt = performance.now();
         }).finally(() => {this.rootAccess = undefined;});
         return this.rootAccess;
     }
@@ -3646,7 +3673,8 @@ export class SessionWorkbench implements WorkspaceController {
         const api=this.backend.roomWorkflows,active=()=>this.visible && !this.closed && this.tabs.current===tab;
         const closeCards=api && mountSessionRunCards(tab.panel,api,{sessionId,branch},
             (run,id)=>void this.openResource(roomChainPath(SUPERADMIN_PROJECT_ID,run,id)).catch(e=>this.report(e)),active);
-        const dock=mountManagementConfirmations(tab.panel, this.management!, sessionId, error => this.report(error), {
+        const dock=mountManagementConfirmations(tab.panel, {...this.management!,
+            reportDelivery: diagnostic => this.backend.reportClientDiagnostic?.(diagnostic)}, sessionId, error => this.report(error), {
             isActive: active,
             branch,
             sessionPort: this.backend.blackboard,
@@ -3726,7 +3754,7 @@ export class SessionWorkbench implements WorkspaceController {
         else await this.removeSessions(ordinary);
     }
     private async removeManagementSessions(ids: readonly string[], refreshFromTagDrawer = false, ordinary: readonly string[] = []): Promise<boolean> {
-        await this.refreshRootAccess();
+        await this.refreshRootAccess(true);
         if (!this.management?.canOperate) throw new FSError('EACCES', t('superadmin.denied'));
         const {port} = this.management;
         if (!port.requestSessionDeletions || ordinary.length && !this.lifecycle.requestSessionDeletions)
@@ -4355,19 +4383,41 @@ export class SessionWorkbench implements WorkspaceController {
     async createResource(options: { title?: string; parentPath?: string | null; initialInputState?: { text?: string; agentId?: string }; reuseUnsent?: true } = {}): Promise<string> {
         if (this.closed) throw new Error('Session workspace closed');
         const root = this.inRoot(options.parentPath ?? this.getNavigationScope());
-        if (root) await this.refreshRootAccess();
+        // Access refresh runs in parallel with the draft request; the server re-authorizes the creation itself.
+        const access = root ? this.refreshRootAccess() : undefined;
+        access?.catch(() => {});
+        if (!this.management) await access;
         const requestedId = root && this.management ? randomUUID() : undefined;
         const reuse = options.reuseUnsent && !options.initialInputState;
         const id = requestedId && this.management ? (await this.management.port.createSessionDraft({sessionId: requestedId, title: options.title,
             ...(reuse && {reuseUnsent: true, preferredSessionId: workbenchSessionId(this.active)})})).sessionId
             : await this.sessions.create(options.title || formatDefaultFileTitle(), await this.creationFolder(options.parentPath));
+        await access;
         const opening = this.openResource(id, { initialInputState: options.initialInputState });
-        await Promise.all([opening, !requestedId || requestedId === id ? this.sidebarUI?.refresh() : undefined]);
-        if (!this.closed && this.active === id) {
-            // The editor can finish before its new sidebar entry is available.
-            await this.selectPath(await this.sessionPath(id));
+        if (!requestedId) {
+            await Promise.all([opening, this.sidebarUI?.refresh()]);
+            if (!this.closed && this.active === id) await this.selectPath(await this.sessionPath(id));
+        } else {
+            await opening;
+            if (!this.closed && this.active === id)
+                await this.selectManagementDraft(id, requestedId === id);
         }
         return id;
+    }
+    private async selectManagementDraft(id: string, created: boolean): Promise<void> {
+        const path = `${folderBrowserPath(SUPERADMIN_SESSIONS_FOLDER)}/${id}`;
+        if (created && !this.sidebarUI?.getNode(path)) {
+            // Join repository invalidations and defer hidden navigation until it becomes visible.
+            this.navigationDirty = true;
+            if (this.resourceNavigationVisible && this.navigationReady) {
+                this.viewRefresh.mark('management-draft', false);
+                void this.viewRefresh.settle().then(async () => {
+                    if (!this.closed && this.active === id) await this.selectPath(path);
+                }).catch(error => this.report(error));
+                return;
+            }
+        }
+        await this.selectPath(path);
     }
     firstSidebarResource(): string | undefined {
         if (!this.resourceNavigationVisible || this.openIntent) return;

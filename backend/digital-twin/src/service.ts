@@ -1,5 +1,6 @@
 import type {ToolVFSContext} from '@nestos/tools/contracts';
 import {assertCollectionPlan, type TwinCollectionPort} from './scanner-collector';
+import {checkpointPort} from './collection-checkpoint';
 import {collectionSessionId} from './collection-session';
 import {saveScannerText, scannerInputReader} from './scanner-input';
 import {bindScannerSession, scannerJob, authorizeScannerExchange, isTwinAnalysisSession} from './scanner-authority';
@@ -101,7 +102,7 @@ export class DigitalTwinService {
     }
     protected async bindCollectionFiles(sessionId: string, bind: CollectionFiles) {
         if (!await this.initialized()) return;
-        const {records} = await this.services('read');
+        const {records, scans} = await this.services('read');
         const bound = await records.get<{runId: string}>('checkpoint', 'collection-binding:' + sessionId);
         if (!bound) return;
         const run = await records.get<import('./scan-domain').TwinScanRun>('scan-run', bound.data.runId);
@@ -119,8 +120,11 @@ export class DigitalTwinService {
         }
         const values = run.data.collection.values;
         const restoreOperationId = isStandaloneCollection(run.id, run.data) && values?.mode === 'links' && values.replaceExisting === true ? run.id : undefined;
-        return bind({fs: this.deps.fs, executor: run.data.collection, restoreOperationId,
-            authorize: () => this.authorizeCollection(run.id)});
+        const authorize = () => this.authorizeCollection(run.id);
+        const context = bind({fs: this.deps.fs, executor: run.data.collection, restoreOperationId, authorize});
+        if (run.data.collection.target.kind === 'tool') Object.assign(context.vfs, checkpointPort(
+            scans.store, run.id, run.data.planId, run.data.planRevision, authorize, () => this.notify()));
+        return context;
     }
     private sourceConnections?: import('@nestos/app-contracts/services').ToolConnections;
     setSourceConnections(port?: import('@nestos/app-contracts/services').ToolConnections): void {this.sourceConnections = port;}
@@ -444,7 +448,7 @@ export class DigitalTwinService {
         if (input.input) return this.saveInputScanner(id, revision, input);
         if (previous?.data.rules?.selection && JSON.stringify(previous.data.rules.include) === JSON.stringify(rules.include)) rules.selection = true;
         return this.saveScanPlan(id, revision, { name: input.name, focus: input.focus, executor: input.executor, collection: input.collection, maxOutputTokens: input.maxOutputTokens, rules, sourceIds: [], connectionId: '',
-            kinds: input.kinds ?? [...TWIN_KINDS], mode: input.mode ?? 'analyze', trigger: input.trigger ?? previous?.data.trigger ?? 'interval', intervalMinutes: input.intervalMinutes,
+            kinds: input.kinds ?? [...TWIN_KINDS], mode: input.mode ?? 'analyze', trigger: input.trigger ?? previous?.data.trigger ?? 'interval', anchorMinuteUtc: input.anchorMinuteUtc, intervalMinutes: input.intervalMinutes,
             runTokenLimit: input.runTokenLimit === null ? undefined : input.runTokenLimit ?? previous?.data.runTokenLimit,
             tokenLimit: 0, enabled: input.enabled, autoConfirm: input.autoConfirm ?? previous?.data.autoConfirm ?? true });
     }
@@ -454,7 +458,7 @@ export class DigitalTwinService {
         const previous = id ? await services.records.get<TwinScanPlan>('scan-plan', id) : null;
         if ((id && !previous) || (previous?.revision ?? null) !== revision) throw new Error('TWIN_REVIEW_CONFLICT');
         const normalized = scanInput({name: input.name, focus: input.focus, sourceIds: ['pending'], connectionId: settings.connectionId,
-            kinds: input.kinds ?? [...TWIN_KINDS], mode: 'analyze', trigger: input.trigger ?? 'manual', intervalMinutes: input.intervalMinutes,
+            kinds: input.kinds ?? [...TWIN_KINDS], mode: 'analyze', trigger: input.trigger ?? 'manual', anchorMinuteUtc: input.anchorMinuteUtc, intervalMinutes: input.intervalMinutes,
             tokenLimit: settings.tokenLimit, enabled: input.enabled, autoConfirm: input.autoConfirm ?? false,
             maxOutputTokens: input.maxOutputTokens, runTokenLimit: input.runTokenLimit ?? undefined, executor: input.executor});
         const material = input.input!;

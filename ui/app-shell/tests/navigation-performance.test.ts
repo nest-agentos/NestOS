@@ -17,7 +17,7 @@ async function fixture() {
     await root.driver.createDirectory({ parentPath: '/home/admin', name: 'notes', recursive: true });
     const fs = await manager.openFileSystem('/home/admin/notes');
     await fs.driver.createFile({ parentPath: '/', name: 'note.md', content: 'body' });
-    const backend = bindApplicationBackend({ vfs: manager } as LocalApplicationServices);
+    const backend = bindApplicationBackend({ vfs: manager, kernel: {kernel: {}} } as LocalApplicationServices);
     return { manager, fs, backend };
 }
 it('consumes one aggregated root and UI snapshot without secondary reads or creating an editor', async () => {

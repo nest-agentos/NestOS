@@ -1,6 +1,6 @@
 import {randomUUID} from '@nestos/common/startup';
 import type {HostedApplicationClient, NativeSessionRecoveryPort, ProjectConversationPort, ProjectConversationSnapshot} from '@nestos/app-contracts/services';
-import {FSError} from '@nestos/vfs-core';
+import {FSError} from '@nestos/vfs-core/protocol';
 /** Bind session commands to the authenticated business API while keeping view observations borrowed. */
 export function withSessionRecovery(client: HostedApplicationClient, recovery: NativeSessionRecoveryPort, requests = new Map<string, string>()): HostedApplicationClient {
     const remote = client.services.projects.remoteMounts; if (!remote) return client;

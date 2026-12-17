@@ -1,6 +1,7 @@
 import {StoredChatImages} from './stored-chat-images';
 import type {ImageAssetMetadata} from './image-editing';
-import {createOperationLedger, type AttachmentRef, type ComposerDraft, type OperationLedger} from '@nestos/llm-ui';
+import {createOperationLedger} from '@nestos/llm-ui/operations';
+import type {AttachmentRef, ComposerDraft, OperationLedger} from '@nestos/llm-ui';
 import type {ConversationManifest, ConversationUIState, ISessionRepository} from '@nestos/llm-session/contracts';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {AssetService} from '../services/AssetService';
@@ -24,12 +25,14 @@ export class SessionChatStore {
     private raw?: ConversationUIState;
     private saved!: ComposerDraft;
     private initialPresentation?: string;
+    private operations?: OperationLedger;
     private suspended = false;
-    private constructor(private repository: ISessionRepository, readonly sessionId: string, readonly branch: string, readonly assets: AssetService) {
+    attachAssets(assets: AssetService) {this.assets = assets;}
+    private constructor(private repository: ISessionRepository, readonly sessionId: string, readonly branch: string, public assets: AssetService) {
         this.writer = new SessionUIStateWriter(repository, sessionId);
         this.persistence = new DraftPersistence(repository, this.writer);
         this.images = new StoredChatImages({upload: (file, options) => this.upload(file, options), read: async (ref, {signal}) => {
-            signal.throwIfAborted(); const bytes = await assets.draftFiles().read(ref.id); signal.throwIfAborted(); return new Blob([bytes], {type: ref.mimeType});
+            signal.throwIfAborted(); const bytes = await this.assets.draftFiles().read(ref.id); signal.throwIfAborted(); return new Blob([bytes], {type: ref.mimeType});
         }});
     }
     static async open(repository: ISessionRepository, sessionId: string, branch: string, assets: AssetService,
@@ -56,7 +59,7 @@ export class SessionChatStore {
     /** Resolved defaults belong to the presented draft and do not advance the persisted baseline. */
     presentInitialDraft(draft: ComposerDraft): void {this.initialPresentation = canonicalJson(draft);}
     ledger(): OperationLedger {
-        return createOperationLedger({initial: this.raw?.operationRecords as unknown as import('@nestos/llm-ui').OperationRecord[] | undefined,
+        return this.operations ??= createOperationLedger({initial: this.raw?.operationRecords as unknown as import('@nestos/llm-ui').OperationRecord[] | undefined,
             save: records => persistOperations(this.repository, this.sessionId, records, this.writer)});
     }
     save(draft: ComposerDraft): Promise<void> {

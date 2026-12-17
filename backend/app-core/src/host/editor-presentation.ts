@@ -19,9 +19,9 @@ export async function prepareEditorPresentation(services: LocalApplicationServic
         chat.sessionSkills.list(sessionId),
         management || taskAttachmentKey ? readTaskAttachment(services, sessionId, taskAttachmentKey ?? SESSION_ATTACHMENT_KEY) : undefined,
         initial.snapshot.instructionQueue ?? services.commandBus.execute<SessionInstructionQueue>(SessionCommand.GetInstructionQueue),
-        management && initial.snapshot.sessions.some(group => group.execution)
-            ? readSessionExecution(services.kernel.kernel, sessionId) : management ? [] : undefined,
-        management ? readModelConnections(services.agentService) : undefined,
+        initial.snapshot.sessions.some(group => group.execution)
+            ? readSessionExecution(services.kernel.kernel, sessionId) : [],
+        readModelConnections(services.agentService),
     ]);
     const fields = {operationId, sessionId, durationMs: Math.round(performance.now() - started)};
     reportPresentation(fields, {targets, independentCalls, skills, recovery, queue, execution, models});

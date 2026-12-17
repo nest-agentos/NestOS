@@ -1,4 +1,4 @@
-import {READING_BACKGROUND_DOCUMENT} from '@nestos/common';
+import {READING_BACKGROUND_DOCUMENT} from '@nestos/common/startup';
 import {DEFAULT_DECISION_SORT} from '@nestos/kanban/contracts';
 import type {StartupReadRequest} from '@nestos/app-contracts/services';
 import {APPLICATION_UI_DOCUMENTS, SETTINGS_UI_SCOPE, UI_LOCALE_DOCUMENT} from '../persistence/documents';

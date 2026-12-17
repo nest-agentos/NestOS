@@ -11,6 +11,12 @@ export function collectionProgress(output: unknown): TwinCollectionProgress | un
         throw new Error('TWIN_COLLECTION_RESULT_INVALID');
     if (progress.batchCount !== undefined && (!Number.isSafeInteger(progress.batchCount) || progress.batchCount < 0))
         throw new Error('TWIN_COLLECTION_RESULT_INVALID');
-    return {version: 1, complete: progress.complete, processed: progress.processed,
+    const stage = progress.stage;
+    if (stage !== undefined && !['listing','reading','replies','paused','done'].includes(stage)) throw new Error('TWIN_COLLECTION_RESULT_INVALID');
+    const metrics = {total: progress.total, comments: progress.comments, partial: progress.partial, nextAt: progress.nextAt};
+    for (const value of Object.values(metrics)) {
+        if (value !== undefined && (!Number.isSafeInteger(value) || value < 0)) throw new Error('TWIN_COLLECTION_RESULT_INVALID');
+    }
+    return {...metrics, ...(stage ? {stage} : {}), ...(progress.cooldown === true ? {cooldown: true} : {}), version: 1, complete: progress.complete, processed: progress.processed,
         ...(progress.batchCount !== undefined ? {batchCount: progress.batchCount} : {})};
 }

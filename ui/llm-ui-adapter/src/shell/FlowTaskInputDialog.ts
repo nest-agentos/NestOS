@@ -2,7 +2,6 @@ import {createModuleLogger} from '@nestos/common';
 import {taskInputParameters} from '../flows/task-input-parameters';
 import type {InteractionRequest, JsonValue} from '@nestos/durable-kernel/contracts';
 import type {ICommandBus} from '@nestos/llm-session/contracts';
-import {promptFlowParameters} from '../components/FlowParameterForm';
 import {flowInputAssets} from '../flows/input-assets';
 import type {RunAttachmentController} from './RunAttachmentController';
 
@@ -18,9 +17,11 @@ export class FlowTaskInputDialog {
         if (this.key === key) return true;
         this.close(); this.key = key; const abort = this.abort = new AbortController();
         const binding = {attachment, revision, key, current, signal: abort.signal};
-        void promptFlowParameters(parameters, request.prompt, values => this.respond(request.id, values, binding),
-            abort.signal, undefined, flowInputAssets(this.commands), undefined, {submitLabel: 'flow.editor.submit'})
-            .catch(this.failed).finally(() => {if (this.abort === abort) {this.key = undefined; this.abort = undefined;}});
+        void import('../components/FlowParameterForm').then(({promptFlowParameters}) => {
+            if (abort.signal.aborted || !current() || attachment.revision !== revision) return;
+            return promptFlowParameters(parameters, request.prompt, values => this.respond(request.id, values, binding),
+                abort.signal, undefined, flowInputAssets(this.commands), undefined, {submitLabel: 'flow.editor.submit'});
+        }).catch(error => {if (!abort.signal.aborted) this.failed(error);}).finally(() => {if (this.abort === abort) {this.key = undefined; this.abort = undefined;}});
         return true;
     }
     private async respond(id: string, values: Record<string, JsonValue>, binding: {

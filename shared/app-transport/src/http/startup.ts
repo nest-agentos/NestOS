@@ -4,6 +4,7 @@ import {RPC_VERSION} from '../rpc/protocol';
 import {SnapshotCache} from './snapshot-cache';
 
 export {SnapshotCache};
+export {createNestosAppBusClient} from './appbus-adapter';
 export {readPageStartup} from './page-startup';
 export {RPC_VERSION} from '../rpc/protocol';
 export interface BootstrapPreparation {

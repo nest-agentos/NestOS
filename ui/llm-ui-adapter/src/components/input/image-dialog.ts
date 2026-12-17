@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import {getLocale, t} from '@nestos/common';
 import type {ImageEditItem, ImageProcessor, ImageResizePolicy, PreparedImage} from '@nestos/image-parser';
 

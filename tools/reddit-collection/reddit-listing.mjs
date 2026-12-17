@@ -1,3 +1,4 @@
+import {requestScheduler, retryAt} from './server-queue.mjs';
 import {failure} from './sharp-search.mjs';
 
 const CONNECTION_TYPE = 'reddit-data-api';
@@ -18,7 +19,7 @@ export const redditConnection = {
 export function redditFilter(args) {
     if (!FILTER_KEYS.some(key => args[key] !== undefined)) return;
     const {minAgeMinutes, maxAgeMinutes, minComments} = args;
-    if (args.mode !== 'latest' || !Number.isSafeInteger(minAgeMinutes) || minAgeMinutes < 0
+    if (!['latest', 'hot'].includes(args.mode) || !Number.isSafeInteger(minAgeMinutes) || minAgeMinutes < 0
         || !Number.isSafeInteger(maxAgeMinutes) || maxAgeMinutes <= minAgeMinutes || maxAgeMinutes > 10080
         || !Number.isSafeInteger(minComments) || minComments < 1 || minComments > 1_000_000)
         throw failure('REDDIT_FILTER_INVALID');
@@ -26,6 +27,7 @@ export function redditFilter(args) {
 }
 
 export async function scanPublicReddit(community, filter, client, parsePost) {
+    if (client.hotFilter === false) throw failure('REDDIT_HOT_FILTER_UNAVAILABLE');
     const text = await client.call('reddit_filter', {community, ...filter});
     let result;
     try {result = JSON.parse(text);}
@@ -45,14 +47,15 @@ export async function scanPublicReddit(community, filter, client, parsePost) {
     return {posts, scanned: result.scanned, pages: result.pages, coveredWindow: result.coveredWindow, reason};
 }
 
-export async function redditDataListing(connections, connection, signal, transport = fetch) {
+export async function redditDataListing(connections, connection, signal, transport = fetch, context) {
+    const schedule = requestScheduler(context);
     if (!connections) throw failure('REDDIT_DATA_CONNECTION_REQUIRED');
     const {clientId, clientSecret, username} = await connections.resolve(connection, CONNECTION_TYPE)
         .catch(() => {throw failure('REDDIT_DATA_CONNECTION_UNAVAILABLE');});
     if (!clientId || !clientSecret || !/^[A-Za-z0-9_-]{3,20}$/u.test(username ?? ''))
         throw failure('REDDIT_DATA_CREDENTIALS_INVALID');
     const userAgent = 'linux:nest-agentos.reddit-collection:0.1.10 (by /u/' + username + ')';
-    const token = await redditJson(transport, 'https://www.reddit.com/api/v1/access_token', signal, 'AUTH', {
+    const token = await redditJson(schedule, transport, 'https://www.reddit.com/api/v1/access_token', signal, 'AUTH', {
         method: 'POST', headers: {'user-agent': userAgent,
             authorization: 'Basic ' + Buffer.from(clientId + ':' + clientSecret).toString('base64')},
         body: new URLSearchParams({grant_type: 'client_credentials'}),
@@ -60,22 +63,28 @@ export async function redditDataListing(connections, connection, signal, transpo
     if (typeof token?.access_token !== 'string' || !/^[\x21-\x7e]+$/u.test(token.access_token))
         throw failure('REDDIT_DATA_AUTH_RESPONSE_INVALID');
     return (community, after) => {
-        const url = new URL('/r/' + encodeURIComponent(community) + '/new', 'https://oauth.reddit.com');
+        const url = new URL('/r/' + encodeURIComponent(community) + '/hot', 'https://oauth.reddit.com');
         url.searchParams.set('limit', '100');
         if (after) url.searchParams.set('after', after);
-        return redditJson(transport, url, signal, 'LISTING',
+        return redditJson(schedule, transport, url, signal, 'LISTING',
             {headers: {'user-agent': userAgent, authorization: 'Bearer ' + token.access_token}});
     };
 }
 
-async function redditJson(transport, url, signal, stage, options) {
+async function redditJson(schedule, transport, url, signal, stage, options) {
+    const request = () => requestJson(transport, url, signal, stage, options);
+    return transport === fetch ? schedule(url, signal, request) : request();
+}
+
+async function requestJson(transport, url, signal, stage, options) {
     const timeout = AbortSignal.timeout(15000), requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
     let response;
     try {
         response = await transport(url, {...options, signal: requestSignal, redirect: 'error'});
         if (!response.ok) {
             await response.body?.cancel().catch(() => {});
-            throw failure('REDDIT_DATA_' + stage + '_HTTP_' + response.status);
+            throw Object.assign(failure('REDDIT_DATA_' + stage + '_HTTP_' + response.status),
+                {retryAt: retryAt(response.headers.get('retry-after'))});
         }
         return await readJson(response, stage);
     } catch (error) {
@@ -103,7 +112,7 @@ async function readJson(response, stage) {
     } finally {await reader.cancel().catch(() => {});}
 }
 
-export async function scanNewPosts(community, filter, now, list, parsePost) {
+export async function scanHotPosts(community, filter, now, list, parsePost) {
     const newest = now - filter.minAgeMinutes * 60_000, oldest = now - filter.maxAgeMinutes * 60_000;
     let after, scanned = 0;
     const posts = [], seen = new Set();
@@ -119,8 +128,7 @@ export async function scanNewPosts(community, filter, now, list, parsePost) {
             posts.push({...post, createdAt});
         }
         scanned += rows.length;
-        const regular = rows.filter(row => !row.stickied);
-        if (!next || regular.length && regular.every(row => postTime(row) <= oldest)) return {posts, scanned, pages, coveredWindow: true};
+        if (!next) return {posts, scanned, pages, coveredWindow: true};
         if (seen.has(next)) throw failure('REDDIT_DATA_LISTING_CURSOR_REPEATED');
         seen.add(next);
         after = next;

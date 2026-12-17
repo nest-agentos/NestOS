@@ -129,6 +129,9 @@ export interface SuperadminServiceDeps {
     inspectExecution?: (sessionId: string) => Promise<Record<string, unknown>>;
 }
 
+/** Max unanswered sessions inspected when looking for a reusable empty composer. */
+const COMPOSER_REUSE_SCAN_LIMIT = 8;
+
 /** Host-bound superadmin orchestrator implementing SuperadminPort. */
 export class SuperadminService implements SuperadminPort {
     readonly hostPort: SuperadminHostPort;
@@ -139,7 +142,7 @@ export class SuperadminService implements SuperadminPort {
     readonly confirmation: SuperadminConfirmationService;
     readonly scheduler: SuperadminScheduler;
 
-    private readonly listeners = new Set<(event: SuperadminChangeEvent) => void>();
+    private readonly listeners = new Map<(event: SuperadminChangeEvent) => void, string | undefined>();
     private readonly eventStreamId = randomUUID();
     private readonly unsubscribeHostPermissions?: () => void;
     private readonly unsubscribeSessionMetadata: () => void;
@@ -224,7 +227,7 @@ export class SuperadminService implements SuperadminPort {
             stopSession: deps.kernel ? sessionId => new SessionLifecycleService({
                 repository: deps.sessionRepository, kernel: deps.kernel!,
             }).closeSession(sessionId) : undefined,
-            onChanged: (kind, id) => emit(kind, id),
+            onChanged: (kind, id, proposal) => this.emit(kind, id, undefined, proposal),
             onArchiveChanged: (id, stage) => this.notifyMailArchive(id, stage),
         });
         this.unsubscribeSessionMetadata = deps.sessionRepository.subscribe(change => {
@@ -1090,8 +1093,12 @@ export class SuperadminService implements SuperadminPort {
         const [bindings, summaries] = await Promise.all([this.store.listSessions(this.hostPort.actorId),
             this.deps.sessionRepository.listSummariesInFolder?.(SUPERADMIN_SESSIONS_FOLDER)]);
         const responded = new Set(summaries?.filter(row => row.lastResponseAt !== undefined).map(row => row.id));
-        const drafts = await mapConcurrent(bindings.filter(row => row.sessionId !== preferred && !responded.has(row.sessionId)), 4,
-            row => this.reusableComposer(row));
+        // Bound the scan: only the most recently updated unanswered sessions are candidates for reuse.
+        const candidates = bindings
+            .filter(row => row.sessionId !== preferred && !responded.has(row.sessionId) && row.ownerId === this.hostPort.actorId
+                && !row.analysisOnly && row.archivedAt === undefined)
+            .sort((a, b) => b.updatedAt - a.updatedAt).slice(0, COMPOSER_REUSE_SCAN_LIMIT);
+        const drafts = await mapConcurrent(candidates, 8, row => this.reusableComposer(row));
         return (drafts.find(draft => draft?.hasInput) ?? drafts.find(Boolean))?.session ?? this.createBoundDraft(sessionId);
     }
 
@@ -1303,11 +1310,13 @@ export class SuperadminService implements SuperadminPort {
         this.emit('session', sessionId);
     }
 
-    onChange(listener: (event: SuperadminChangeEvent) => void, after?: NonNullable<SuperadminOverview['eventCursor']>): () => void {
-        this.listeners.add(listener);
+    onChange(listener: (event: SuperadminChangeEvent) => void, after?: NonNullable<SuperadminOverview['eventCursor']>, confirmationSessionId?: string, resumeRequestId?: string): () => void {
+        this.listeners.set(listener, confirmationSessionId);
         if (after && (after.streamId !== this.eventStreamId || after.sequence !== this.eventRevision)) {
             try {listener({kind: 'refresh', revision: this.eventRevision});} catch { /* Release remains available to the caller. */ }
         }
+        if (confirmationSessionId && resumeRequestId && /^[a-zA-Z0-9_-]{1,160}$/.test(resumeRequestId))
+            void this.resumeConfirmation(listener,confirmationSessionId,resumeRequestId);
         return () => { this.listeners.delete(listener); };
     }
 
@@ -1409,12 +1418,47 @@ export class SuperadminService implements SuperadminPort {
         }
     }
 
-    private emit(kind: SuperadminChangeEvent['kind'], resourceId?: string, created?: true): void {
+    /** Catch up one subscriber without broadcasting, executing or reissuing the proposal. */
+    private async resumeConfirmation(listener:(event:SuperadminChangeEvent)=>void,scope:string,requestId:string) {
+        const revision=this.eventRevision;
+        const record=await this.getConfirmation(requestId).catch(()=>undefined);
+        if (this.listeners.get(listener)!==scope) return;
+        try {
+            if (!record || record.sessionId!==scope || revision!==this.eventRevision || record.status!=='pending') {
+                listener({kind:'refresh',revision:this.eventRevision}); return;
+            }
+            this.publish({kind:'confirmation',resourceId:requestId,revision},record,[[listener,scope]],true);
+        } catch { /* A detached observer does not affect the stored receipt. */ }
+    }
+
+    private emit(kind: SuperadminChangeEvent['kind'], resourceId?: string, created?: true, proposal?: PendingConfirmationRecord): void {
         if (kind !== 'permissions' && !this.authorizer.capabilities().canView) return;
-        this.eventRevision++;
-        const event: SuperadminChangeEvent = {kind, resourceId, revision: this.eventRevision, ...(created ? {created} : {})};
-        for (const listener of this.listeners) {
+        const event: SuperadminChangeEvent = {kind, resourceId, revision:++this.eventRevision, ...(created ? {created} : {})};
+        if (proposal) return this.publish(event,proposal,this.listeners,false);
+        for (const listener of this.listeners.keys()) {
             try {listener(event);} catch { /* Observers cannot change an operation receipt. */ }
         }
+    }
+
+    private publish(event:SuperadminChangeEvent,proposal:PendingConfirmationRecord,
+        listeners:Iterable<[(event:SuperadminChangeEvent)=>void,string|undefined]>,resume:boolean):void {
+        const capabilities=this.authorizer.capabilities(),publishedAt=Date.now();
+        if (!capabilities.canView) return;
+        const eligible=proposal.sessionId && proposal.initiatorId===this.hostPort.actorId
+            && capabilities.authorizationRevision===proposal.authorizationRevision;
+        const inline=eligible && new TextEncoder().encode(JSON.stringify(proposal)).length<=65536;
+        let delivered=0;
+        for (const [listener,scope] of listeners) {
+            try {
+                if (scope && scope!==proposal.sessionId) continue;
+                if (!eligible || scope!==proposal.sessionId) {listener(event);continue;}
+                const metadata={...event,operationId:proposal.operationId,publishedAt};
+                listener(inline?{...metadata,proposal:structuredClone(proposal)}:metadata);
+                if (inline) delivered++;
+            } catch { /* Observers cannot change an operation receipt. */ }
+        }
+        console.info('[ConfirmationDelivery]',JSON.stringify({operation:'confirmation.delivery',operationId:proposal.operationId,
+            sessionId:proposal.sessionId,stage:resume?'resume':'publish',result:'success',publishedAt,delivered,
+            durationMs:Date.now()-publishedAt,...(!resume && {preparationMs:publishedAt-proposal.createdAt})}));
     }
 }

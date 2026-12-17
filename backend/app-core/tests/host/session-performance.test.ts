@@ -46,15 +46,18 @@ it('opens a direct initial target without listing unrelated Sessions or reading 
     expect(workspace.initialSession?.manifest.id).toBe(id);
     expect(all).not.toHaveBeenCalled(); expect(navigation).not.toHaveBeenCalled(); expect(history).not.toHaveBeenCalled();
 });
-it('starts independent project and workspace checks together and reads each once', async () => {
+it('overlaps execution preparation with project and workspace reads before acquiring files', async () => {
+    const execution = deferred<boolean>(), prepareSession = vi.fn(() => execution.promise);
     const project = deferred<undefined>(), workspace = deferred<undefined>();
     const getManifest = vi.fn(async () => ({id: 'target', folder: '/target'}));
     const forFolder = vi.fn(() => project.promise), fixedWorkspace = vi.fn(() => workspace.promise);
     const release = vi.fn(async () => {}), acquireFiles = vi.fn(async () => ({context: {}, release}));
-    const work = openSessionView({sessionRepository: {getManifest}, projects: {forFolder}, directoryMounts: {fixedWorkspace},
+    const work = openSessionView({prepareSession, sessionRepository: {getManifest}, projects: {forFolder}, directoryMounts: {fixedWorkspace},
         sessionFiles: {acquireFiles}} as unknown as LocalApplicationServices, 'target');
     await vi.waitFor(() => {expect(forFolder).toHaveBeenCalledOnce(); expect(fixedWorkspace).toHaveBeenCalledOnce();});
     expect(acquireFiles).not.toHaveBeenCalled(); project.resolve(undefined); workspace.resolve(undefined);
+    expect(prepareSession).toHaveBeenCalledOnce();
+    execution.resolve(true);
     const view = await work; await view.dispose();
     expect(getManifest).toHaveBeenCalledOnce(); expect(acquireFiles).toHaveBeenCalledOnce(); expect(release).toHaveBeenCalledOnce();
 });

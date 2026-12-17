@@ -342,3 +342,37 @@ it('defers terminal-job garbage collection until the next active host', async ()
     expect(host.extractor.cleanup).toHaveBeenCalledOnce(); expect(host.extractor.run).toHaveBeenCalledOnce();
     await other.scanOnce(); expect(host.extractor.cleanup).toHaveBeenCalledOnce();
 });
+
+it('keeps both daily slots aligned after late scans and a restart', async () => {
+    const host = await setup('memory');
+    const input = host.input([host.a], {trigger:'interval',intervalMinutes:720,anchorMinuteUtc:1320});
+    const id = await host.service.saveScanPlan(null, null, input);
+    const next = async (service:DigitalTwinService) => (await service.snapshot()).scans.schedules.find(row => row.planId === id)?.nextAt;
+    expect(await next(host.service)).toBe(10 * 3600000);
+    host.advance(10 * 3600000);
+    await host.service.scanOnce();
+    expect(await next(host.reopen())).toBe(22 * 3600000);
+    await expect(host.service.saveScanPlan(null,null,{...input,anchorMinuteUtc:1440})).rejects.toThrow('TWIN_INVALID_SCAN_PLAN');
+});
+
+it('persists private cursors with public counts and fences a released collector', async () => {
+    const {checkpointPort} = await import('../src/collection-checkpoint');
+    const host = await setup('memory'), id = await host.service.saveScanPlan(null,null,host.input([host.a]));
+    const runId = await host.service.runScanPlan(id);
+    await host.service.scanOnce();
+    const records = new TwinRecords(await SeqTwinStore.open(host.fs,'personal','admin'));
+    const store = new TwinScanStore(records,'fixture',()=>1000000,100);
+    const fence = (await store.acquire())!;
+    const row = (await records.get<import('../src/scan-domain').TwinScanRun>('scan-run',runId))!;
+    await records.save('scan-run',runId,{...row.data,state:'running',fence},row.revision);
+    const port = (revision:string) => checkpointPort(store,runId,id,revision,async()=>{},()=>{});
+    const bound = port(row.data.planRevision), progress = {version:1,complete:false,processed:1,total:50};
+    await bound.saveCollectionCheckpoint!('cursor',progress);
+    expect(await port(row.data.planRevision).readCollectionCheckpoint!()).toBe('cursor');
+    expect(await port('changed').readCollectionCheckpoint!()).toBeUndefined();
+    const saved = await records.get('scan-run',runId);
+    expect(saved?.data).toMatchObject({collectionProgress:progress});
+    expect(JSON.stringify(saved)).not.toContain('cursor');
+    await store.release();
+    await expect(bound.saveCollectionCheckpoint!('stale',progress)).rejects.toThrow('TWIN_SCAN_LEASE_LOST');
+});

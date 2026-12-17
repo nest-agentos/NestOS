@@ -276,6 +276,7 @@ export interface SessionOpenView {
     manifest: ConversationManifest;
     project: import('./projects').ProjectFolder | null | undefined;
     workspaceReadOnly: boolean;
+    managementCapabilities?: {readonly canView: boolean; readonly canOperate: boolean; readonly isAdmin: boolean};
     context: VfsContracts.FileSystemContext;
     dispose(): Promise<void>;
 }

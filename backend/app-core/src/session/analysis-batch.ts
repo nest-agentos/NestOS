@@ -11,7 +11,7 @@ export interface Group {
     truncated?:number; code?:string; summary?:string; summaryTruncated?:boolean;
     shardDigest:string;
     conflicts?:{index:number;code:string}[];
-    updatedAt?:number;
+    startedAt?:number; updatedAt?:number;
 }
 export interface BatchPlan extends MaterialPins {
     batchId:string; owner:string; sessionId:string; branch:string; sourceId:string; taskId:string;
@@ -34,7 +34,12 @@ export interface AnalysisHost extends BatchStore, AnalysisTracking {
     bindChild(id:string,title:string):Promise<void>;
     title(group:Group):string;
     material(group:Group,signal:AbortSignal):Promise<{source:string;truncated:number;conflicts?:Group['conflicts']}>;
-    progress(value:ReturnType<typeof batchView>):Promise<void>;
+    progress(value:ReturnType<typeof batchView>, presentation?:BatchPresentation):Promise<void>;
+    presentResult?(group:Readonly<Group>):string|undefined;
+}
+interface BatchPresentation {
+    startedAt:number;
+    previews:Record<number,string>;
 }
 const log=createModuleLogger('session.batch');
 const prefix=(id:string)=>'session.batch.'+id;
@@ -140,6 +145,7 @@ async function admit(run:Run,group:Group):Promise<Admission> {
         const call=await resumeTextSession(host.services,{sessionId:group.childSessionId,operationId});
         return call?{group,call}:{group:{...group,state:'unknown',code:'SESSION_BATCH_RECEIPT_MISSING'}};
     }
+    group={...group,startedAt:Date.now()};
     await run.update({...group,state:'reading'});
     const {source,truncated,conflicts}=await host.material(group,signal);
     if(conflicts?.length===group.count)return {group:{...group,conflicts,state:'failed',code:'RESOURCE_CHANGED'}};
@@ -174,14 +180,34 @@ async function observeGroup({group,call}:Admission,signal:AbortSignal):Promise<G
     }
     return result;
 }
-async function observeWave(run:Run,wave:Admission[],signal:AbortSignal) {
-    const combined=AbortSignal.any([signal,run.signal]);
-    const results=await Promise.allSettled(wave.map(item=>observeGroup(item,combined)));
-    combined.throwIfAborted();
-    return results.map(row=>{
-        if(row.status==='rejected')throw row.reason;
-        return row.value;
-    });
+// Release the worker slot only while waiting. Reacquire it for each durable receipt.
+async function settleWave(run:Run,wave:Admission[],started:number) {
+    const stop=new AbortController(),signal=AbortSignal.any([run.signal,stop.signal]);
+    const pending=new Map<number,Promise<Group>>();
+    const observe=async (waiting:AbortSignal)=>{
+        const drain=()=>stop.abort(waiting.reason);
+        waiting.throwIfAborted();
+        waiting.addEventListener('abort',drain,{once:true});
+        try {
+            if(!pending.size)for(const item of wave)pending.set(item.group.index,observeGroup(item,signal));
+            return await Promise.race(pending.values());
+        } finally {waiting.removeEventListener('abort',drain);}
+    };
+    try {
+        for(let i=0;i<wave.length;i++) {
+            const group=run.host.waitForObservation
+                ? await run.host.waitForObservation(observe,{confirmLocalStop:true}) : await observe(signal);
+            pending.delete(group.index);
+            signal.throwIfAborted();
+            await run.host.authorize();
+            signal.throwIfAborted();
+            await commitGroup(run,group,started);
+        }
+    } finally {
+        stop.abort(fail('WORKER_OBSERVATION_DRAINED'));
+        await Promise.allSettled(pending.values());
+        await Promise.all(wave.map(item=>item.call?.dispose()));
+    }
 }
 async function commitGroup(run:Run,result:Group,started:number) {
     const {host,plan}=run,index=result.index;
@@ -218,21 +244,26 @@ async function runWorkers(run:Run,groups:Group[]) {
         run.signal.throwIfAborted();
         const work=waiting.slice(offset,offset+plan.concurrency);
         const wave=await Promise.all(work.map(group=>submitGroup(run,groups,group.index)));
-        const observe=(signal:AbortSignal)=>observeWave(run,wave,signal);
-        try {
-            const results=host.waitForObservation && !run.signal.aborted ? await host.waitForObservation(observe,{confirmLocalStop:true}) : await observe(run.signal);
-            await host.authorize();
-            for(const result of results)await commitGroup(run,result,started);
-        } finally {await Promise.all(wave.map(item=>item.call?.dispose()));}
+        await settleWave(run,wave,started);
     }
 }
 function progress(host:AnalysisHost,plan:BatchPlan,groups:Group[]):Update {
+    const startedAt=Date.now();
+    const previews:Record<number,string>={};
+    function remember(group:Group) {
+        if(group.state!=='completed'||!host.presentResult)return;
+        const preview=host.presentResult(group);
+        if(preview)previews[group.index]=preview;
+    }
+    groups.forEach(remember);
     let tail=Promise.resolve();
     return async group=>{
         groups[group.index]=group;
         const value=batchView(plan,groups);
         host.onBatchProgress?.(value);
-        tail=tail.then(()=>host.progress(value)).catch(error=>{
+        remember(group);
+        const presentation=host.presentResult?{startedAt,previews:{...previews}}:undefined;
+        tail=tail.then(()=>host.progress(value,presentation)).catch(error=>{
             log.warn('session.batch.progress',{operation:'session.batch',operationId:plan.batchId,sessionId:plan.sessionId,
                 stage:'progress',result:'failure',code:codeOf(error)});
         });

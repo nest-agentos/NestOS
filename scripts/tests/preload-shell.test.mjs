@@ -7,6 +7,7 @@ const handler = preloadShell({
     defaultSlug: 'start',
     fallback: ['/client/shell.ts'],
     nativeConversation: ['/client/conversation.ts'],
+    sessionDetail: ['/client/session-editor.ts', '/client/workbench.ts'],
     workbenchRoot: ['/client/workbench.ts'],
     routes: {start: ['/client/direct.ts', '/client/start.ts'], emails: ['/client/direct.ts', '/client/mail.ts']},
 }).transformIndexHtml.handler;
@@ -27,6 +28,7 @@ const bundle = {
         modules: {'/client/shell.ts': {}}, viteMetadata: {importedCss: new Set(['shell.css'])}},
     'rpc.js': chunk('rpc.js', null),
     'editor.js': chunk('editor.js', '/client/conversation.ts', ['rpc.js']),
+    'session-editor.js': chunk('session-editor.js', '/client/session-editor.ts', ['rpc.js']),
     'workbench.js': chunk('workbench.js', '/client/workbench.ts', ['rpc.js']),
     'shared.js': shared,
     'direct.js': direct,
@@ -81,4 +83,11 @@ test('preloads the project workbench for an explicit root route without loading 
         assert.ok(!links.includes('./editor.js'));
     }
     assert.ok(!preloaded('#/workbench/item').some(([href]) => href === './workbench.js'));
+});
+
+test('leaves first-wave bandwidth for entry script and bootstrap on standard session links', () => {
+    const links = preloaded('#/workbench/root/session/abc-123?branch=main').map(([href]) => href);
+    assert.deepEqual(links, []);
+    for (const path of ['root/vfs/session/abc','root/session/harness/codex/id','root/session/','root/session/abc/files'])
+        assert.ok(!preloaded('#/workbench/'+path).some(([href]) => href === './session-editor.js'));
 });

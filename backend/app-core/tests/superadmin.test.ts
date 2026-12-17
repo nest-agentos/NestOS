@@ -437,7 +437,15 @@ describe('SuperadminService core workflows & security boundaries', () => {
         const request = {action: 'mail.delete' as const, target: selected.items[0].ref};
         await expect(f.service.proposeAction({...request, sessionId: session.sessionId})).rejects.toMatchObject({code: 'EACCES'});
         expect(await invoke('superadmin_propose_action', request)).toMatchObject({status: 'needs_clarification', code: 'MAIL_MATCH_REQUIRED'});
+        const scoped = vi.fn(), other = vi.fn(), general = vi.fn();
+        const subscriptions = [f.service.onChange(scoped, undefined, session.sessionId),
+            f.service.onChange(other, undefined, 'other'), f.service.onChange(general)];
         const proposal = await invoke('superadmin_propose_batch_action', {action: 'mail.delete', mailMatch: {field: 'subject', term: 'Fujitsu PHOTON'}});
+        subscriptions.forEach(stop => stop());
+        expect(scoped).toHaveBeenCalledWith(expect.objectContaining({kind:'confirmation',publishedAt:expect.any(Number),
+            proposal:expect.objectContaining({requestId:proposal.requestId,sessionId:session.sessionId})}));
+        expect(other.mock.calls.some(([e])=>e.kind==='confirmation')).toBe(false);
+        expect(general.mock.calls.some(([e])=>e.proposal)).toBe(false);
         const confirmation = (await f.service.getConfirmation(proposal.requestId))!;
         expect(confirmation.items[0].targetTitle).toContain('Fujitsu PHOTON');
         expect(await archive.driver.exists('/mailbox/first.email')).toBe(true);

@@ -1,6 +1,6 @@
-import {NATIVE_SESSION_RECOVERY_ENDPOINT, NATIVE_SESSION_RECOVERY_VERSION} from '@nestos/app-contracts';
+import {NATIVE_SESSION_RECOVERY_ENDPOINT, NATIVE_SESSION_RECOVERY_VERSION} from '@nestos/app-contracts/client';
 import type {NativeSessionRecoveryPort, NativeSessionRecoveryTarget, NativeSessionRecoveryResult, NativeSessionRecoveryState} from '@nestos/app-contracts/services';
-import {FSError, type FSErrorCode} from '@nestos/vfs-core';
+import {FSError, type FSErrorCode} from '@nestos/vfs-core/protocol';
 import {MAX_BODY_BYTES} from '../rpc/protocol';
 /** This authenticated business client has no view IDs, capabilities, bootstrap or SSE. */
 export function createSessionRecoveryClient(fetcher: typeof fetch, endpoint = NATIVE_SESSION_RECOVERY_ENDPOINT): NativeSessionRecoveryPort {

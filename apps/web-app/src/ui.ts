@@ -3,7 +3,7 @@ import type { ChatEditorOptions } from '@nestos/llm-ui-adapter/contracts';
 import { createFlowContextMenuConfig,
     restoreFlowLibrary } from '@nestos/llm-ui-adapter/startup';
 
-import {loadChatEditor, loadNativeEditor} from './editor-modules';
+import {loadChatEditor, loadFlowEditor, loadNativeEditor} from './editor-modules';
 export {preloadBrowserEditor} from './editor-modules';
 
 type EditorFactory = ReturnType<AppUI['createChatEditor']>;
@@ -27,7 +27,7 @@ export function createBrowserUI(library: Parameters<typeof restoreFlowLibrary>[1
         createAgentEditor: (service, capabilities) => lazyEditorFactory(async () =>
             (await import('@nestos/llm-ui-adapter/settings')).createAgentEditorFactory(service, capabilities)),
         createFlowEditor: deps => lazyEditorFactory(async () =>
-            (await loadChatEditor()).createFlowsEditorFactory(deps)),
+            (await loadFlowEditor()).createFlowsEditorFactory(deps)),
         createFlowContextMenu: deps => createFlowContextMenuConfig({ ...deps, library: library }),
         restoreFlowLibrary: commands => restoreFlowLibrary(commands, library),
         createSkillEditor: service => lazyEditorFactory(async () =>

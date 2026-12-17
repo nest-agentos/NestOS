@@ -6,7 +6,7 @@ import {sha256HexSync} from '@nestos/llm-context';
 import { randomUUID, createModuleLogger } from '@nestos/common';
 import { selectedRules } from './selection';
 import { TWIN_KINDS, type TwinSourceData, type TwinSettings } from './domain';
-import { scanInput, type TwinScanPlan, type TwinScanPlanInput, type TwinScanRun } from './scan-domain';
+import { nextScan, scanInput, type TwinScanPlan, type TwinScanPlanInput, type TwinScanRun } from './scan-domain';
 import { TwinScanStore, retry, type ScanSchedule } from './scan-store';
 import { write, type TwinDataRecord } from './records';
 import { TwinSources } from './sources';
@@ -23,7 +23,7 @@ export class TwinScanPlans {
         const schedule = await this.schedule(id);
         await this.store.commit([write('scan-plan', id, { ...data, connectionFingerprint,
             createdAt: current?.data.createdAt ?? this.store.now(), updatedAt: this.store.now() }, revision),
-            write('checkpoint', scheduleId(id), { planRevision: '', nextAt: data.trigger === 'manual' ? 0 : this.store.now(), signature: '' }, schedule?.revision ?? null)],
+            write('checkpoint', scheduleId(id), { planRevision: '', nextAt: nextScan(data, this.store.now(), true), signature: '' }, schedule?.revision ?? null)],
         sources.map(source => ({ family: 'source', id: source.id, expectedRevision: source.revision })));
         return id;
     }
@@ -42,7 +42,7 @@ export class TwinScanPlans {
         const current = await verify(); if (current) return current;
         try {
             await this.store.commit([write('scan-plan', id, {...data, connectionFingerprint: fingerprint, createdAt: this.store.now(), updatedAt: this.store.now()}, null),
-                write('checkpoint', scheduleId(id), {planRevision: '', nextAt: data.trigger === 'manual' ? 0 : this.store.now(), signature: ''}, null)],
+                write('checkpoint', scheduleId(id), {planRevision: '', nextAt: nextScan(data, this.store.now(), true), signature: ''}, null)],
             sources.map(source => ({family: 'source', id: source.id, expectedRevision: source.revision})));
         } catch (error) {const recovered = await verify(); if (!recovered) throw error; return recovered;}
         const saved = await verify(); if (!saved) throw new Error('TWIN_SCAN_PLAN_MISSING'); return saved;
@@ -182,7 +182,7 @@ export class TwinScanPlans {
         if (eventKey) writes.push(write('checkpoint', eventKey, {runId: id}, null));
         if (planId) {
             const plan = (await this.store.records.get<TwinScanPlan>('scan-plan', planId))!, schedule = await this.schedule(planId);
-            writes.push(write('checkpoint', scheduleId(planId), { planRevision, nextAt: this.store.now() + plan.data.intervalMinutes * 60000, signature }, schedule?.revision ?? null));
+            writes.push(write('checkpoint', scheduleId(planId), { planRevision, nextAt: nextScan(plan.data, this.store.now()), signature }, schedule?.revision ?? null));
         }
         await beforeQueue?.(id);
         await this.store.commit(writes, planId ? [{ family: 'scan-plan', id: planId, expectedRevision: planRevision }] : []);

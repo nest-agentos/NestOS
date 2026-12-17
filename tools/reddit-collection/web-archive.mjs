@@ -56,7 +56,7 @@ async function publishArticle(vfs, file, post, page, existing, replaceExisting) 
 
 const digest = value => createHash('sha256').update(value).digest('hex');
 
-export async function collectWeb(args, context, client = sharpSearchClient(context.signal)) {
+export async function collectWeb(args, context, client = sharpSearchClient(context.signal, fetch, undefined, context)) {
     const {vfs, signal, operationId} = context, started = Date.now(), path = 'web/' + args.site;
     let stage = 'connect';
     if (!vfs?.readFile || !vfs?.writeFile || !operationId) throw failure('WEB_WORKSPACE_REQUIRED');

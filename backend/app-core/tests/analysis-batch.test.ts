@@ -137,3 +137,26 @@ it('refills a free asynchronous slot while the first child is still waiting',asy
     expect(result).toMatchObject({status:'completed',completed:13});
     expect(result.groups.map(g=>g.index)).toEqual([0,1,2]);
 });
+
+it('commits completed children before a slow sibling and only writes while holding the worker slot',async()=>{
+    const {host,read,storage}=fixture();
+    let release!:()=>void, observing=false;
+    const blocked=new Promise<void>(resolve=>{release=resolve;});
+    read.mockImplementationOnce(async()=>{await blocked;return 'late';});
+    host.waitForObservation=async observe=>{
+        observing=true;
+        try {return await observe(host.signal);} finally {observing=false;}
+    };
+    const create=host.create;
+    host.create=(key,value)=>{expect(observing).toBe(false);return create(key,value);};
+    host.presentResult=g=>g.summary?.slice(0,3);
+    const work=runAnalysisBatch(host,plan,'prompt');
+    try {
+        await vi.waitFor(()=>expect(storage.has('session.batch.'+plan.batchId+'.group.1')).toBe(true));
+        expect(storage.has('session.batch.'+plan.batchId+'.group.0')).toBe(false);
+        expect(host.progress).toHaveBeenCalledWith(expect.objectContaining({completed:5}),expect.objectContaining({previews:{1:'sum'}}));
+    } finally {release();}
+    const result=await work;
+    expect(result.groups.map(g=>g.index)).toEqual([0,1,2]);
+    expect(read).toHaveBeenCalledTimes(3);
+});

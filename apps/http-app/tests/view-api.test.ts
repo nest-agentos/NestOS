@@ -1,3 +1,4 @@
+import {randomUUID} from 'node:crypto';
 import {BrowserRequestTrace} from '../src/client/request-trace';
 import { RPC_VERSION } from '@nestos/app-transport/rpc';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest';
@@ -21,6 +22,9 @@ let certificateRoot: string, certificates: string, directory: string, backend: L
 let api: Awaited<ReturnType<typeof createApplicationApi>>, server: Awaited<ReturnType<typeof secureServers>>, auth: Awaited<ReturnType<typeof authenticatedFetch>>;
 const clients: HttpViewClient[] = [];
 const auditEvents: import('@nestos/node-host/logging').AuditEvent[] = [];
+const defaultsFixtureKey = randomUUID();
+const privateDocumentValue = randomUUID();
+
 beforeAll(async () => { certificateRoot = await mkdtemp(path.join(tmpdir(), 'nestos-view-certs-')); certificates = path.join(certificateRoot, 'certs'); await createCertificates(certificates, ['127.0.0.1']); });
 afterAll(async () => { await rm(certificateRoot, { recursive: true, force: true }); });
 beforeEach(async () => {
@@ -47,7 +51,9 @@ it('opens a stable management project and lists its legacy sessions in the workb
         navigation: {projects: [{path: SUPERADMIN_PROJECT_PATH}]},
     });
     const ordinary = await app.backend.workbenchView({initialNavigation: false});
-    expect((await ordinary.browser.fs.driver.getChildren(route)).some(node => String(node.metadata.navigationTarget).endsWith('/' + legacy.sessionId))).toBe(false);
+    // The ordinary workbench includes the protected root for an authorized actor.
+    expect((await app.backend.superadmin!.capabilities()).canView).toBe(true);
+    expect((await ordinary.browser.fs.driver.getChildren(route)).some(node => String(node.metadata.navigationTarget).endsWith('/' + legacy.sessionId))).toBe(true);
     const files = await scoped.browser.fs.driver.getNode(folderBrowserPath(SUPERADMIN_PROJECT_PATH) + '/@files');
     expect(files?.type).toBe('directory');
     await expect(app.services.projects.removeProjectSource(scoped.scopeProject!)).rejects.toMatchObject({code: 'EACCES'});
@@ -247,7 +253,7 @@ it('stages generic binary files through authenticated RPC and inspects the immut
 });
 it('shares purpose defaults between HTTP settings and toolbox and rejects incompatible models', async () => {
     const root = await client('model-defaults'), service = root.services.agentService;
-    await service.saveProvider({ id: 'defaults-test', name: 'Defaults', implementation: 'openai-compatible', apiKey: 'private-key', baseURL: 'https://example.test',
+    await service.saveProvider({ id: 'defaults-test', name: 'Defaults', implementation: 'openai-compatible', apiKey: defaultsFixtureKey, baseURL: 'https://example.test',
         models: [{ id: 'image', name: 'Image', category: 'image', operations: { 'image.generate': {
             inputModalities: ['text'], outputModalities: ['image'], formats: ['png'],
         } } }], media: { 'image.generate': { adapter: 'openai-images' } } });
@@ -258,7 +264,7 @@ it('shares purpose defaults between HTTP settings and toolbox and rejects incomp
     try {
         expect(view.inventory.modelDefaults).toEqual({ 'image.generate': 'defaults-image' });
         expect(view.inventory.connections.get('defaults-image')?.operationModels).toEqual({ 'image.generate': 'Image' });
-        expect(JSON.stringify([...view.inventory.connections])).not.toContain('private-key');
+        expect(JSON.stringify([...view.inventory.connections])).not.toContain(defaultsFixtureKey);
         await expect(service.setModelDefault('chat', 'defaults-image')).rejects.toMatchObject({ code: 'MODEL_DEFAULT_CAPABILITY' });
         await view.resources.setModelDefault('image.generate', null);
         expect(await root.services.llmDriver.getModelDefaults()).toEqual({});
@@ -649,7 +655,7 @@ it.each(['queries', 'file'])('marks an expired %s view without creating a replac
 
 it('records registered RPC names and batch size without recording UI document content or names', async () => {
     const root = await client('diagnostic');
-    await root.backend.writeUiDocuments({ 'private-document-name': { secret: 'private-document-content' } });
+    await root.backend.writeUiDocuments({ 'private-document-name': { secret: privateDocumentValue } });
     await root.backend.readUiDocuments(['private-document-name']);
     const writes = auditEvents.filter(event => event.rpcOperations?.includes('ApplicationBackend.writeUiDocuments'));
     expect(writes).toHaveLength(1); expect(writes[0]).toMatchObject({ rpcKind: 'call', rpcBatchSize: 1 });
@@ -658,6 +664,7 @@ it('records registered RPC names and batch size without recording UI document co
         bodyReadMs: expect.any(Number), viewReadyMs: expect.any(Number), rpcMs: expect.any(Number), responseFlushMs: expect.any(Number),
     }));
     expect(JSON.stringify(auditEvents)).not.toContain('private-document');
+    expect(JSON.stringify(auditEvents)).not.toContain(privateDocumentValue);
     await Promise.all([root.services.projects.list(), root.services.digitalTwin!.getSettings()]);
     for (const operation of ['ProjectService.list', 'DigitalTwinService.getSettings'])
         expect(auditEvents).toContainEqual(expect.objectContaining({rpcKind: 'queries', rpcBatchSize: 1, rpcOperations: [operation]}));

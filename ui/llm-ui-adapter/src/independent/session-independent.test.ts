@@ -98,3 +98,19 @@ it('does not automatically consume another branch call but can explicitly inspec
     expect(await reopened.actions.reconcile!('call')).toMatchObject({status: 'accepted'});
     expect(f.execute).toHaveBeenCalledWith(IndependentCallCommand.Inspect, expect.objectContaining({request: expect.objectContaining({expectedBranch: 'main'})}));
 });
+
+it('refreshes independent calls while the target catalog is pending', async () => {
+    const {binding, execute} = await fixture();
+    const refresh = vi.fn(async () => {});
+    const calls = {refresh, merge: (groups: unknown[][]) => groups.flat(), destroy: vi.fn(), setActive: vi.fn()};
+    Object.assign(binding, {presentation: calls});
+    let release!: () => void;
+    execute.mockImplementationOnce(() => new Promise(resolve => {
+        release = () => resolve({entries: [], issues: []});
+    }));
+    const pending = binding.refreshTargets();
+    try { expect(refresh).toHaveBeenCalledOnce(); }
+    finally { release(); await pending; }
+    await binding.refreshTargets(true, false);
+    expect(refresh).toHaveBeenCalledOnce();
+});

@@ -12,6 +12,14 @@ export function scanCollectionSummary(run: Run['data']): string {
     const progress = run.collectionProgress;
     if (!progress) return '';
     const batch = progress.batchCount === undefined ? '' : `<p>${escapeHTML(t('twin.collectionBatchCount', {count: progress.batchCount}))}</p>`;
+    if (progress.total !== undefined) {
+        const stage = progress.stage ? label('collectionStage.' + progress.stage) + ' · ' : '';
+        const coverage = t('twin.collectionCoverage', {count:progress.processed,total:progress.total,
+            comments:progress.comments ?? 0,partial:progress.partial ?? 0});
+        const wait = progress.nextAt && (run.state === 'running' || progress.cooldown && progress.nextAt > Date.now())
+            ? t(progress.cooldown ? 'twin.collectionCooldown' : 'twin.collectionWait', {time:new Date(progress.nextAt).toLocaleTimeString()}) : '';
+        return batch + '<p>'+escapeHTML(stage + coverage)+'</p>' + (wait ? '<p>'+escapeHTML(wait)+'</p>' : '');
+    }
     return batch + `<p>${escapeHTML(t('twin.collectionProcessed', {count: progress.processed}))}</p>`;
 }
 export function scanRunTiming(run: Run['data']): string {

@@ -3,10 +3,7 @@ import {showAuditNavigation} from './navigation/audit-navigation';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {remoteSessionPath, workbenchHarnessTarget, workbenchSessionProject, workspaceHash} from '@nestos/app-contracts/routing';
 import {ClientWorkbenchState} from './persistence/client-workbench-state';
-import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
 import {renderEntertainmentNavigation} from '@nestos/entertainment-ui';
-import {openTaskDiscussion} from './kanban/task-discussion';
-import {KanbanWindowWorkbench} from './kanban/windows';
 import {folderBrowserPath, parseSessionRoute, resolveBrowserTarget} from '@nestos/app-contracts';
 import {mountContentTitleBar} from './workbench/content-titlebar';
 import {ACTION_ICONS, randomUUID, READING_BACKGROUND_DOCUMENT} from '@nestos/common';
@@ -40,8 +37,6 @@ import { lazyResource } from './lifecycle/lazy-resource';
 import { installStartPage, START_PAGE_ID, START_PAGE_SLUG } from './navigation/start-page';
 import { workspaceStatus } from './navigation/workspace-status';
 import {applyInterfaceLanguage, saveInterfaceLanguage} from './configuration/interface-language';
-import {harnessSettingsSections} from '@nestos/app-settings';
-import { createSettingsAccess } from './configuration/settings-access';
 import { twinSourceMenu } from './digital-twin/source-menu';
 import { DEFAULT_HARNESS_TOOL_IDS } from '@nestos/app-contracts';
 import { FSError } from '@nestos/vfs-core';
@@ -51,7 +46,6 @@ import { ConfigurationDeletionDialog } from './configuration/delete-dialog';
 import {createPageWindows} from './workspaces/page-windows';
 import {unavailableConversationCleanup} from './kanban/unavailable-conversation';
 import {sessionUrl, kanbanEntityPath, kanbanReferenceLink,projectDecisionsPath} from './kanban/links';
-import {sessionInteractionDialog} from './kanban/session-interactions';
 import { TOOLBOX_SCOPE, TOOLBOX_PREFERENCES_DOC } from './toolbox/documents';
 import { TOOLBOX_KINDS, legacyToolboxRoute, toolboxSettingsRoute } from './toolbox/routes';
 import { SESSION_BROWSER_SCOPE } from './persistence/documents';
@@ -221,27 +215,34 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const chatFromFile = createFileChatHandler(backend, request => handleNavigationRequest(request));
     cleanupFns.push(() => ocr.dispose());
     const deletionDialog = new ConfigurationDeletionDialog(services.configuration, undefined, ocr.deletionImpact);
-    const settings = createSettingsAccess(backend, () => workspaces, {
-        cells: services.projects.remoteMounts,
-        channelSettingsPath: options.channelSettingsPath,
-        hostExtensions: options.hostExtensions,
-        cellsManagement: options.cellsManagement,
-        userPermissions: options.userPermissions,
-        saveLanguage: locale => saveInterfaceLanguage(backend, locale),
-        ...harnessSettingsSections(backend, services.kanban),
-        ocr,
-        agentService, connectionService: llmDriver, llmUiEditors: options.ui.llmUiEditors,
-        excludedPages: [
-            ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
-            ...(options.channelSettingsPath ? [] : ['channel']),
-            ...(options.hostExtensions ? [] : ['extensions', 'audit']),
-            ...(options.cellsManagement ? [] : ['cells-management']),
-            ...(options.userPermissions ? [] : ['user-permissions']),
-        ],
-        connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, { readOnly: true }),
-        restoreFlows: options.ui.restoreFlowLibrary ? () => options.ui.restoreFlowLibrary!(commandBus) : undefined,
-        requestDelete: targets => deletionDialog.request(targets),
-    });
+    let settingsAccess: Promise<import('./configuration/settings-access').SettingsAccess> | undefined;
+    const loadSettingsAccess = () => settingsAccess ??= import('./configuration/settings-access').then(({createSettingsAccess}) =>
+        createSettingsAccess(backend, () => workspaces, {
+            cells: services.projects.remoteMounts,
+            channelSettingsPath: options.channelSettingsPath,
+            hostExtensions: options.hostExtensions,
+            cellsManagement: options.cellsManagement,
+            userPermissions: options.userPermissions,
+            saveLanguage: locale => saveInterfaceLanguage(backend, locale),
+            kanban: services.kanban,
+            ocr,
+            agentService, connectionService: llmDriver, llmUiEditors: options.ui.llmUiEditors,
+            excludedPages: [
+                ...(toolboxId ? ['cells', 'providers', 'connections', 'mcp-servers', 'system-prompts'] : []),
+                ...(options.channelSettingsPath ? [] : ['channel']),
+                ...(options.hostExtensions ? [] : ['extensions', 'audit']),
+                ...(options.cellsManagement ? [] : ['cells-management']),
+                ...(options.userPermissions ? [] : ['user-permissions']),
+            ],
+            connectBrowser: (browser, fs, container, factory) => connectEditorLifecycle(browser, fs, container, factory, { readOnly: true }),
+            restoreFlows: options.ui.restoreFlowLibrary ? () => options.ui.restoreFlowLibrary!(commandBus) : undefined,
+            requestDelete: targets => deletionDialog.request(targets),
+        }));
+    const settings = {
+        factory: (async (element, config) => (await loadSettingsAccess()).factory(element, config)) as EditorFactory,
+        files: async () => (await loadSettingsAccess()).files(),
+        close: async () => { if (settingsAccess) await (await settingsAccess).close(); },
+    };
     cleanupFns.push(() => settings.close());
     const createChatFactory = (controls?: import('@nestos/app-contracts/services').WorkbenchChatControls): EditorFactory => {
         const factory = options.ui.createChatEditor(agentService, {
@@ -251,10 +252,11 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         });
         const withMarkdown = createEditorSwapFactory(createDocumentChatFactory(factory, services, backend, options.ui.prepareChatSubmission, request => handleNavigationRequest(request)), backend);
         return async (container, config) => {
-            if (!('conversation' in config) || !config.conversation) {
-                await Promise.all([options.prepareCatalogs?.(), executorUsage.load()]);
-            }
             const initial = config.initialData as import('@nestos/app-contracts/services').SessionEditorInitialData | undefined;
+            if (!('conversation' in config) || !config.conversation) {
+                const prepared = Boolean(initial?.targets && initial?.modelConnections);
+                await Promise.all([prepared ? undefined : options.prepareCatalogs?.(), executorUsage.load()]);
+            }
             const inManagement = initial?.manifest?.folder?.endsWith(SUPERADMIN_PROJECT_PATH + '/@sessions') ?? false;
             return withMarkdown(container, {...config, executorUsage, loadComposerDetails: composerAccountDetails(options.userPermissions?.modelBudgets), composerNavigation: conversationNavigation.composer(inManagement),
                 mountMoreMenu: root => {
@@ -312,7 +314,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     const filesForWorkspace = async (workspace: WorkspaceConfig): Promise<import('@nestos/vfs-core').FileSystemContext> => {
         const cached = workspaceFiles.get(workspace.elementId);
         if (cached) return cached;
-        const fs = workspace.files?.fs ?? (workspace.type === 'settings' ? settings.files()
+        const fs = workspace.files?.fs ?? (workspace.type === 'settings' ? await settings.files()
             : workspace.type === 'skills' ? await skillsFiles.get()
             : workspace.type === 'flows' ? flowEngine.engine
             : ['twin', 'kanban'].includes(workspace.type ?? '') ? await vfs.openFileSystem('/home/admin')
@@ -457,7 +459,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const initial=options.initialRead;
             const initialCatalog = startupKanbanCatalog;
             startupKanbanCatalog = undefined;
-            const {createKanbanWorkspace} = await import('./kanban');
+            const {createKanbanWorkspace, openTaskDiscussion, sessionInteractionDialog} = await import('./kanban');
             const module = createKanbanWorkspace({initialCatalog,initialDecision:initial?.request.decision?{...initial.request.decision,...initial.decision}:undefined,
                 initialTask:initial?.request.task&&initial.task?{...initial.request.task,...initial.task}:undefined,service: services.kanban,
                 sidebar: sidebarEl, editor: editorEl,
@@ -530,8 +532,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                     if (!await confirmHandoff('conversationNavigation.decision', 'conversationNavigation.startDecision')) return;
                     navigationSignal.throwIfAborted();
                     await handleNavigationRequest({target: 'kanban', resourceId: `/board/${encodeURIComponent(boardId)}/@decision`}, true);
-                    const kanban = managerCache.get(routeMap.kanban);
-                    if (!(kanban instanceof KanbanWindowWorkbench)) throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
+                    const kanban = managerCache.get(routeMap.kanban) as {openDecisionCreation?(boardId: string, recurringOnly: boolean): Promise<void>} | undefined;
+                    if (typeof kanban?.openDecisionCreation !== 'function') throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
                     await kanban.openDecisionCreation(boardId, false);
                 } : undefined,
             } : undefined;
@@ -567,9 +569,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const module = createProjectModule({ bindExplanation,services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
                 onUnavailableResource:services.kanban?unavailableConversationCleanup(services.kanban):undefined,
                 createLoopFromSession:services.kanban?.startRecordConversation?async source=>{
-                    await handleNavigationRequest({target:'kanban',resourceId:LOOP_BOARD_PATH},true);
-                    const kanban=managerCache.get('kanban-workspace');
-                    if (!(kanban instanceof KanbanWindowWorkbench)) throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
+                    await handleNavigationRequest({target:'kanban',resourceId:'/@loops'},true);
+                    const kanban=managerCache.get('kanban-workspace') as {openLoopCreation?(source: unknown): Promise<void>} | undefined;
+                    if (typeof kanban?.openLoopCreation !== 'function') throw new Error(translate('kanban.errors.DECISION_SESSION_UNAVAILABLE'));
                     await kanban.openLoopCreation(source);
                 }:undefined,
                 projectDream: services.dream && {service: services.dream,

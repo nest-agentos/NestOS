@@ -549,11 +549,13 @@ export class TwinWorkbench {
             kinds: collectOnly ? [...TWIN_KINDS] : data.getAll('kinds').map(String) as TwinScanRuleInput['kinds'],
             trigger: field(data, 'trigger') as TwinScanRuleInput['trigger'], autoConfirm: data.get('autoConfirm') === 'on',
             runTokenLimit: field(data, 'runTokenLimit').trim() ? Number(data.get('runTokenLimit')) : null,
+            anchorMinuteUtc: field(data, 'trigger') === 'interval' && data.get('anchorUtc')
+                ? Date.parse('1970-01-01T' + data.get('anchorUtc') + 'Z') / 60000 : undefined,
             intervalMinutes: Number(data.get('intervalMinutes')), enabled: data.get('enabled') === 'on' };
         const mode = field(data, 'inputMode');
         if (mode === 'existing' && plan) return this.options.service.saveScanPlan(plan.id, plan.revision,
             {...plan.data, name: input.name, focus: input.focus, executor: input.executor, mode: input.mode ?? plan.data.mode, maxOutputTokens: input.maxOutputTokens, trigger: input.trigger ?? plan.data.trigger,
-                enabled: input.enabled, autoConfirm: input.autoConfirm, runTokenLimit: input.runTokenLimit ?? undefined, intervalMinutes: input.intervalMinutes});
+                enabled: input.enabled, autoConfirm: input.autoConfirm, runTokenLimit: input.runTokenLimit ?? undefined, anchorMinuteUtc: input.anchorMinuteUtc, intervalMinutes: input.intervalMinutes});
         if (mode === 'text') input.input = {kind: 'text', text: field(data, 'inputText')};
         if (mode === 'file') input.input = {kind: 'file', path: field(data, 'inputFilePath')};
         if (mode === 'upload') {

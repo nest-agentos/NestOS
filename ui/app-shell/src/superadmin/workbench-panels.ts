@@ -1,3 +1,6 @@
+import './superadmin.css';
+import {confirmationTiming,type ReportDelivery} from './confirmation-timing';
+import {confirmationDialog} from './confirmation-dialog';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {PendingConfirmationRecord, SessionBlackboardPort, SuperadminChangeEvent, SuperadminPort} from '@nestos/app-contracts/superadmin';
 import {openDecisionProposal, ResourcesView} from './ResourcesView';
@@ -11,6 +14,7 @@ const log = createModuleLogger('superadmin-confirmations');
 
 export interface ManagementPanels {
     port: SuperadminPort;
+    reportDelivery?: ReportDelivery;
     mcpGrants?: import('@nestos/app-contracts/user-permissions').McpGrantManagement;
     canOperate: boolean;
     isAdmin: boolean;
@@ -57,9 +61,10 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         onInsertPrompt?: (text: string) => Promise<void> | void; onSendPrompt?: (text: string) => Promise<void> | void;
     } = {}) {
     const canAct = (record: PendingConfirmationRecord) => options.canOperate && (record.sessionId ?? null) === sessionId;
-    const {dock, render} = confirmationDock(canAct, canAct);
+    const {dock, render, dialog} = confirmationDock(canAct, canAct);
     host.prepend(dock);
     let records = initial ?? [], revision = 0, closed = false;
+    let pendingTiming: ReturnType<typeof confirmationTiming>;
     let blackboard: ReturnType<typeof mountManagementBlackboard> | undefined;
     const renderAll = (list: readonly PendingConfirmationRecord[]) => {
         render(list);
@@ -67,18 +72,21 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
     };
     const upsert = (record: PendingConfirmationRecord) => {
         if (closed) return;
+        if (record.status === 'pending' && records.some(item => item.requestId === record.requestId && item.status !== 'pending')) return;
         if (record.status === 'confirmed' && !record.receipt &&
             records.some(item => item.requestId === record.requestId && item.receipt)) return;
         ++revision;
-        records = [record, ...records.filter(item => item.requestId !== record.requestId)];
+        records = [record, ...records.filter(item => item.requestId !== record.requestId)].slice(0,30);
         renderAll(records);
     };
     const refresh = new ViewRefresh({visible: () => !closed, report: error => {if (!closed) report(error);}, run: async () => {
-        const started = revision;
-        const next = await readConfirmations(options.port, sessionId);
+        const started = revision, timing = pendingTiming;
+        pendingTiming = undefined;
+        timing?.reading();
+        const next = await readConfirmations(options.port, sessionId).catch(error=>{timing?.failed();throw error;});
         if (closed) return;
         if (started !== revision) {refresh.mark('receipt'); return;}
-        records = next; renderAll(records);
+        timing?.rendering(); records = next; renderAll(records); timing?.rendered(false);
     }});
     const release = bindConfirmationCards(dock, {superadmin: options.port, onOpenSession: options.openUrl,
         getRecord: id => records.find(item => item.requestId === id), onChanged: upsert,
@@ -91,20 +99,40 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
     blackboard = sessionId && branch && (options.port.readBlackboard || sessionPort)
         ? mountManagementBlackboard(host, {
             port: options.port, sessionPort, sessionId, branch, canOperate: options.canOperate, isActive,
-            onProposed: upsert, onOpenUrl: options.openUrl, onInsertPrompt, onSendPrompt, report,
+            onProposed: record => {
+                if (closed) return;
+                upsert(record);
+                if (canAct(record) && (isActive?.() ?? true) && !host.closest('[hidden],[inert]')) {
+                    dialog.show(record.requestId);
+                    render(records);
+                }
+            }, onOpenUrl: options.openUrl, onInsertPrompt, onSendPrompt, report,
         })
         : undefined;
     const listen = (event: SuperadminChangeEvent) => {
         progress?.invalidate(event);
         blackboard?.invalidate(event);
+        if (event.kind === 'confirmation') {
+            const timing = confirmationTiming(event,sessionId,options.reportDelivery);
+            const proposal=event.proposal;
+            if (proposal && proposal.sessionId===sessionId && proposal.requestId===event.resourceId
+                && proposal.operationId===event.operationId && proposal.status==='pending') {
+                timing?.rendering(); upsert(proposal); timing?.rendered(true); return;
+            }
+            pendingTiming=timing;
+        }
         if (['confirmation', 'permissions', 'refresh'].includes(event.kind)) refresh.mark(event.kind);
     };
-    const stop = options.observe?.(listen) ?? options.port.onChange(listen);
+    const visibility = new MutationObserver(() => {
+        if (host.hidden || host.inert || isActive?.() === false) dialog.dismiss();
+    });
+    visibility.observe(host, {attributes:true, attributeFilter:['hidden','inert']});
+    const stop = options.observe?.(listen) ?? options.port.onChange(listen,undefined,sessionId ?? undefined);
     progress?.start();
     blackboard?.start();
     if (initial) renderAll(records);
     else void refresh.flush();
-    return {upsert, close: () => {closed = true; void refresh.close(); stop(); release(); progress?.close(); blackboard?.close(); dock.remove();}};
+    return {upsert, close: () => {closed = true; visibility.disconnect(); dialog.dismiss(); void refresh.close(); stop(); release(); progress?.close(); blackboard?.close(); dock.remove();}};
 }
 
 async function requestDecisionReview(port: SuperadminPort, record: PendingConfirmationRecord, records: readonly PendingConfirmationRecord[], allowed: boolean) {
@@ -160,7 +188,10 @@ function confirmationDock(canDiscuss: (record: PendingConfirmationRecord) => boo
     const history = document.createElement('details'), summary = document.createElement('summary');
     summary.textContent = t('superadmin.confirm.history');
     const cards = new Map<string, {markup: string; element: HTMLElement}>();
-    const render = (records: readonly PendingConfirmationRecord[]) => {
+    let current: readonly PendingConfirmationRecord[] = [];
+    const dialog = confirmationDialog(dock, () => render(current));
+    const render = (records: readonly PendingConfirmationRecord[]): void => {
+        current = records;
         const remaining = new Set(records.map(record => record.requestId));
         for (const [id, card] of cards) if (!remaining.has(id)) {card.element.remove(); cards.delete(id);}
         const rows = records.map(record => {
@@ -171,7 +202,11 @@ function confirmationDock(canDiscuss: (record: PendingConfirmationRecord) => boo
             prior?.element.remove(); cards.set(record.requestId, {markup, element});
             return element;
         });
-        const [latest, ...older] = rows;
+        const selected = dialog.current();
+        if (selected && !remaining.has(selected)) return dialog.dismiss();
+        const active = selected ? cards.get(selected)?.element : undefined;
+        placeConfirmationNodes(dialog.slot, active ? [active] : []);
+        const [latest, ...older] = rows.filter(row => row !== active);
         placeConfirmationNodes(body, latest ? [latest, ...(older.length ? [history] : [])] : []);
         placeConfirmationNodes(history, [summary, ...older]);
         const pending = records.filter(record => confirmationStatus(record) === 'pending').length;
@@ -180,7 +215,7 @@ function confirmationDock(canDiscuss: (record: PendingConfirmationRecord) => boo
         if (heading.textContent !== title) heading.textContent = title;
         dock.hidden = rows.length === 0;
     };
-    return {dock, render};
+    return {dock, render, dialog};
 }
 
 function placeConfirmationNodes(parent: HTMLElement, children: readonly HTMLElement[]): void {

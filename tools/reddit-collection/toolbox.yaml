@@ -3,14 +3,14 @@ tools:
   reddit.collect:
     label: Reddit 帖子采集
     parameters:
-      - {name: sources, label: Reddit 来源, description: '可填多个板块或列表 URL，如 ["LocalLLaMA", "r/singularity", "https://www.reddit.com/?feed=home"]。'}
-      - {name: mode, label: 采集方式, optionLabels: {latest: 最新帖子, hot: 热帖, search: 关键词搜索, links: 指定帖子链接}}
+      - {name: sources, label: Reddit 来源, description: '可填多个板块或列表 URL，如 ["LocalLLaMA", "r/singularity", "https://www.reddit.com/r/singularity/hot/"]。'}
+      - {name: mode, label: 采集方式, optionLabels: {hot: 热帖, search: 关键词搜索, links: 指定帖子链接}}
       - {name: query, label: 搜索关键词}
       - {name: urls, label: 帖子链接}
-      - {name: limit, label: 每批帖子上限}
+      - {name: limit, label: 每批帖子上限（最多 50 篇）}
       - {name: connection, label: Reddit Data API 连接, connectionType: reddit-data-api}
-      - {name: minAgeMinutes, label: 发帖最小年龄（分钟）, description: 仅最新帖子模式，包含此边界。}
-      - {name: maxAgeMinutes, label: 发帖最大年龄（分钟）, description: 仅最新帖子模式，不包含此边界。}
+      - {name: minAgeMinutes, label: 发帖最小年龄（分钟）, description: 仅 Hot 热帖模式，包含此边界。}
+      - {name: maxAgeMinutes, label: 发帖最大年龄（分钟）, description: 仅 Hot 热帖模式，不包含此边界。}
       - {name: minComments, label: 最少评论数, description: 包含此计数，例如要超过 20 条就填 21。}
   web.collect:
     label: 网页采集

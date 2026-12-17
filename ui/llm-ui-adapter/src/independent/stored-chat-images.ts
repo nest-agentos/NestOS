@@ -1,5 +1,5 @@
 import {randomUUID} from '@nestos/common';
-import {resolveResize, validateSpec, type ImageResizePolicy} from '@nestos/image-parser';
+import {resolveResize, validateSpec, type ImageResizePolicy} from '@nestos/image-parser/processing';
 import type {AttachmentRef} from '@nestos/llm-ui';
 import type {DraftFileRecord} from '../services/DraftFilesCodec';
 import type {ImageAssetMetadata, ImageEditingHost} from './image-editing';

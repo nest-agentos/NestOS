@@ -2,7 +2,7 @@ import { createModuleLogger, escapeHTML, randomUUID, t } from '@nestos/common';
 import { type ICommandBus } from '@nestos/llm-session/contracts';
 import { SessionCommand } from '@nestos/llm-session/contracts';
 import { FlowCommand } from '@nestos/llm-flow/contracts';
-import { DagWorkbench } from '../components/DagWorkbench';
+import type { DagWorkbench } from '../components/DagWorkbench';
 import {runLabel} from './run-presentation';
 
 export interface Branches { currentBranch: string; branches: Array<{ name: string; taskIds: string[]; runs?: Array<{ taskId: string; flowId: string; revision: number }> }> }
@@ -29,21 +29,28 @@ export function openSessionFlowOutputs(commands: ICommandBus, sessionId: string,
     const select = dialog.querySelector<HTMLSelectElement>('[data-run]')!;
     const branch = dialog.querySelector<HTMLSelectElement>('[data-branch]')!;
     let memberships: Branches = { currentBranch: '', branches: [] }, runs: Run[] = [];
-    const workbench = new DagWorkbench(body, { commands, readOnly: true, hideBackButton: true, backLabel: t('flow.transcript.close'),
-        onModeChange: mode => { if (mode === 'design') dialog.close(); } });
+    let workbench: DagWorkbench | undefined, selection = 0;
     let revision = 0, timer: ReturnType<typeof setTimeout> | undefined;
     const close = () => dialog.close();
-    dialog.addEventListener('close', () => { revision++; clearTimeout(timer); workbench.destroy(); signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+    dialog.addEventListener('close', () => { revision++; clearTimeout(timer); workbench?.destroy(); signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
     signal.addEventListener('abort', close, { once: true });
     dialog.querySelector('[data-close]')!.addEventListener('click', close);
     const open = async () => {
         if (!select.value || signal.aborted) return;
-        try { await workbench.openRun(select.value, sessionId); }
-        catch (error) { if (dialog.isConnected) message.textContent = String(error);
+        const current = ++selection, taskId = select.value;
+        try {
+            const {DagWorkbench} = await import('../components/DagWorkbench');
+            if (current !== selection || signal.aborted || !dialog.open || taskId !== select.value) return;
+            workbench ??= new DagWorkbench(body, {commands, readOnly: true, hideBackButton: true, backLabel: t('flow.transcript.close'),
+                onModeChange: mode => { if (mode === 'design') dialog.close(); }});
+            await workbench.openRun(taskId, sessionId);
+        }
+        catch (error) { if (current !== selection || signal.aborted || !dialog.open) return;
+            message.textContent = String(error);
             log.warn('flow.outputs', {operationId, sessionId, taskId: select.value, stage: 'run-read', result: 'failure', durationMs: Date.now() - started, code: 'FLOW_OUTPUT_READ_FAILED'}); }
     };
     const showBranch = async () => {
-        workbench.destroy();
+        selection++; workbench?.destroy(); workbench = undefined;
         const selected = memberships.branches.find(item => item.name === branch.value);
         const allowed = new Set(branch.value === '' ? unlinkedSessionRuns(runs, memberships, sessionId).map(run => run.taskId) : selected?.taskIds ?? []);
         const ownRuns = runs.filter(run => run.sessionId === sessionId && allowed.has(run.taskId)), previous = select.value || initialTaskId || '';

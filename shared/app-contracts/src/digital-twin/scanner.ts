@@ -22,10 +22,11 @@ export interface TwinToolTarget {kind: 'tool'; id: string; version: string; dige
 export const TWIN_COLLECTION_WORKSPACES = ['emails', 'calendar', 'notes', 'home'] as const;
 export type TwinCollectionWorkspace = typeof TWIN_COLLECTION_WORKSPACES[number];
 export type TwinCollectionExecutor = (TwinScannerExecutor | {target: TwinToolTarget; values?: Record<string, JsonValue>}) & {
-    destination?: TwinCollectionWorkspace; projectId?: string; directory?: string;
+    timeoutMs?: number; destination?: TwinCollectionWorkspace; projectId?: string; directory?: string;
 };
 /** Tool-owned cursors stay private; the platform only observes batch completion and work counts. */
-export interface TwinCollectionProgress {version: 1; complete: boolean; processed: number; batchCount?: number}
+export interface TwinCollectionProgress {version: 1; complete: boolean; processed: number; batchCount?: number;
+    stage?: 'listing' | 'reading' | 'replies' | 'paused' | 'done'; total?: number; comments?: number; partial?: number; nextAt?: number; cooldown?: boolean}
 export interface TwinScannerTool {
     hidden?: boolean;
     presentation?: Pick<import('../ports/flow-installation').ToolPackageConfiguration['tools'][number], 'parameters' | 'advanced' | 'optionLabels'>;
@@ -35,6 +36,8 @@ export interface TwinScannerTool {
 }
 export function collectionExecutor(value: TwinCollectionExecutor | undefined): TwinCollectionExecutor | undefined {
     if (value === undefined) return;
+    if (value.timeoutMs !== undefined && (!Number.isSafeInteger(value.timeoutMs) || value.timeoutMs < 120000 || value.timeoutMs > 1800000))
+        throw new Error('TWIN_COLLECTION_TARGET_INVALID');
     if (value.projectId !== undefined && (value.target?.kind !== 'tool' || value.destination !== undefined
         || typeof value.projectId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(value.projectId)))
         throw new Error('TWIN_COLLECTION_DESTINATION_INVALID');

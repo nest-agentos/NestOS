@@ -1,5 +1,5 @@
 import { createFile } from '@nestos/vfs-core';
-import { favoriteKey, projectNavigation, projectFileSource, projectWorkspaceAccess, toolGrant } from '@nestos/app-contracts';
+import { favoriteKey, projectNavigation, projectFileSource, projectWorkspaceAccess, toolGrant } from '@nestos/app-contracts/client';
 import type { ProjectFavoriteTarget,RemoteSessionStatus } from '@nestos/app-contracts/services';
 import {installWorkbenchObservers} from './workbench-observers';
 import {readSessionHistory} from './session-history';

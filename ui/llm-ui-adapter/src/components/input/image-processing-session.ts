@@ -1,4 +1,4 @@
-import {createImageProcessor, resolveResize, type ImageProcessor, type ImageResizePolicy, type ImageSource, type ImageSpec} from '@nestos/image-parser';
+import {DEFAULT_IMAGE_POLICY, IMAGE_PROCESSOR_VERSION, resolveResize, type ImageProcessor, type ImageResizePolicy, type ImageSource, type ImageSpec} from '@nestos/image-parser/processing';
 import {randomUUID, t} from '@nestos/common';
 
 /** Product default; explicit user and agent policies retain precedence. */
@@ -11,7 +11,7 @@ export class ImageProcessingSession {
     private processor?: ImageProcessor;
     private readonly lifetime = new AbortController();
     constructor(private readonly resize: () => ImageResizePolicy, private readonly borrowed?: ImageProcessor) {}
-    get engine(): ImageProcessor {return this.processor ??= this.borrowed ?? createImageProcessor();}
+    get engine(): ImageProcessor {return this.processor ??= this.borrowed ?? deferredProcessor(this.lifetime.signal);}
     getResize(): ImageResizePolicy {return resolveResize(this.resize());}
     getKey(resize = this.getResize()): string {return imageProcessingKey(resize, this.engine);}
     assertPolicy(resize: ImageResizePolicy, signal: AbortSignal): void {
@@ -42,4 +42,22 @@ export class ImageProcessingSession {
 
 export function imageProcessingKey(resize: ImageResizePolicy, processor: ImageProcessor): string {
     return JSON.stringify([resize, processor.id, processor.version]);
+}
+
+// Revision checks during draft hydration only need the identity, never an engine.
+function deferredProcessor(lifetime: AbortSignal): ImageProcessor {
+    let engine: ImageProcessor | undefined;
+    const load = async (signal: AbortSignal) => {
+        lifetime.throwIfAborted(); signal.throwIfAborted();
+        const {createImageProcessor} = await import('@nestos/image-parser');
+        lifetime.throwIfAborted(); signal.throwIfAborted();
+        return engine ??= createImageProcessor();
+    };
+    return {
+        id: 'image-parser', version: IMAGE_PROCESSOR_VERSION, defaults: DEFAULT_IMAGE_POLICY,
+        async detect(source, options) {return (await load(options.signal)).detect!(source, options);},
+        async inspect(source, options) {return (await load(options.signal)).inspect(source, options);},
+        async process(source, spec, options) {return (await load(options.signal)).process(source, spec, options);},
+        async dispose() {await engine?.dispose();}
+    };
 }

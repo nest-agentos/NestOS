@@ -40,32 +40,30 @@ it.each([
 ])('boots $slug before SSE and pins later requests to the authenticated bootstrap identity', async ({slug, resource}) => {
     history.replaceState({}, '', '/#/' + slug + '/' + encodeURIComponent(resource));
     const host=new RpcPeer('server',async()=>({}));releases.push(()=>host.close());
-    const bootstrap=await host.bootstrap({backend:{},services:{projects:{}}});
-    const fetcher=vi.fn(async(input:unknown,_init?:RequestInit)=>{
-        if (new URL(String(input), location.origin).pathname.startsWith('/api/v1/bus/pages/')) {
-            const read = JSON.parse(new URL(String(input), location.origin).searchParams.get('read')!);
-            return Response.json({request: read}, {headers: {'X-NestOS-Authenticated-User':'admin'}});
-        }
+    const fetcher=vi.fn(async(input:unknown,init?:RequestInit)=>{
         if(String(input).includes('/events?'))return new Response(new ReadableStream<Uint8Array>(),{headers:{'X-NestOS-View-Resume':'1'}});
+        const read = JSON.parse(String(init?.body)).startup?.read;
+        const bootstrap = await host.bootstrap({backend:{}, services:{projects:{}},
+            ...(read && {initialRead: {request: read}})});
         return Response.json(bootstrap,{headers:{'X-NestOS-Authenticated-User':'admin'}});
     });
     vi.stubGlobal('fetch',fetcher);
     const client=connectApplication();releases.push(()=>client.close());
     const ready = await client.ready;
-    expect(fetcher).toHaveBeenCalledTimes(slug === 'kanban' ? 2 : 1);
+    expect(fetcher).toHaveBeenCalledTimes(1);
     const [route,init]=fetcher.mock.calls.find(([url]) => url === '/api/application')!;
     expect(route).toBe('/api/application');
     const packet = JSON.parse(String(init?.body));
     if (slug === 'kanban') {
-        expect(packet.initialRead).toBeUndefined();
+        expect(packet.startup.read.task).toEqual({boardId: 'tasks', itemId: 'manager'});
         expect(ready.initialRead?.request.task).toEqual({boardId: 'tasks', itemId: 'manager'});
     }
     else expect(packet.initialView).toMatchObject({resourceId: resource, documents: ['theme', 'locale', 'session-browser:v1:admin.ui', 'reading-background'],
         workbench: {initialNavigation: false}});
-    expect(new Headers(init?.headers).get('X-NestOS-User')).toBe(slug === 'kanban' ? 'admin' : null);
+    expect(new Headers(init?.headers).get('X-NestOS-User')).toBeNull();
     await client.startDeferredEvents!();
     if (slug === 'kanban') {
-        expect(fetcher).toHaveBeenCalledTimes(2);
+        expect(fetcher).toHaveBeenCalledTimes(1);
         client.prepareWorkspaceEvents('workbench');
     }
     await vi.waitFor(() => expect(fetcher.mock.calls.at(-1)?.[0]).toMatch(/\/events\?.*&after=0/));

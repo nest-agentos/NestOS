@@ -25,6 +25,21 @@ it('supports repositories without load snapshots and reads preferences after bra
     ]);
 });
 
+it('uses the bound branch without switching and rejects a cached projection for an older branch', async () => {
+    let boundBranch = 'main';
+    const execute = vi.fn(async () => ({boundBranch, sessions: []}));
+    const getLoadState = vi.fn(async () => ({manifest: {currentBranch: boundBranch, title: boundBranch}, settings: {}}));
+    const service = new SessionService({getLoadState, subscribe: () => () => {}} as unknown as ISessionRepository,
+        {execute} as unknown as ICommandBus);
+    try {
+        await service.loadSession('s', 'fallback', 'main');
+        boundBranch = 'review';
+        expect((await service.loadSession('s', 'fallback', 'review')).title).toBe('review');
+        expect(execute).toHaveBeenCalledTimes(2);
+        expect(getLoadState).toHaveBeenCalledTimes(2);
+    } finally { service.dispose(); }
+});
+
 function cachedFixture() {
     const listeners: Array<(change?: SessionRepositoryChange) => void> = [];
     const unsubscribe = vi.fn();

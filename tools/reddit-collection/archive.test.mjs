@@ -120,7 +120,7 @@ test('stops reply requests when Reddit rate limits a branch', async () => {
     const result = await expandRedditReplies(root, post, client, undefined, true);
     assert.equal(calls, 1);
     assert.equal(result.code, 'REDDIT_UPSTREAM_HTTP_429');
-    assert.equal(result.recent, '');
+    assert.equal(result.comments, 0);
 });
 
 test('joins both page formats without dropping a real content newline', async () => {
@@ -194,9 +194,9 @@ test('archives discussion without sponsored blocks or per-request search IDs', (
     assert.doesNotMatch(content.text, /Sponsored message|\/user\/sponsor|cId=|iId=/);
 });
 
-test('keeps the public Reddit home and accepts multiple subreddit spellings', () => {
+test('uses Hot for the public home and accepts multiple subreddit spellings', () => {
     assert.deepEqual(redditListing('LocalLLaMA'), redditListing('https://www.reddit.com/r/LocalLLaMA/'));
-    assert.deepEqual(redditListing('https://www.reddit.com/?feed=home'), {url: 'https://www.reddit.com/?feed=home'});
+    assert.deepEqual(redditListing('https://www.reddit.com/?feed=home'), {url: 'https://www.reddit.com/hot/'});
     assert.equal(redditPost('/r/singularity/comments/ABC/title/', 'singularity').id, 'abc');
     assert.equal(redditPost('https://example.org/r/singularity/comments/abc/'), undefined);
 });
@@ -210,13 +210,13 @@ test('dispatches the hot listing while honoring an explicit source order', async
     };
     const client = {async connect() {}, async call(_tool, {url}) {
         visited.push(url);
-        if (url.endsWith('/hot/')) return url + '\n\n[Post](/r/LocalLLaMA/comments/abc/title/)';
-        if (url.endsWith('/top/')) return url + '\n\n[Post](/r/singularity/comments/xyz/title/)';
+        if (url.endsWith('/localllama/hot/')) return url + '\n\n[Post](/r/LocalLLaMA/comments/abc/title/)';
+        if (url.endsWith('/singularity/hot/')) return url + '\n\n[Post](/r/singularity/comments/xyz/title/)';
         return '# A post\n' + url + '\n\nBody';
     }};
     const sources = ['LocalLLaMA', 'https://www.reddit.com/r/singularity/top/'];
     assert.equal((await collectReddit({mode: 'hot', sources, limit: 2}, {operationId: 'hot', vfs}, client)).written, 2);
-    assert.deepEqual(visited.slice(0, 2), ['https://www.reddit.com/r/localllama/hot/', 'https://www.reddit.com/r/singularity/top/']);
+    assert.deepEqual(visited.filter(url => url.endsWith('/hot/')), ['https://www.reddit.com/r/localllama/hot/', 'https://www.reddit.com/r/singularity/hot/']);
 });
 
 test('archives relative Reddit links once across listings and repeated runs', async () => {
@@ -231,8 +231,8 @@ test('archives relative Reddit links once across listings and repeated runs', as
     }};
     const args = {mode: 'latest', sources: ['LocalLLaMA', 'https://www.reddit.com/?feed=home'], limit: 5};
     assert.equal((await collectReddit(args, {operationId: 'first', vfs}, client)).written, 1);
-    assert.equal((await collectReddit(args, {operationId: 'second', vfs}, client)).skipped, 1);
-    assert.equal(requests.length, 1);
+    assert.equal((await collectReddit(args, {operationId: 'second', vfs}, client)).written, 1);
+    assert.equal(requests.length, 2);
     assert.match(files.get('reddit/abc.email'), /Message-ID: <abc@reddit\.com>/);
     assert.match(files.get('reddit/abc.email'), /## 帖子正文\n\nBody/);
 });
@@ -254,7 +254,7 @@ test('upgrades a body-only archive using the full permalink and preserves popula
         async writeFile(path, value) {files.set(path, value);},
     };
     const client = {async connect() {}, async call(_method, {url}) {
-        if (url.endsWith('/new/')) return url + '\n\n[An article](' + permalink + ')';
+        if (url.endsWith('/hot/')) return url + '\n\n[An article](' + permalink + ')';
         assert.equal(url, permalink + '?sort=top');
         return '# Reddit - The heart of the internet\n' + url + '\n\nSkip to main content\n\n# An article\n\nThe real excerpt.\n\n-   [Home](/?feed=home)\n\nOpen comment sort options\n\nSort for this post\n\n#  Comments Section\n\n[u/example](/user/example/)\n\nA popular reply.\n\n[More replies](/comment/abc/)\n\n- [Home](/?feed=home)';
     }};
@@ -410,9 +410,9 @@ test('supplements an incomplete first archive without overwriting an existing on
     assert.equal(result.partialReplies, 1);
     const content = files.get(path);
     assert.equal(content.match(/A visible comment/g)?.length, 1);
-    assert.match(content, /按最新排序补采[\s\S]+A newer comment/);
+    assert.doesNotMatch(content, /按最新排序补采|A newer comment/);
     assert.match(content, /部分折叠回复不可用/);
     await assert.rejects(collectReddit(args, {operationId: 'redownload', vfs}, client), {code: 'REDDIT_REPLY_BRANCH_UNAVAILABLE'});
     assert.equal(files.get(path), content);
-    assert.equal(requests.filter(url => url.endsWith('?sort=new')).length, 1);
+    assert.equal(requests.filter(url => url.endsWith('?sort=new')).length, 0);
 });

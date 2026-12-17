@@ -2,6 +2,7 @@ export const SUPERADMIN_MODULE_ID = 'superadmin';
 export const SUPERADMIN_SESSION_PREFIX = 'superadmin:';
 export const SUPERADMIN_PROJECT_ID = 'root';
 export const SUPERADMIN_PROJECT_PATH = '/@superadmin';
+export const SUPERADMIN_SESSIONS_FOLDER = SUPERADMIN_PROJECT_PATH + '/@sessions';
 
 export type SuperadminResourceKind =
     | 'host'
@@ -450,6 +451,10 @@ export interface SuperadminChangeEvent {
     resourceId?: string;
     revision: number;
     created?: true;
+    /** Sent only to a matching, authorized confirmation subscription. */
+    proposal?: PendingConfirmationRecord;
+    publishedAt?: number;
+    operationId?: string;
 }
 
 export interface SuperadminBlackboardItem {
@@ -594,5 +599,5 @@ export interface SuperadminPort {
     setSessionsArchived(input: SuperadminSessionArchiveRequest): Promise<SuperadminSessionArchiveResult>;
     deleteSession(sessionId: string): Promise<void>;
     requestSessionDeletions?(sessionIds: readonly string[]): Promise<import('./ports/session').SessionDeletionAcceptance[]>;
-    onChange(listener: (event: SuperadminChangeEvent) => void, after?: import('@nestos/vfs-core').EventCursor): () => void;
+    onChange(listener: (event: SuperadminChangeEvent) => void, after?: import('@nestos/vfs-core').EventCursor, confirmationSessionId?: string, resumeRequestId?: string): () => void;
 }

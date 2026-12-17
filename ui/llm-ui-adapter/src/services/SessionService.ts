@@ -53,7 +53,8 @@ export class SessionService {
             return initial;
         }
         let snapshot = await this.commands.execute<SessionSnapshot>(SessionCommand.Bind, { sessionId });
-        if (branch !== undefined && snapshot.view?.manifest.currentBranch !== branch) {
+        const boundBranch = snapshot.view?.manifest.currentBranch ?? snapshot.boundBranch;
+        if (branch !== undefined && boundBranch !== branch) {
             await this.commands.execute('vcs.branch.switch', { branchName: branch });
             // Branch selection changes the projection; read it without rebinding.
             snapshot = await this.commands.execute<SessionSnapshot>(SessionCommand.GetSnapshot);
@@ -61,7 +62,7 @@ export class SessionService {
             this.projections.delete(sessionId);
         }
         const cached = snapshot.view ? undefined : this.readProjection(sessionId);
-        if (cached) {
+        if (cached && (!boundBranch || cached.manifest.currentBranch === boundBranch)) {
             return { sessionId, snapshot, title: cached.title, manifest: cached.manifest, settings: cached.settings };
         }
         // The binding already read the projection in the same snapshot; only read the store when

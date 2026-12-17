@@ -1,4 +1,5 @@
-import {mergeOperationRecords, type OperationRecord} from '@nestos/llm-ui';
+import {mergeOperationRecords} from '@nestos/llm-ui/operations';
+import type {OperationRecord} from '@nestos/llm-ui';
 import type {ConversationUIState, ISessionRepository} from '@nestos/llm-session/contracts';
 import {createModuleLogger, randomUUID, t} from '@nestos/common';
 import {writeUIStateConditionally, type SessionUIStateWriter} from './conditional-ui-state';

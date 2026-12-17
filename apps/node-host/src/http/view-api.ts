@@ -326,7 +326,7 @@ export class ViewApi {
         };
         response.once('close', detach);
         response.once('finish', detach);
-        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store',
+        response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no',
             'X-NestOS-View-Resume': '1', ...(resume ? {'X-NestOS-View-Head': String(client.events.head)} : {})});
         client.events.attach(response, after, resume || url.searchParams.get('resume') === '1');
         if(responseOpen(response))writeText(response, ': connected\n\n');

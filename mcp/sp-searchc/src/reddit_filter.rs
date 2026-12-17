@@ -84,8 +84,6 @@ struct Listing {
 struct ScanProgress {
     result: Scan,
     seen_posts: HashSet<String>,
-    previous_timestamp: u64,
-    ordered: bool,
 }
 
 impl ScanProgress {
@@ -93,8 +91,6 @@ impl ScanProgress {
         Self {
             result: Scan::default(),
             seen_posts: HashSet::new(),
-            previous_timestamp: u64::MAX,
-            ordered: true,
         }
     }
 
@@ -102,15 +98,12 @@ impl ScanProgress {
         self.result.pages += 1;
         // A pure shell has no metadata gap. An unreadable post makes coverage uncertain.
         if listing.missing_metadata {
-            self.ordered = false;
             self.result.incomplete_reason = Some("REDDIT_PAGE_METADATA_UNAVAILABLE");
         }
         for post in listing.posts {
             if !self.seen_posts.insert(post.id.clone()) {
                 continue;
             }
-            self.ordered &= post.created_at <= self.previous_timestamp;
-            self.previous_timestamp = post.created_at;
             self.result.scanned += 1;
             if post.created_at > window.oldest
                 && post.created_at <= window.newest
@@ -119,7 +112,8 @@ impl ScanProgress {
                 self.result.posts.push(post);
             }
         }
-        self.result.covered_window = self.ordered && self.previous_timestamp <= window.oldest;
+        self.result.covered_window =
+            listing.next.is_none() && self.result.incomplete_reason.is_none();
         listing.next.filter(|_| !self.result.covered_window)
     }
 }
@@ -172,7 +166,7 @@ fn next_page(document: &Html, base: &Url, args: &Args) -> Option<Url> {
         .filter_map(|node| base.join(node.attr("src")?).ok())
         .find(|url| {
             url.origin() == base.origin()
-                && url.path() == "/svc/shreddit/community-more-posts/new/"
+                && url.path() == "/svc/shreddit/community-more-posts/hot/"
                 && url.query_pairs().any(|(key, value)| {
                     key == "name" && value.eq_ignore_ascii_case(&args.community)
                 })
@@ -189,7 +183,7 @@ fn partial_selector() -> &'static Selector {
 }
 
 /// The community-more-posts path that serves a listing's posts as an HTML fragment.
-const MORE_PATH: &str = "/svc/shreddit/community-more-posts/new/";
+const MORE_PATH: &str = "/svc/shreddit/community-more-posts/hot/";
 
 /// Whether `url` points at this community's more-posts partial, with or without a cursor.
 fn is_more_posts(url: &Url, base: &Url, args: &Args) -> bool {
@@ -202,7 +196,7 @@ fn is_more_posts(url: &Url, base: &Url, args: &Args) -> bool {
 
 fn is_listing_head(url: &Url, args: &Args) -> bool {
     url.path()
-        .eq_ignore_ascii_case(&format!("/r/{}/new/", args.community))
+        .eq_ignore_ascii_case(&format!("/r/{}/hot/", args.community))
 }
 
 /// A listing head that served no posts and no cursor still has its posts in the more-posts
@@ -321,6 +315,9 @@ async fn scan(
             progress.result.incomplete_reason = Some("REDDIT_PAGE_CURSOR_REPEATED");
             break;
         }
+        if progress.result.pages > 0 && cursor.host_str() == Some("www.reddit.com") {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+        }
         let listing = match page(client, args, &cursor, deadline, &mut jar).await {
             Ok(listing) => listing,
             Err(error) if progress.result.pages > 0 => {
@@ -346,7 +343,7 @@ pub(crate) async fn run(client: &Client, args: Args) -> Result<String, Failure> 
         .try_into()
         .map_err(|_| Failure::new("REDDIT_FILTER_CLOCK_INVALID"))?;
     let window = args.window(now)?;
-    let cursor = Url::parse(&format!("https://www.reddit.com/r/{}/new/", args.community)).unwrap();
+    let cursor = Url::parse(&format!("https://www.reddit.com/r/{}/hot/", args.community)).unwrap();
     let mut result = scan(client, &args, window, cursor).await?;
     if !result.covered_window {
         let code = *result
@@ -375,7 +372,7 @@ mod tests {
 
     #[test]
     fn filters_page_cards_by_exact_boundaries_and_total_comments() {
-        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/new/").unwrap();
+        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/hot/").unwrap();
         let args = Args {
             community: "LocalLLaMA".into(),
             min_age_minutes: 300,
@@ -392,7 +389,7 @@ mod tests {
             card("included", "2026-12-10T04:00:00.000000+0000", 8),
             card("few", "2026-12-10T03:00:00Z", 7),
             card("old", "2026-12-10T02:00:00Z", 10),
-            "<faceplate-partial src='/svc/shreddit/community-more-posts/new/?after=abc&amp;name=LocalLLaMA'></faceplate-partial>".into(),
+            "<faceplate-partial src='/svc/shreddit/community-more-posts/hot/?after=abc&amp;name=LocalLLaMA'></faceplate-partial>".into(),
         ].join("");
         let listing = parse_listing(document.as_bytes(), &base, &args).unwrap();
         assert!(listing.next.is_some());
@@ -403,7 +400,7 @@ mod tests {
         progress.append(listing, &window);
         let result = progress.result;
         assert_eq!(result.scanned, 4);
-        assert!(result.covered_window);
+        assert!(!result.covered_window);
         assert_eq!(
             result
                 .posts
@@ -423,7 +420,7 @@ mod tests {
 
     #[test]
     fn follows_the_next_cursor_when_the_first_page_has_no_cards() {
-        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/new/").unwrap();
+        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/hot/").unwrap();
         let args = Args {
             community: "LocalLLaMA".into(),
             min_age_minutes: 300,
@@ -432,7 +429,7 @@ mod tests {
         };
         // A scripted shell: cards load from the community-more-posts partial.
         let shell = "<shreddit-post post-title='Loading'></shreddit-post>\
-            <faceplate-partial slot='load-after' src='/svc/shreddit/community-more-posts/new/?after=abc&amp;name=LocalLLaMA'></faceplate-partial>";
+            <faceplate-partial slot='load-after' src='/svc/shreddit/community-more-posts/hot/?after=abc&amp;name=LocalLLaMA'></faceplate-partial>";
         let listing = parse_listing(shell.as_bytes(), &base, &args).unwrap();
         assert!(listing.posts.is_empty());
         assert!(listing.next.is_some(), "cursor should keep the scan going");
@@ -440,7 +437,7 @@ mod tests {
 
     #[test]
     fn cursorless_shell_falls_back_to_the_feed_reload_url() {
-        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/new/").unwrap();
+        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/hot/").unwrap();
         let args = Args {
             community: "LocalLLaMA".into(),
             min_age_minutes: 300,
@@ -448,18 +445,18 @@ mod tests {
             min_comments: 8,
         };
         // No inline cards and no load-after cursor, only the feed's reload-url.
-        let shell = "<shreddit-feed reload-url='/svc/shreddit/community-more-posts/new/?name=LocalLLaMA'></shreddit-feed>";
+        let shell = "<shreddit-feed reload-url='/svc/shreddit/community-more-posts/hot/?name=LocalLLaMA'></shreddit-feed>";
         let listing = parse_listing(shell.as_bytes(), &base, &args).unwrap();
         assert!(listing.posts.is_empty());
         assert_eq!(
             listing.next.as_ref().map(Url::as_str),
-            Some("https://www.reddit.com/svc/shreddit/community-more-posts/new/?name=LocalLLaMA")
+            Some("https://www.reddit.com/svc/shreddit/community-more-posts/hot/?name=LocalLLaMA")
         );
     }
 
     #[test]
     fn cursorless_shell_without_reload_url_builds_the_partial() {
-        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/new/").unwrap();
+        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/hot/").unwrap();
         let args = Args {
             community: "LocalLLaMA".into(),
             min_age_minutes: 300,
@@ -471,13 +468,13 @@ mod tests {
         let listing = parse_listing(shell.as_bytes(), &base, &args).unwrap();
         assert_eq!(
             listing.next.as_ref().map(Url::as_str),
-            Some("https://www.reddit.com/svc/shreddit/community-more-posts/new/?name=LocalLLaMA")
+            Some("https://www.reddit.com/svc/shreddit/community-more-posts/hot/?name=LocalLLaMA")
         );
     }
 
     #[test]
     fn bare_head_without_any_markup_still_reaches_the_partial() {
-        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/new/").unwrap();
+        let base = Url::parse("https://www.reddit.com/r/LocalLLaMA/hot/").unwrap();
         let args = Args {
             community: "LocalLLaMA".into(),
             min_age_minutes: 300,
@@ -490,14 +487,14 @@ mod tests {
         assert!(listing.posts.is_empty());
         assert_eq!(
             listing.next.as_ref().map(Url::as_str),
-            Some("https://www.reddit.com/svc/shreddit/community-more-posts/new/?name=LocalLLaMA")
+            Some("https://www.reddit.com/svc/shreddit/community-more-posts/hot/?name=LocalLLaMA")
         );
     }
 
     #[test]
     fn empty_partial_page_does_not_loop_onto_itself() {
         let base = Url::parse(
-            "https://www.reddit.com/svc/shreddit/community-more-posts/new/?name=LocalLLaMA",
+            "https://www.reddit.com/svc/shreddit/community-more-posts/hot/?name=LocalLLaMA",
         )
         .unwrap();
         let args = Args {
@@ -517,21 +514,21 @@ mod tests {
     async fn scan_two_pages(first_card: &str) -> Scan {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cursor = Url::parse(&format!(
-            "http://{}/r/LocalLLaMA/new/",
+            "http://{}/r/LocalLLaMA/hot/",
             listener.local_addr().unwrap()
         ))
         .unwrap();
         let first = format!(
-            "{first_card}<faceplate-partial src='/svc/shreddit/community-more-posts/new/?after=next&amp;name=LocalLLaMA'></faceplate-partial>"
+            "{first_card}<faceplate-partial src='/svc/shreddit/community-more-posts/hot/?after=next&amp;name=LocalLLaMA'></faceplate-partial>"
         );
         let second = "<shreddit-post id='t3_older' permalink='https://www.reddit.com/r/LocalLLaMA/comments/older/' created-timestamp='2026-12-11T02:00:00Z' comment-count='10'></shreddit-post>";
         let router = Router::new()
             .route(
-                "/r/LocalLLaMA/new/",
+                "/r/LocalLLaMA/hot/",
                 get(move || async move { HtmlResponse(first) }),
             )
             .route(
-                "/svc/shreddit/community-more-posts/new/",
+                "/svc/shreddit/community-more-posts/hot/",
                 get(move || async move { HtmlResponse(second) }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -566,7 +563,7 @@ mod tests {
         // still reach the posts via the community-more-posts partial.
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cursor = Url::parse(&format!(
-            "http://{}/r/LocalLLaMA/new/",
+            "http://{}/r/LocalLLaMA/hot/",
             listener.local_addr().unwrap()
         ))
         .unwrap();
@@ -574,11 +571,11 @@ mod tests {
         let partial = "<shreddit-post id='t3_older' permalink='https://www.reddit.com/r/LocalLLaMA/comments/older/' created-timestamp='2026-12-11T02:00:00Z' comment-count='10'></shreddit-post>";
         let router = Router::new()
             .route(
-                "/r/LocalLLaMA/new/",
+                "/r/LocalLLaMA/hot/",
                 get(move || async move { HtmlResponse(head) }),
             )
             .route(
-                "/svc/shreddit/community-more-posts/new/",
+                "/svc/shreddit/community-more-posts/hot/",
                 get(move || async move { HtmlResponse(partial) }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
@@ -614,20 +611,20 @@ mod tests {
     async fn cursorless_shell_reaches_posts_through_the_partial() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let cursor = Url::parse(&format!(
-            "http://{}/r/LocalLLaMA/new/",
+            "http://{}/r/LocalLLaMA/hot/",
             listener.local_addr().unwrap()
         ))
         .unwrap();
         // The head has no inline cards and no load-after cursor, only a reload-url.
-        let first = "<shreddit-feed reload-url='/svc/shreddit/community-more-posts/new/?name=LocalLLaMA'></shreddit-feed>";
+        let first = "<shreddit-feed reload-url='/svc/shreddit/community-more-posts/hot/?name=LocalLLaMA'></shreddit-feed>";
         let second = "<shreddit-post id='t3_older' permalink='https://www.reddit.com/r/LocalLLaMA/comments/older/' created-timestamp='2026-12-11T02:00:00Z' comment-count='10'></shreddit-post>";
         let router = Router::new()
             .route(
-                "/r/LocalLLaMA/new/",
+                "/r/LocalLLaMA/hot/",
                 get(move || async move { HtmlResponse(first) }),
             )
             .route(
-                "/svc/shreddit/community-more-posts/new/",
+                "/svc/shreddit/community-more-posts/hot/",
                 get(move || async move { HtmlResponse(second) }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

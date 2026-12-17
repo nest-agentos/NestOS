@@ -26,7 +26,8 @@ async function fixture(session = true) {
     await factory(document.createElement('div'), {target});
     const host: AiChatHost = session ? configured.defaultPluginOptions['interaction:ai-chat'].createHost({documentPath: 'session:session/messages/m', branch: 'review', roundId: 'round', role: 'assistant'})
         : configured.plugins[0][1].host;
-    return {host, manifest, services, backend, assets, prepare, navigate};
+    const onMention = session ? configured.defaultPluginOptions['interaction:ai-chat'].onMention : configured.plugins[0][1].onMention;
+    return {host, manifest, services, backend, assets, prepare, navigate, onMention};
 }
 
 it('uses the source branch agent and falls back to default when its choice is unavailable', async () => {
@@ -115,4 +116,13 @@ it('uses the navigation document format for AI without opening a session', async
     }
     expect(prepare).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
+});
+
+it('shows the session reference hint without starting a catalog or session read', async () => {
+    for (const session of [true, false]) {
+        const f = await fixture(session);
+        await expect(f.onMention('', {signal:new AbortController().signal})).resolves.toMatchObject([{insertText:'@session:'}]);
+        expect(f.services.commandBus.execute).not.toHaveBeenCalled();
+        expect(f.services.sessionRepository.getManifest).not.toHaveBeenCalled();
+    }
 });

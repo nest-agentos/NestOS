@@ -1,6 +1,7 @@
+import {createBlobSource} from '@nestos/image-parser/source';
 import type {AttachmentRef, DraftAttachment, ImageEditingPort} from '@nestos/llm-ui';
-import {createBlobSource, DEFAULT_IMAGE_SPEC, validateSpec, resolveResize,
-    type ImageResizePolicy, type ImageSpec, type ImageProcessor, type PreparedImage} from '@nestos/image-parser';
+import {DEFAULT_IMAGE_SPEC, validateSpec, resolveResize,
+    type ImageResizePolicy, type ImageSpec, type ImageProcessor, type PreparedImage} from '@nestos/image-parser/processing';
 import {randomUUID, t} from '@nestos/common';
 import {openImageDialog} from '../components/input/image-dialog';
 import {ImageProcessingSession} from '../components/input/image-processing-session';

@@ -30,7 +30,7 @@ it.each(['delta', 'empty', 'replacement'])('renders %s received before initializ
 });
 
 it('disposes a late editor after the Session has closed', async () => {
-    const f = fixture(); f.controller.destroy(); f.ready(); await f.controller.waitUntilReady();
+    const f = fixture(); await vi.waitFor(() => expect(createMDxEditor).toHaveBeenCalledOnce()); f.controller.destroy(); f.ready(); await f.controller.waitUntilReady();
     expect(f.editor.destroy).toHaveBeenCalledOnce();
     expect(f.editor.on).not.toHaveBeenCalled();
     expect(f.editor.finishStreamingText).not.toHaveBeenCalled();
@@ -67,6 +67,7 @@ it('initializes a hidden editor before editing and never initializes a destroyed
 it('awaits a late editor and its asynchronous destruction exactly once', async () => {
     const f = fixture(); let release!: () => void;
     f.editor.destroy.mockReturnValue(new Promise<void>(resolve => { release = resolve; }) as never);
+    await vi.waitFor(() => expect(createMDxEditor).toHaveBeenCalledOnce());
     const closing = f.controller.destroy();
     expect(f.controller.destroy()).toBe(closing);
     let closed = false; void closing.then(() => { closed = true; });

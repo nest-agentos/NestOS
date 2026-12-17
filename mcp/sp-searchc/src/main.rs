@@ -76,7 +76,7 @@ impl SearchService {
     }
 
     #[tool(
-        description = "Filter the public Reddit new-post listing by exact age in minutes and minimum reply count.",
+        description = "Filter the public Reddit Hot listing by exact age in minutes and minimum reply count.",
         annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn reddit_filter(
@@ -113,8 +113,10 @@ impl SearchService {
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for SearchService {
     fn get_info(&self) -> ServerConfig {
-        let page =
-            serde_json::Map::from_iter([("maxCharacters".into(), fetch::MAX_PAGE_CHARS.into())]);
+        let page = serde_json::Map::from_iter([
+            ("maxCharacters".into(), fetch::MAX_PAGE_CHARS.into()),
+            ("hotFilter".into(), true.into()),
+        ]);
         let capabilities = ServerCapabilities::builder()
             .enable_tools()
             .enable_experimental_with([("sp-searchc.fetch".into(), page)].into())

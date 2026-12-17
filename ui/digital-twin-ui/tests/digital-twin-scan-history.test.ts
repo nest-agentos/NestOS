@@ -70,3 +70,13 @@ it('keeps recent logs expanded after refresh and opens the selected run from the
         expect(editor.querySelector('a[href^="#/workbench/"]')?.getAttribute('href')).toBe(`#/workbench/~/session/twin-collection-${id}?branch=main`);
     } finally {await workbench.destroy(); await service.dispose(); await manager.dispose(); document.body.replaceChildren();}
 });
+
+it('shows running progress and per-host throttling in scan history', () => {
+    const progress = {version:1 as const,complete:false,processed:12,total:50,comments:165,partial:2,
+        stage:'replies' as const,nextAt:Date.now()+5000};
+    const latest = (cooldown:boolean) => render([run('hot',10000,{state:'running',collectionProgress:{...progress,cooldown}})]).textContent;
+    expect(latest(false)).toContain('12/50');
+    expect(latest(false)).toContain('展开回复');
+    expect(latest(false)).toContain('3–5 秒');
+    expect(latest(true)).toContain('暂停至');
+});

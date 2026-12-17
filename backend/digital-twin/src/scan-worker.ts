@@ -5,7 +5,7 @@ import type { TwinSourceIndex } from './source-index';
 import { sha256HexSync } from '@nestos/llm-context';
 import type { TwinAnalysisJob, TwinSettings, TwinSourceData } from './domain';
 import type { TwinAnalysis } from './analysis';
-import { type TwinScanPlan, type TwinScanRun, type TwinScanScope, isStandaloneCollection, scanError, SCAN_TERMINAL } from './scan-domain';
+import { nextScan, type TwinScanPlan, type TwinScanRun, type TwinScanScope, isStandaloneCollection, scanError, SCAN_TERMINAL } from './scan-domain';
 import { TwinScanStore, conflict, type ScanSchedule } from './scan-store';
 import { TwinScanPlans, scheduleId } from './scan-plans';
 import { TwinSources } from './sources';
@@ -187,7 +187,7 @@ export class TwinScanWorker {
         }
         await this.store.records.save('checkpoint', scheduleId(plan.id), {
             planRevision: plan.revision, signature: schedule?.data.signature ?? '', ...schedule?.data,
-            nextAt: this.store.now() + plan.data.intervalMinutes * 60000,
+            nextAt: nextScan(plan.data, this.store.now()),
         }, schedule?.revision ?? null, [{family: 'scan-plan', id: plan.id, expectedRevision: plan.revision}]);
     }
     private async hasPendingWork(plan: TwinDataRecord<TwinScanPlan>, sources: TwinDataRecord<TwinSourceData>[], fence: number): Promise<boolean> {
@@ -252,7 +252,7 @@ export class TwinScanWorker {
         const writes = [write('scan-run', id, {...latest.data, ...(progress ? {collectionProgress: progress} : {}), sourceIds: selected}, latest.revision)];
         if (progress?.complete === false && plan.data.trigger === 'interval') {
             const schedule = await this.plans.schedule(plan.id);
-            if (schedule) writes.push(write('checkpoint', schedule.id, {...schedule.data, nextAt: Math.min(schedule.data.nextAt, this.store.now() + 15000)}, schedule.revision));
+            if (schedule) writes.push(write('checkpoint', schedule.id, {...schedule.data, nextAt: Math.min(schedule.data.nextAt, Math.max(this.store.now() + 15000, progress.nextAt ?? 0))}, schedule.revision));
         }
         await this.store.commit(writes, [await this.store.fence(fence), {family: 'scan-plan', id: plan.id, expectedRevision: plan.revision}]);
     }

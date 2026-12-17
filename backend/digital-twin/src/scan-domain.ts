@@ -11,7 +11,7 @@ export interface TwinScanPlanInput {
     rules?: TwinScanRules; autoConfirm?: boolean; focus?: string;
     name: string; sourceIds: string[]; connectionId: string; kinds: TwinMemoryKind[];
     mode: 'analyze' | 'reconcile' | 'collect'; trigger: 'manual' | 'interval' | 'changes' | 'event';
-    intervalMinutes: number; tokenLimit: number; enabled: boolean;
+    anchorMinuteUtc?: number; intervalMinutes: number; tokenLimit: number; enabled: boolean;
 }
 export interface TwinScanPlan extends TwinScanPlanInput { connectionFingerprint: string; createdAt: number; updatedAt: number; }
 export type TwinScanState = 'queued' | 'running' | 'succeeded' | 'paused' | 'failed' | 'cancelled' | 'interrupted';
@@ -46,6 +46,14 @@ export function isStandaloneCollection(id: string, run: TwinScanRun): boolean {
         && run.trigger === 'manual' && run.collection?.target.kind === 'tool';
 }
 
+export function nextScan(plan: TwinScanPlanInput, now: number, initial = false): number {
+    if (initial && plan.trigger === 'manual') return 0;
+    const period = plan.intervalMinutes * 60000;
+    if (plan.anchorMinuteUtc === undefined) return initial ? now : now + period;
+    const anchor = plan.anchorMinuteUtc * 60000;
+    return anchor + (Math.floor((now - anchor) / period) + 1) * period;
+}
+
 export function scanInput(input: TwinScanPlanInput): TwinScanPlanInput {
     if (!input || typeof input.name !== 'string' || !input.name.trim() || input.name.length > 200
         || typeof input.connectionId !== 'string' || (input.mode !== 'collect' && !input.connectionId.trim()) || input.connectionId.length > 200
@@ -62,7 +70,10 @@ export function scanInput(input: TwinScanPlanInput): TwinScanPlanInput {
     if (!['analyze', 'reconcile', 'collect'].includes(input.mode) || !['manual', 'interval', 'changes', 'event'].includes(input.trigger)) invalid();
     if (!Number.isSafeInteger(input.intervalMinutes) || input.intervalMinutes < 1 || input.intervalMinutes > 10080
         || !Number.isSafeInteger(input.tokenLimit) || input.tokenLimit < 0 || input.tokenLimit > 10000000) invalid();
-    return { ...(input.collection ? {collection: collectionExecutor(input.collection)} : {}), ...(input.maxOutputTokens !== undefined ? {maxOutputTokens: input.maxOutputTokens} : {}), ...(input.executor ? {executor: scannerExecutor(input.executor)} : {}), ...(input.runTokenLimit !== undefined ? {runTokenLimit: input.runTokenLimit} : {}), autoConfirm: input.autoConfirm ?? !!rules, ...(rules ? { rules } : {}), focus: input.focus?.trim() ?? '', name: input.name.trim(), sourceIds: [...new Set(input.sourceIds)], connectionId: input.connectionId.trim(),
+    const anchor = input.anchorMinuteUtc;
+    if (anchor !== undefined && (input.trigger !== 'interval' || !Number.isSafeInteger(anchor)
+        || anchor < 0 || anchor >= 1440 || 1440 % input.intervalMinutes !== 0)) invalid();
+    return { ...(anchor === undefined ? {} : {anchorMinuteUtc: anchor}), ...(input.collection ? {collection: collectionExecutor(input.collection)} : {}), ...(input.maxOutputTokens !== undefined ? {maxOutputTokens: input.maxOutputTokens} : {}), ...(input.executor ? {executor: scannerExecutor(input.executor)} : {}), ...(input.runTokenLimit !== undefined ? {runTokenLimit: input.runTokenLimit} : {}), autoConfirm: input.autoConfirm ?? !!rules, ...(rules ? { rules } : {}), focus: input.focus?.trim() ?? '', name: input.name.trim(), sourceIds: [...new Set(input.sourceIds)], connectionId: input.connectionId.trim(),
         kinds: TWIN_KINDS.filter(kind => input.kinds.includes(kind)), mode: input.mode, trigger: input.trigger,
         intervalMinutes: input.intervalMinutes, tokenLimit: input.tokenLimit, enabled: input.enabled };
 }

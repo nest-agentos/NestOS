@@ -13,26 +13,34 @@ export async function openSessionView(services: LocalApplicationServices, sessio
     if (scope === 'superadmin' && !managed) throw new FSError('ENOENT', 'Management session is unavailable');
     if (managed && !management) throw new FSError('EACCES', 'Superadmin session is unavailable');
     const [, capabilities] = await Promise.all([management?.openSession(sessionId), management?.capabilities()]);
-    await measure('execution.prepare', async () => services.prepareSession?.(sessionId));
+    const [project, fixed] = await Promise.all([
+        measure('project.resolve', async () => services.projects?.forFolder(manifest.folder)),
+        measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
+        measure('execution.prepare', async () => services.prepareSession?.(sessionId)),
+    ]);
     const conversation = await measure('conversation.acquire', async () => services.acquireConversation?.(sessionId));
     const authorize = management ? () => management.openSession(sessionId) : undefined;
-    try { return await prepareSessionView(services, manifest, measure, conversation, authorize, capabilities?.canOperate === false); }
-    catch (error) { await conversation?.dispose(); throw error; }
+    let owner: FileSystemContextOwner | undefined;
+    try {
+        owner = await measure('files.acquire', () => services.sessionFiles.acquireFiles(sessionId));
+        const readOnly = capabilities?.canOperate === false;
+        const owned = sessionOwner(sessionId, owner, conversation, readOnly);
+        return {manifest, project, workspaceReadOnly: readOnly || fixed !== undefined,
+            ...(capabilities ? {managementCapabilities: capabilities} : {}), context: owned.context,
+            ...activationLease(services, sessionId, owned, authorize)};
+    } catch (error) {
+        try { await owner?.release(); } finally { await conversation?.dispose(); }
+        throw error;
+    }
 }
 
-async function prepareSessionView(services: LocalApplicationServices, manifest: SessionOpenView['manifest'], measure: ReturnType<typeof sessionOpenMetrics>, conversation?: { dispose(): Promise<void> }, authorize?: () => Promise<unknown>, readOnly = false): Promise<SessionOpenView> {
-    const sessionId = manifest.id;
-    const [project, fixed] = await Promise.all([
-        measure('project.resolve', async () => services.projects?.forFolder(manifest.folder)), measure('workspace.fixed', async () => services.directoryMounts?.fixedWorkspace(sessionId)),
-    ]);
-    const owner = await measure('files.acquire', () => services.sessionFiles.acquireFiles(sessionId));
+function sessionOwner(sessionId: string, owner: FileSystemContextOwner, conversation: {dispose(): Promise<void>} | undefined, readOnly: boolean): FileSystemContextOwner {
     const scoped = readOnly ? createFileSystemView({viewId: 'management-session-readonly:' + sessionId,
         mounts: [{mountId: 'session', at: '/', root: '/', fs: owner.context.fs, access: 'ro'}]}) : undefined;
     const context = scoped ? {...owner.context, fs: scoped} : owner.context;
-    const owned = {context, release: async () => {
+    return {context, release: async () => {
         try {try {await scoped?.dispose();} finally {await owner.release();}} finally {await conversation?.dispose();}
     }};
-    return {manifest, project, workspaceReadOnly: readOnly || fixed !== undefined, context, ...activationLease(services, sessionId, owned, authorize)};
 }
 
 function activationLease(services: LocalApplicationServices, sessionId: string, owner: FileSystemContextOwner, authorize?: () => Promise<unknown>): Pick<SessionOpenView, 'activate' | 'dispose'> {
@@ -56,7 +64,7 @@ function activationLease(services: LocalApplicationServices, sessionId: string, 
 /** Binding is deferred until the previous editor has saved and released its binding. */
 async function activateSession(services: LocalApplicationServices, sessionId: string, branch?: string): Promise<SessionEditorInitialData> {
     let snapshot = await services.commandBus.execute<SessionSnapshot>(SessionCommand.Bind, { sessionId });
-    if (branch !== undefined && snapshot.view?.manifest.currentBranch !== branch) {
+    if (branch !== undefined && (snapshot.view?.manifest.currentBranch ?? snapshot.boundBranch) !== branch) {
         await services.commandBus.execute('vcs.branch.switch', { branchName: branch });
         snapshot = await services.commandBus.execute<SessionSnapshot>(SessionCommand.GetSnapshot);
     }

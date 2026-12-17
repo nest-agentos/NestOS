@@ -39,9 +39,11 @@ it('keeps the TCP port closed until application initialization completes, then s
     const values = await options(), original = VFSAgentService.prototype.init;
     const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
     let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; }); cleanups.push(release);
-    const initialize = vi.spyOn(VFSAgentService.prototype, 'init').mockImplementation(async function (this: VFSAgentService) { await gate; await original.call(this); });
+    let entered!: () => void;
+    const initializing = new Promise<void>(resolve => {entered = resolve;});
+    vi.spyOn(VFSAgentService.prototype, 'init').mockImplementation(async function (this: VFSAgentService) { entered(); await gate; await original.call(this); });
     const opening = startHost(values); cleanups.push(async () => { release(); await opening.then(host => host.close()); });
-    await vi.waitFor(() => expect(initialize).toHaveBeenCalled());
+    await Promise.race([initializing, opening.then(() => {throw Error('HOST_LISTENED_BEFORE_INIT');})]);
     expect(await connected(values.port)).toBe(false);
     release(); const host = await opening; expect(host.server.listening).toBe(true);
     expect(warning).toHaveBeenCalledWith('\u001b[1;31m【单用户模式：admin】所有访问均操作同一份 admin 数据。\u001b[0m');

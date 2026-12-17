@@ -1,3 +1,4 @@
+import {requestScheduler, retryAt} from './server-queue.mjs';
 import {randomUUID} from 'node:crypto';
 
 const PROTOCOL = '2025-11-25';
@@ -7,20 +8,28 @@ const FETCH_LARGE_PAGE_CHARS = 120_000;
 const FETCH_PAGE_LIMIT = 13;
 export const failure = code => Object.assign(new Error(code), {code});
 
-export function sharpSearchClient(signal, transport = fetch) {
+export function sharpSearchClient(signal, transport = fetch, progress, context) {
+    const schedule = requestScheduler(context);
     const endpoint = process.env.NESTOS_SP_SEARCH_MCP_URL || 'http://127.0.0.1:18881/mcp';
     const request = (method, params, notification = false) => exchange(transport, endpoint, signal, method, params, notification);
-    let maxFetchCharacters;
+    let maxFetchCharacters, hotFilter = false;
     return {
+        get hotFilter() {return hotFilter;},
         get maxFetchCharacters() {return maxFetchCharacters;},
         async connect() {
             const result = await request('initialize', {protocolVersion: PROTOCOL, capabilities: {}, clientInfo: {name: 'nestos-reddit-collection', version: '1'}});
             if (result?.protocolVersion !== PROTOCOL || !result.capabilities?.tools) throw failure('REDDIT_MCP_PROTOCOL_INVALID');
+            hotFilter = result.capabilities.experimental?.['sp-searchc.fetch']?.hotFilter === true;
             const advertised = result.capabilities.experimental?.['sp-searchc.fetch']?.maxCharacters;
             maxFetchCharacters = Number.isSafeInteger(advertised) && advertised > 40_000 ? Math.min(advertised, FETCH_LARGE_PAGE_CHARS) : undefined;
             await request('notifications/initialized', undefined, true);
         },
-        async call(name, args) {
+        call(name, args) {
+            const url = args.url ?? (name === 'reddit_filter' ? 'https://www.reddit.com' : undefined);
+            const invoke = () => this.invoke(name, args);
+            return url && transport === fetch ? schedule(url, signal, invoke, (time, blocked) => progress?.(time, blocked, url.includes('/comment/'))) : invoke();
+        },
+        async invoke(name, args) {
             const result = await request('tools/call', {name, arguments: args});
             if (result?.isError) throw toolFailure(name, result.content);
             if (result?.content?.length !== 1 || result.content[0]?.type !== 'text' || typeof result.content[0].text !== 'string')
@@ -42,7 +51,7 @@ async function exchange(transport, endpoint, signal, method, params, notificatio
         signal?.throwIfAborted();
         throw failure(deadline.aborted || error?.name === 'TimeoutError' ? 'REDDIT_MCP_TIMEOUT' : 'REDDIT_MCP_UNREACHABLE');
     }
-    if (!response.ok) throw failure('REDDIT_MCP_HTTP_' + response.status);
+    if (!response.ok) throw Object.assign(failure('REDDIT_MCP_HTTP_' + response.status), {retryAt: retryAt(response.headers.get('retry-after'))});
     if (notification) {await response.body?.cancel(); return;}
     const payload = await response.json().catch(() => {throw failure('REDDIT_MCP_RESPONSE_INVALID');});
     if (payload?.jsonrpc !== '2.0' || payload.id !== id || payload.error) throw failure('REDDIT_MCP_REQUEST_FAILED');

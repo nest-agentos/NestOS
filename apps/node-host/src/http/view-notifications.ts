@@ -64,10 +64,25 @@ export class ViewNotifications {
                 const fallback = this.lastBatchLarge ? recoverableUpdate(updates, ordered) : undefined;
                 const detail = this.lastBatchLarge ? summarizeLargeBatch(calls, viewEvents, updates) : undefined;
                 stream.write(`data: ${this.stage?.(data, fallback, detail) ?? data}\n\n`);
+                for (const call of calls) tracePublication(call);
             }
         } finally { this.inFlight = 0; this.inFlightBytes = 0; this.running = false; this.schedule(); }
     }
     close(): void { this.closed = true; this.dirty = false; if (this.timer) clearTimeout(this.timer); this.timer = undefined; this.calls.length = 0; this.viewEvents.length = 0; this.queuedBytes = 0; }
+}
+
+// Only events carrying an explicit timestamp and a UUID opt into transport timing.
+function tracePublication(call: Call): void {
+    const arg = call.args[0];
+    if (!arg || typeof arg !== 'object' || Array.isArray(arg)) return;
+    const event = arg.$object;
+    if (!event || typeof event !== 'object' || Array.isArray(event)) return;
+    const {operationId,publishedAt} = event;
+    if (typeof operationId !== 'string' || !/^[a-f0-9-]{36}$/i.test(operationId)
+        || typeof publishedAt !== 'number' || !Number.isSafeInteger(publishedAt)) return;
+    const stagedAt = Date.now();
+    console.info('[ViewDelivery]',JSON.stringify({operation:'view.delivery',operationId,stage:'stream.write',
+        result:'success',stagedAt,durationMs:Math.max(0,stagedAt-publishedAt)}));
 }
 
 function recoverableUpdate(updates: WireValue[] = [], ordered: {calls: Call[]; viewEvents?: ApplicationViewEvent[]}): object | undefined {

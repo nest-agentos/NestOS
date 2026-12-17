@@ -38,7 +38,7 @@ it('opens one structured Flow dialog with defaults and submits the current step 
     const fail = vi.fn(), commands = {execute: vi.fn()};
     const panel = new SharedChatTaskPanel(fail, commands as never); document.body.append(panel.element); panel.bind(attachment as unknown as RunAttachmentController);
     panel.callbacks.onWaiting?.(request as never); panel.callbacks.onWaiting?.(request as never);
-    expect(document.querySelectorAll('dialog')).toHaveLength(1); expect(panel.element.querySelector('.llm-chat__interaction')).toBeNull();
+    await vi.waitFor(() => expect(document.querySelectorAll('dialog')).toHaveLength(1)); expect(panel.element.querySelector('.llm-chat__interaction')).toBeNull();
     const dialog = document.querySelector('dialog')!;
     expect(dialog.querySelector<HTMLTextAreaElement>('[data-parameter="0"]')!.value).toContain('fixture');
     expect(dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.textContent).not.toContain('完成');

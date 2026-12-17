@@ -6,7 +6,7 @@ const label = /^[a-z][a-z0-9.-]{0,63}$/;
 const code = /^[A-Z][A-Z0-9_]{0,79}$/;
 const tokens = {operation: label, operationId: identity, sessionId: identity, stage: label, code, remoteCode: code, requestId: identity};
 const required = new Set(['operation', 'operationId', 'stage', 'code']);
-const allowed = new Set([...Object.keys(tokens), 'result', 'durationMs', 'http', 'scroll']);
+const allowed = new Set([...Object.keys(tokens), 'result', 'durationMs', 'http', 'scroll', 'confirmation']);
 type Scroll = NonNullable<ClientDiagnostic['scroll']>;
 const requiredScroll = {
     gestures: 1_000_000, steps: 1_000_000, dropped: 1_000_000, batches: 1_000_000, maxBatch: 1_000_000,
@@ -25,10 +25,23 @@ export function reportClientDiagnostic(value: ClientDiagnostic): void {
     const record = value as unknown as Record<string, unknown>;
     if (!record || typeof record !== 'object' || Object.keys(record).some(key => !allowed.has(key)) || !validTokens(record) || !validOutcome(record) || !validHttp(value.http))
         throw invalidDiagnostic();
+    if (value.confirmation || value.result === 'success') return confirmationDiagnostic(value);
     const scroll = scrollMetadata(value);
     console.warn('[ClientDiagnostic]', {...diagnosticContext(), source: 'client', operation: value.operation, operationId: value.operationId,
         sessionId: value.sessionId, stage: value.stage, code: value.code, result: value.result, durationMs: value.durationMs,
         remoteCode: value.remoteCode, requestId: value.requestId, ...(value.http ? {http: {...value.http}} : {}), ...(scroll ? {scroll} : {})});
+}
+function confirmationDiagnostic(value: ClientDiagnostic): void {
+    const timing = value.confirmation;
+    if (!timing || value.operation !== 'confirmation.delivery' || value.stage !== 'paint'
+        || !['CONFIRMATION_INLINE','CONFIRMATION_QUERY','CONFIRMATION_READ_FAILED'].includes(value.code)
+        || value.http || value.scroll || !value.sessionId) throw invalidDiagnostic();
+    const {receivedAt,publishedAt,queueMs,readMs,renderMs,frameMs} = timing;
+    if (Object.keys(timing).length !== 6 || ![receivedAt,publishedAt].every(n=>validMetric(n,Number.MAX_SAFE_INTEGER))
+        || ![queueMs,readMs,renderMs,frameMs].every(n=>validMetric(n,86400000))) throw invalidDiagnostic();
+    console.info('[ConfirmationDelivery]',JSON.stringify({...diagnosticContext(),source:'client',operation:value.operation,
+        operationId:value.operationId,sessionId:value.sessionId,stage:value.stage,result:value.result,code:value.code,
+        durationMs:value.durationMs,receivedAt,publishedAt,queueMs,readMs,renderMs,frameMs}));
 }
 function invalidDiagnostic(): Error {
     return Object.assign(new Error('Invalid client diagnostic metadata'), {code: 'CLIENT_DIAGNOSTIC_INVALID'});
@@ -79,6 +92,6 @@ function validTokens(record: Record<string, unknown>): boolean {
         : typeof record[key] === 'string' && pattern.test(record[key] as string));
 }
 function validOutcome(record: Record<string, unknown>): boolean {
-    return (record.result === 'retrying' || record.result === 'failure') && typeof record.durationMs === 'number'
+    return (record.result === 'retrying' || record.result === 'failure' || record.result === 'success') && typeof record.durationMs === 'number'
         && Number.isFinite(record.durationMs) && record.durationMs >= 0 && record.durationMs <= 86400000;
 }

@@ -1,5 +1,4 @@
 // @file llm-ui/views/mdx/MDxController.ts
-import { createMDxEditor } from '@nestos/mdx-adapter';
 import type { MDxEditor, MDxPlugin, HtmlPolicy } from '@nestos/mdxeditor';
 import type { CollapseExpandResult } from '@nestos/ui-common-adapter';
 import type { IFileSystem } from '@nestos/vfs-core';
@@ -83,6 +82,8 @@ export class MDxController implements IStreamableEditor {
     private async init(): Promise<void> {
         try {
             const initialContent = this.currentContent;
+            const {createMDxEditor} = await import('@nestos/mdx-adapter');
+            if (this.destroyed) {this.readyResolve(); return;}
             const editor = await createMDxEditor(this.container, {
                 initialContent,
                 scrollMode: 'host',

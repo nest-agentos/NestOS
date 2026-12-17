@@ -1,3 +1,4 @@
+import {executionSettings} from '../independent/text-settings';
 import {projectReference} from './project-reference';
 import {reportChatDispatchFailure} from './chat-dispatch-diagnostics';
 import {composerNavigation} from './composer-navigation';
@@ -26,13 +27,13 @@ import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, escapeHTML, getLocale, ran
 import {BaseSettingsEditor, Toast, type EditorEvent, type EditorEventMap, type EditorEventCallback} from '@nestos/ui-common-adapter';
 import type {ChatView, ChatSubmission, ComposerDraft} from '@nestos/llm-ui';
 import {SessionCommand, type RootTargetCatalog, type SubmissionRequest} from '@nestos/llm-session/contracts';
-import {createAssetProvider} from '@nestos/mdx-adapter';
+import {createAssetProvider} from '@nestos/mdx-adapter/assets';
 import {createSessionChatBinding, createSessionChatView} from '../independent/session';
 import {SessionChatStore} from '../independent/session-store';
 import type {SessionChatView} from '../independent/session-view';
 import type {ImageChatOptions} from '../independent/image-chat-view';
 import {disposeEditorResources} from './editor-disposal';
-import {prepareSessionChatRequest} from '../independent/session-submission';
+
 import {SessionService, AssetService} from '../services';
 import {InteractionDraftPersistence} from '../services/InteractionDraftPersistence';
 import {buildConnectionOptions} from './AgentProvider';
@@ -80,6 +81,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
     async init(container: HTMLElement): Promise<void> {this.container = container; await this.render();}
     async render(): Promise<void> {
         const measurement = measureSessionLoad(this.config.sessionId, this.config.onLoadMetrics);
+        if (!this.config.readOnly) this.warmSubmission();
         const loaded = await this.sessions.loadSession(this.config.sessionId, this.config.title ?? '', this.config.target?.kind === 'session' ? this.config.target.branch : undefined, this.config.initialData);
         measurement.mark('bindSession'); this.config.initialData = undefined; this.settings = loaded.settings; this.config.title = loaded.title;
         this.connections = await buildConnectionOptions(this.config.agentService, this.config.configuration?.getConfigurationSnapshot(), loaded.modelConnections);
@@ -95,7 +97,8 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         presentation?: import('@nestos/app-contracts/services').SessionPresentationState & {snapshot?: import('@nestos/llm-session/contracts').SessionSnapshot}): Promise<void> {
         this.checkAlive();
         const previous = this.mountSnapshot();
-        const store = await SessionChatStore.open(this.service, this.config.sessionId, branch, new AssetService(this.config.assets), initial);
+        const assets = new AssetService(this.config.assets);
+        const store = await SessionChatStore.open(this.service, this.config.sessionId, branch, assets, initial);
         this.checkAlive();
         const lifetime = new AbortController(), binding = this.createBinding(store, lifetime.signal, presentation);
         try {
@@ -110,7 +113,10 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
                 this.view = await adoptSessionChatView(this.handoff.view, binding, {...options, initialDraft: undefined});
                 await this.view.flushDraft();
             } else if (this.view) await replaceSessionChatBinding(this.view, binding, options);
-            else this.view = await createSessionChatView(this.container, binding, options);
+            else {
+                this.checkAlive();
+                this.view = await createSessionChatView(this.container, binding, options);
+            }
             previous.lifetime.abort(); previous.binding?.dispose();
             if (!this.active) this.view.setActive(false);
         } catch (error) {await this.rollbackMount(error, previous, binding, lifetime); throw error;}
@@ -167,7 +173,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
             composerCommands: {subscribe: listener => inputCommands.subscribe(listener), getSnapshot: () => inputCommands.getSnapshot(), execute: (input, context) => inputCommands.execute(input, context),
                 reconcile: async operationId => {const record = operations.getSnapshot().find(item => item.context.operationId === operationId); return record?.status === 'accepted' ? {status: 'accepted', operationId} : {status: 'unknown', operationId, message: t('chat.submission.unconfirmed')};}}, filterAgents: this.config.filterExecutors, targetSelection: true, autoSelectFirstTarget: false, structuredInputDialog: true,
             onTargetsChanged: catalog => {if (this.binding === binding && !this.closed && this.active) refreshDraftTarget(this.view, catalog);}, independentCalls: !this.config.readOnly, instructionQueue: true, contextSelection: true,
-            supportsContext: target => target?.kind === 'agent' && this.config.agentService.findAgent(target.id)?.execution?.kind === 'harness',
+            supportsContext: target => target?.kind === 'agent' && this.findAgent(target.id)?.execution?.kind === 'harness',
             get readOnly() {return !!owner.config.readOnly;}, branch: snapshot => snapshot?.view?.manifest.currentBranch ?? store.branch,
             subscribeInput: listener => {this.inputListeners.add(listener); return () => {this.inputListeners.delete(listener);};},
             selectors: () => this.selectors(), executionOverrides: (input, draft) => this.overrides(input, draft),
@@ -210,7 +216,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         let inputSignature = JSON.stringify([draft.target, draft.selection]);
         const images = store.images.host(() => {
             const input = this.view?.getDraft(), settings = chatSettings(input?.selection, this.settings);
-            const agent = this.config.agentService.listAgents().find(item => item.id === input?.target?.id);
+            const agent = this.findAgent(input?.target?.id);
             return resolveChatImageResize(settings.imageResize, agent?.config.imageProcessing?.resize);
         }, resize => {const view = this.view; if (!view) return; const current = view.getDraft();
             view.configureInput({selection: {...current.selection, imageResize: JSON.stringify(resize)}}, current.revision);});
@@ -229,7 +235,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
             mountComposerMenu: (root, context) => {
                 const supportsTools = () => {
                     const target = this.view?.getDraft().target;
-                    const execution = this.config.agentService.findAgent(target?.id ?? '')?.execution?.kind;
+                    const execution = this.findAgent(target?.id)?.execution?.kind;
                     return !this.config.readOnly && this.config.allowExecutionModeSelection !== false && !this.settings.harnessConnectionId
                         && target?.kind !== 'flow' && execution !== 'flow' && execution !== 'harness';
                 };
@@ -239,7 +245,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
                     () => this.current() && this.active && supportsTools(), error => this.fail(error));
                 inputCommands?.mountSkills(settingsMenu.actions);
                 const menu = mountChatInputMenu(root, {view: context.view, settings: () => chatSettings(context.view.getDraft().selection, this.settings),
-                    prompts: () => this.config.agentService.findAgent(context.view.getDraft().target?.id ?? '')?.defaultPrompts ?? [],
+                    prompts: () => this.findAgent(context.view.getDraft().target?.id)?.defaultPrompts ?? [],
                     agentId: () => context.view.getDraft().target?.kind === 'agent' ? context.view.getDraft().target?.id : undefined,
                     configureAgent: this.config.hostContext?.navigate ? id => this.config.hostContext!.navigate({target: 'chat', resourceId: '@agent/' + encodeURIComponent(id)}) : undefined,
                     available: () => !this.closed && this.active && !this.config.readOnly, hasFiles: !!this.config.commandBus, report: error => this.fail(error)});
@@ -268,6 +274,14 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
                 if (`${group.id}:input:${index}` === messageId) return {branch: this.branch, roundId, userIndex: index};
         }
     }
+    private warmSubmission(): void {
+        const started = performance.now(), operationId = randomUUID();
+        void import('../independent/session-submission').then(() => {
+            log.info('chat.prepare', {operationId, stage:'load',result:'success',durationMs:Math.round(performance.now()-started)});
+        }, () => {
+            log.warn('chat.prepare', {operationId,stage:'load',result:'failure',code:'CHAT_PREPARE_LOAD_FAILED',durationMs:Math.round(performance.now()-started)});
+        });
+    }
     private async prepare(request: SubmissionRequest, input: ChatSubmission, store: SessionChatStore, signal: AbortSignal, initial?: RootTargetCatalog): Promise<SubmissionRequest> {
         if (!this.current() || this.config.readOnly) throw new Error('Session input binding expired');
         const matches = ({target}: RootTargetCatalog['entries'][number]) => target.kind === request.expectedTarget?.kind
@@ -275,8 +289,13 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const choice = initial?.entries.find(matches)
             ?? (await this.config.commandBus!.execute<RootTargetCatalog>(SessionCommand.ListTargets)).entries.find(matches);
         if (!choice) throw new Error(t('callable.catalog.changed'));
+        const [{prepareSessionChatRequest}, files] = await Promise.all([
+            import('../independent/session-submission'), input.attachments.length ? store.files(input.attachments, signal) : [],
+        ]);
+        signal.throwIfAborted();
+        if (!this.current() || this.store !== store || this.config.readOnly) throw new Error('Session input binding expired');
         return prepareSessionChatRequest({commands: this.config.commandBus!, agents: this.config.agentService, choice, request, input,
-            files: await store.files(input.attachments, signal), assets: this.config.assets, harnessConnectionId: this.settings.harnessConnectionId, signal});
+            files, assets: this.config.assets, harnessConnectionId: this.settings.harnessConnectionId, signal});
     }
     private current(): boolean {return !this.closed && this.config.sessionManager.id === this.config.sessionId
         && (this.config.sessionManager.getSnapshot?.().view?.manifest.currentBranch ?? this.branch) === this.branch;}
@@ -289,9 +308,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         this.emit('saved', undefined);
     }
     private overrides(input: ChatSubmission, draft?: ComposerDraft): NonNullable<SubmissionRequest['overrides']> {
-        const settings = chatSettings({...draft?.selection, ...input.selection}, this.settings);
-        return {...settings, modelTier: settings.modelTier === 'auto' ? undefined : settings.modelTier,
-            ...(settings.reasoningEffort === 'auto' ? {reasoningEffort: undefined} : {})};
+        return executionSettings({...draft?.selection, ...input.selection}, this.settings);
     }
     private async refreshConfiguration(): Promise<void> {
         const generation = ++this.configurationGeneration;
@@ -299,11 +316,16 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         if (this.closed || !this.active || generation !== this.configurationGeneration) return;
         this.connections = connections; await this.binding?.refreshTargets(true, false);
     }
+    private findAgent(id?: string) {
+        if (!id) return undefined;
+        const agents = this.config.configuration?.getConfigurationSnapshot()?.agents;
+        return agents ? agents.find(item => item.id === id) : this.config.agentService.findAgent(id);
+    }
     private selectors() {
         if (this.settings.harnessConnectionId) return [];
         const target = this.view?.getDraft().target ?? this.store?.draft.target;
         if (target?.kind === 'flow') return [];
-        const agent = this.config.agentService.findAgent(target?.id ?? '');
+        const agent = this.findAgent(target?.id);
         if (agent?.execution?.kind === 'flow') return [];
         const preferred = agent?.modelDefaults?.chat;
         const connections = preferred ? this.connections.map(item => ({...item, isDefault: item.id === preferred})) : this.connections;
@@ -402,7 +424,7 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
     async activate(): Promise<void> {
         if (this.closed) return;
         const snapshot = await this.config.commandBus!.execute<import('@nestos/llm-session/contracts').SessionSnapshot>(SessionCommand.Bind, {sessionId: this.config.sessionId});
-        const branch = snapshot.view?.manifest.currentBranch ?? (await this.service.getManifest(this.config.sessionId)).currentBranch;
+        const branch = snapshot.view?.manifest.currentBranch ?? snapshot.boundBranch ?? (await this.service.getManifest(this.config.sessionId)).currentBranch;
         if (branch !== this.branch) {
             await this.flushPendingSave(); this.settings = snapshot.view?.settings ?? await this.sessions.getSessionSettings(); await this.mount(branch);
         }

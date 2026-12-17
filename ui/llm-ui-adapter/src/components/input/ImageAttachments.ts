@@ -1,5 +1,6 @@
+import {createBlobSource} from '@nestos/image-parser/source';
 import {t} from '@nestos/common';
-import {createBlobSource, type ImageProcessor, DEFAULT_IMAGE_SPEC, type ImageResizePolicy} from '@nestos/image-parser';
+import {type ImageProcessor, DEFAULT_IMAGE_SPEC, type ImageResizePolicy} from '@nestos/image-parser/processing';
 import {ImageProcessingSession} from './image-processing-session';
 import {imageFileState, setImageFileState} from './image-file-state';
 import {editImageFiles} from './file-image-editing';

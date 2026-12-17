@@ -1,4 +1,4 @@
-import {FSError} from '@nestos/vfs-core';
+import {FSError} from '@nestos/vfs-core/protocol';
 import type {ApplicationViewEvent} from '@nestos/app-contracts/services';
 
 /** The handshake installs the remote observer; components subscribe locally after hydration. */

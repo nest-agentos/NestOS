@@ -9,6 +9,7 @@ export interface WorkerEndpoint {
 export interface WorkerPacket {kind: string; id?: string; call?: Call; reply?: Reply; value?: WireValue; code?: string}
 const schemas: CapabilityRegistry = {
     ToolWorkerFiles: {markers: ['readFile', 'writeFile', 'listFiles'], fields: [], methods: {
+        readCollectionCheckpoint: 'async', saveCollectionCheckpoint: 'async',
         readFile: 'async', writeFile: 'async', isFileSuppressed: 'async', publishFile: 'async', pendingMailRefresh: 'async', publishMailRefresh: 'async',
         listFiles: 'async', readBinaryFile: 'async', writeBinaryFile: 'async', stat: 'async', walkFiles: 'iterator'}},
 };

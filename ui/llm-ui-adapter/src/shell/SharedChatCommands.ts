@@ -11,12 +11,10 @@ import {createSlashCommandCatalog} from '../components/input/plugins/slash-comma
 import type {SlashCommandCallbacks, SlashCommandDef} from '../components/input/plugins/SlashCommandPlugin';
 import type {InputPluginContext} from '../components/input/plugins/InputPlugin';
 import {bindSkillRefresh} from './skill-refresh';
-import {SkillPanel} from '../components/input/SkillPanel';
+import type {SkillPanel} from '../components/input/SkillPanel';
 import {parseSkillArgs, buildActionSkillMessage, buildSkillPrompt} from '../components/input/SkillInvocationParser';
 import type {SkillInfo} from '../domain/types';
-import {invokeFlowText} from '../flows/invoke-flow';
 import {parseDirectoryCommand} from './directory-command';
-import {prepareToolInvocation} from '../flows/invoke-tool';
 import {ToolCommandOperations} from '../flows/tool-operations';
 import type {RunAttachmentCallbacks} from './RunAttachmentController';
 import {RunAttachmentController} from './RunAttachmentController';
@@ -140,8 +138,12 @@ export class SharedChatCommands {
                 onSkills: () => {if (this.skillRoot) {const settings = this.skillRoot.closest<HTMLDetailsElement>('[data-chat-settings]'); if (settings) settings.open = true; const parent = this.skillRoot.closest<HTMLDetailsElement>('.llm-chat__input-menu'); if (parent) parent.open = true; this.skillRoot.open = true;}}} : {})};
     }
     private taskCommands(): Pick<SlashCommandCallbacks, 'onFlow' | 'onAddDirectory' | 'onSetHome' | 'onPlan' | 'onExec' | 'onCancelTask' | 'onResumeTask' | 'onApproveTask' | 'onTool'> {
-        return {onFlow: args => invokeFlowText(this.options.config.commandBus!, this.options.config.sessionId, args, this.options.signal,
-            id => this.options.config.hostContext?.navigate({target: 'chat', resourceId: id}), this.options.operations),
+        return {onFlow: async args => {
+            const {invokeFlowText} = await import('../flows/invoke-flow');
+            this.check();
+            return invokeFlowText(this.options.config.commandBus!, this.options.config.sessionId, args, this.options.signal,
+                id => this.options.config.hostContext?.navigate({target: 'chat', resourceId: id}), this.options.operations);
+        },
             onAddDirectory: args => this.directory(args, false), onSetHome: args => this.directory(args, true),
             ...(this.options.config.privilegedCommands && this.options.config.kernel ? {onPlan: goal => this.plan(goal), onExec: command => this.exec(command),
                 onCancelTask: () => this.requireAttachment().cancel(), onResumeTask: () => this.requireAttachment().resume(), onApproveTask: note => this.requireAttachment().approve(note),
@@ -180,6 +182,17 @@ export class SharedChatCommands {
         const section = document.createElement('section'), list = document.createElement('div');
         details.className = 'llm-chat__host-menu'; summary.className = 'llm-chat__menu-action'; summary.textContent = t('chatSettings.skills'); section.className = 'llm-input__skill-section'; list.className = 'llm-input__skills-list';
         section.append(list); details.append(summary, section); container.append(details);
+        this.skillsPanel = undefined;
+        details.addEventListener('toggle', () => {
+            if (details.open && !this.skillsPanel) void this.openSkills(details).catch(error => {
+                if (!this.options.signal.aborted && this.skillRoot === details) this.options.report(error);
+            });
+        }, {signal: this.options.signal});
+    }
+    private async openSkills(details: HTMLDetailsElement): Promise<void> {
+        const {SkillPanel} = await import('../components/input/SkillPanel');
+        const controls = this.options.config.sessionSkills;
+        if (!controls || this.skillsPanel || this.skillRoot !== details || !details.open || this.options.signal.aborted) return;
         this.skillsPanel = new SkillPanel(details, {onRequestSkills: () => controls.list(this.options.config.sessionId),
             onLoadSkill: async id => {this.check(); return controls.load(this.options.config.sessionId, id);},
             onRequestMcpApproval: id => {
@@ -223,6 +236,8 @@ export class SharedChatCommands {
             agentId: this.view().getDraft().target?.id ?? 'default', connectionId: this.view().getDraft().selection?.connectionId || undefined}));}
     private async tool(text: string, mcpOnly: boolean): Promise<boolean> {
         this.check(); const service = this.options.config.privilegedCommands!;
+        const {prepareToolInvocation} = await import('../flows/invoke-tool');
+        this.check();
         const value = await prepareToolInvocation(service, this.options.config.sessionId, text, this.options.signal, mcpOnly);
         if (!value || this.options.signal.aborted) return false;
         const taskId = await new ToolCommandOperations(this.options.operations, service).submit({sessionId: this.options.config.sessionId, ...value});

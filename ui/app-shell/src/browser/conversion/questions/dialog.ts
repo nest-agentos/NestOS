@@ -94,8 +94,8 @@ class Book {
         this.orig.monochrome=!!input.monochrome;
         this.cardProof=new Proofreader(this.life.signal,this.operationId,this.asset,()=>{});
         this.cardProof.locked=true;
-        this.mdProof=new Proofreader(this.life.signal,this.operationId,this.asset,(_,text)=>{
-            this.mdValue=text;this.mdEdited=true;this.dirty=true;this.refresh();
+        this.mdProof=new Proofreader(this.life.signal,this.operationId,this.asset,()=>{
+            this.mdValue=this.mdProof.content;this.mdEdited=true;this.dirty=true;this.refresh();
         });
         this.writer=new BookWriter(host.fs,input.sources,this.asset,this.life.signal);
         this.role=paperRole(input.sheets[0]?.name??host.path,input.sheets);
@@ -154,7 +154,7 @@ class Book {
         this.mdView.className='book-markdown';this.mdView.hidden=true;
         const mdBar=el('div');mdBar.className='book-markdown-bar';
         mdBar.append(el('small',t('convert.cards.fullMarkdownHint')),btn(t('convert.cards.syncFromCards'),()=>{
-            this.mdValue=this.buildFullMarkdown();this.mdEdited=false;this.dirty=true;
+            this.mdProof.reset();this.mdValue=this.buildFullMarkdown();this.mdEdited=false;this.dirty=true;
             this.mdProof.show(new Map([[1,this.mdValue]]));this.mdProof.select(1);
         }));
         this.mdView.append(mdBar,this.mdProof.panel);

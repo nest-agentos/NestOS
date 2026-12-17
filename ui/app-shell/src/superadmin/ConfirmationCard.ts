@@ -65,6 +65,7 @@ export function renderConfirmationCard(record: PendingConfirmationRecord, canOpe
         </div>
         ${record.conflictReason ? `<p class="superadmin__error">${escapeHTML(record.conflictReason)}</p>` : ''}
         ${needsMailScope(record, status) ? `<p>${escapeHTML(t('superadmin.confirm.mailMatchRequired'))}</p>` : ''}
+        ${renderItemProgress(record)}
         ${renderItems(record, pending)}
         ${renderActions(record, status, canOperate, review && !!decisionReviewTarget(record))}
         <p class="superadmin__confirm-feedback" role="status" data-confirm-feedback="${escapeHTML(record.requestId)}"></p>
@@ -82,6 +83,15 @@ function delegationNotice(record: PendingConfirmationRecord): string {
         <div>${escapeHTML(t('mcpGrants.clientName'))} · <bdi>${escapeHTML(client)}</bdi></div>
         <div>${escapeHTML(t('mcpGrants.target'))} · <bdi>${escapeHTML(inert(account || '—'))}</bdi></div>
     </div>`;
+}
+
+function renderItemProgress(record: PendingConfirmationRecord): string {
+    if (!record.isBatch || record.status !== 'confirmed') return '';
+    const items = record.receipt?.items ?? record.items;
+    const total = items.length, done = items.filter(item => item.status !== 'pending').length;
+    const succeeded = items.filter(item => item.status === 'succeeded').length;
+    const label = t('superadmin.confirm.itemProgress', {done,total,succeeded,other:done-succeeded});
+    return `<div role="status">${escapeHTML(label)}<progress max="${total}" value="${done}"></progress></div>`;
 }
 
 function renderItems(record: PendingConfirmationRecord, pending: boolean): string {
@@ -295,7 +305,7 @@ async function applyCardAction(record: PendingConfirmationRecord, approve: boole
     if (approve) {
         const receipt = await port.confirmAction({requestId: record.requestId, expectedDigest: record.digest,
             expectedAuthorizationRevision: record.authorizationRevision, ...(record.action === 'mail.delete' && {background: true})});
-        if (receipt.status === 'executing') return {...record, status: 'confirmed' as const, confirmedAt: receipt.confirmedAt};
+        if (receipt.status === 'executing') return {...record, status: 'confirmed' as const, confirmedAt: receipt.confirmedAt, items:receipt.items};
         return {...record, status: 'confirmed' as const, receipt, items: receipt.items};
     }
     if (reject) return port.rejectAction(record.requestId);

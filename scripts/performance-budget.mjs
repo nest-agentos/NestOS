@@ -34,7 +34,7 @@ export function createPerformanceMeasurement(clock = () => performance.now()) {
                 if (!Array.isArray(packet.calls) || !packet.calls.length) {unknownRequests++; return;}
                 apiCalls += packet.calls.length;
             } else if (packet.kind === 'call' && packet.call && typeof packet.call.method === 'string') apiCalls++;
-            else if (['bootstrap', 'bootstrap-data', 'updates-read', 'close', 'reply'].includes(packet.kind)) apiCalls++;
+            else if (['bootstrap', 'bootstrap-data', 'bootstrap-catalogs', 'updates-read', 'updates-sync', 'close', 'reply'].includes(packet.kind)) apiCalls++;
             else unknownRequests++;
         },
         stop(completed, context = {}) {

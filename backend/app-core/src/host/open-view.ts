@@ -100,18 +100,22 @@ async function prepareInitial(services: LocalApplicationServices, view: Workbenc
         const presentation = await prepareEditorPresentation(services, observation, view.chat, initial, null, request.taskAttachmentKey, true);
         return {...initial, ...presentation};
     }
-    const [recovery, flowInvocations, skills] = await Promise.allSettled([
+    if (view.chat) {
+        const projectId = view.initialSession?.project?.project.id;
+        const [presentation, flowInvocations] = await Promise.all([
+            prepareEditorPresentation(services, observation, view.chat, initial, projectId, request.taskAttachmentKey, false),
+            services.commandBus.execute<NonNullable<SessionPresentationState['flowInvocations']>>(FlowInvocationCommand.List, {sessionId}),
+        ]);
+        if (!observation.changedSince(before, ['kernel', 'repository'], sessionId)) presentation.flowInvocations = flowInvocations;
+        return {...initial, ...presentation};
+    }
+    const [recovery, flowInvocations] = await Promise.all([
         request.taskAttachmentKey ? taskAttachment(services, sessionId, request.taskAttachmentKey) : undefined,
         services.commandBus.execute<NonNullable<SessionPresentationState['flowInvocations']>>(FlowInvocationCommand.List, {sessionId}),
-        view.chat?.sessionSkills.list(sessionId),
     ]);
-    if (recovery.status === 'rejected') throw recovery.reason;
-    if (flowInvocations.status === 'rejected') throw flowInvocations.reason;
-    if (skills.status === 'rejected') throw skills.reason;
     const presentation: SessionPresentationState = {};
-    if (!observation.changedSince(before, ['kernel', 'session'], sessionId)) presentation.taskAttachment = recovery.value;
-    if (!observation.changedSince(before, ['kernel', 'repository'], sessionId)) presentation.flowInvocations = flowInvocations.value;
-    if (!observation.changedSince(before, ['skills', 'agents'])) presentation.skills = skills.value;
+    if (!observation.changedSince(before, ['kernel', 'session'], sessionId)) presentation.taskAttachment = recovery;
+    if (!observation.changedSince(before, ['kernel', 'repository'], sessionId)) presentation.flowInvocations = flowInvocations;
     return {...initial, ...presentation};
 }
 

@@ -1,6 +1,6 @@
 import {voiceOptions} from '@nestos/ui-common-adapter';
 import type {EditorOptions} from '../contracts';
-import {AiChatPlugin, type AiChatHost, type AiChatPluginOptions} from '@nestos/mdxeditor';
+import {AiChatPlugin, type AiChatHost, type AiChatPluginOptions} from '@nestos/mdxeditor/render';
 import {createModuleLogger} from '@nestos/common';
 import type {ChatOptions} from '@nestos/llm-ui';
 

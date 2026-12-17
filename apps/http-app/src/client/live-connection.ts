@@ -1,5 +1,5 @@
 import {HttpViewClient, ViewExpiredError, createSessionRecoveryClient, attachAppBus} from '@nestos/app-transport/http';
-import {t} from '@nestos/common';
+import {startupText} from '@nestos/common/startup';
 import type {PreparedHttpBootstrap} from '@nestos/app-transport/http/startup';
 import {withSessionRecovery} from './session-recovery';
 import type {ConnectionStatus} from './connection-status';
@@ -13,7 +13,7 @@ export function adoptConnection(prepared: PreparedHttpBootstrap, fetcher: typeof
     const client = new HttpViewClient(prepared.options.clientId, prepared.url, fetcher,
         error => {
             if (!(error instanceof ViewExpiredError)) {status.publish('reconnecting'); return;}
-            error.message = t('httpApp.viewRecovering');
+            error.message = startupText('httpApp.viewRecovering');
             status.publish('expired');
         },
         error => {diagnostics.updateFailure(error); status.publish('view-error');},

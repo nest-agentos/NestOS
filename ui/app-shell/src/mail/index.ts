@@ -1,3 +1,4 @@
+import '@nestos/mail/ui.css';
 import {mailDownloadId} from './download';
 import {MailWorkbench} from '@nestos/mail/ui';
 import type {MailClient, MailPage, MailThreadPage} from '@nestos/mail/contracts';

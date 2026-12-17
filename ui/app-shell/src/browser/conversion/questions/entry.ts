@@ -1,4 +1,4 @@
-import {studyExplanationKey,studyStartKey} from '@nestos/mdxeditor';
+import {studyExplanationKey,studyStartKey} from '@nestos/mdxeditor/render';
 import {referenceViewer,type ReadReference} from '../../reference-viewer';
 import {ACTION_ICONS,t} from '@nestos/common';
 import type {MDxEditor,MDxPlugin,StudyGeneration} from '@nestos/mdxeditor';

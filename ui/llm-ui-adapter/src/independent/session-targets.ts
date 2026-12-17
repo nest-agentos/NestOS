@@ -31,7 +31,8 @@ export class SessionCallTargets {
         try {
             const catalog = await this.commands.execute<RootTargetCatalog>(SessionCommand.ListTargets);
             if (!catalog || !Array.isArray(catalog.entries) || !Array.isArray(catalog.issues)) throw new Error(t('callable.catalog.invalid'));
-            const allowed = this.filterAgents ? new Set(await this.filterAgents(catalog.entries.filter(entry => entry.target.kind === 'agent').map(entry => entry.target.id))) : undefined;
+            const ids = [...new Set(catalog.entries.filter(entry => entry.target.kind === 'agent').map(entry => entry.target.id))];
+            const allowed = this.filterAgents && ids.length ? new Set(await this.filterAgents(ids)) : undefined;
             const entries = this.apply(catalog, allowed);
             log.info('chat.targets.read', {operationId, stage: 'catalog', result: entries.length ? 'success' : 'unavailable',
                 code: entries.length ? 'CATALOG_READY' : catalog.issues.length ? 'CATALOG_ENTRIES_UNAVAILABLE' : 'CATALOG_EMPTY',
