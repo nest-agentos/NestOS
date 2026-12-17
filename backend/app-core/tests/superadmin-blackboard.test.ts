@@ -182,8 +182,10 @@ describe('superadmin blackboard projection & persistence', () => {
                 return {id, currentBranch: 'main', folder: '/local'};
             },
         } as unknown as ISessionRepository;
-        const [publishTool] = createSessionBlackboardTools(() => kernel, () => repository);
+        const [publishTool, listTool, removeTool] = createSessionBlackboardTools(() => kernel, () => repository);
         expect(publishTool.meta.id).toBe(SESSION_BLACKBOARD_TOOL_ID);
+        expect(listTool.meta.id).toBe('session_blackboard_list');
+        expect(removeTool.meta.id).toBe('session_blackboard_remove');
         const port = createSessionBlackboardPort({kernel, repository});
         const events: Array<{sessionId: string; revision: number}> = [];
         const off = port.onChange(event => events.push(event));
@@ -193,6 +195,9 @@ describe('superadmin blackboard projection & persistence', () => {
             await publishTool.invoke({mode: 'document', id: 'plan-1', title: 'Release Plan', markdown: '## Steps\n- [ ] Check tests\n- [ ] Deploy'}, ctx);
             await publishTool.invoke({mode: 'records', title: 'Candidates', items: [{id: 'c1', title: 'Item A', content: 'Detailed body A'}]}, ctx);
 
+            const listed = JSON.parse(await listTool.invoke({}, ctx));
+            expect(listed.tabs).toHaveLength(2);
+
             const snap = await port.read('ordinary-1', 'main');
             expect(snap?.datasets).toHaveLength(2);
             expect(snap?.datasets.some(ds => ds.id === 'plan-1' && ds.view === 'document')).toBe(true);
@@ -201,6 +206,13 @@ describe('superadmin blackboard projection & persistence', () => {
             const recDs = snap!.datasets.find(ds => ds.view === 'records')!;
             const preview = await port.previewItem({sessionId: 'ordinary-1', branch: 'main', datasetId: recDs.id, itemId: 'c1'});
             expect(preview.content).toBe('Detailed body A');
+
+            // Remove outdated tab via tool
+            const removed = JSON.parse(await removeTool.invoke({id: 'plan-1'}, ctx));
+            expect(removed.status).toBe('removed');
+            const after = await port.read('ordinary-1', 'main');
+            expect(after?.datasets).toHaveLength(1);
+            expect(after?.datasets[0].id).toBe(recDs.id);
         } finally {
             off();
         }

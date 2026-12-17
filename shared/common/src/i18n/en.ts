@@ -4154,6 +4154,7 @@ export const en: LocaleStrings = {
     "superadmin.blackboard.action.kanban.decision.run": "Run decisions",
     "superadmin.blackboard.collapse": "Collapse blackboard",
     "superadmin.blackboard.expand": "Expand blackboard",
+    "superadmin.blackboard.removeTab": "Close and remove tab",
     "superadmin.blackboard.readFailed": "Blackboard refresh failed. Showing the last known snapshot.",
     "superadmin.blackboard.previewHint": "Click to preview full content",
     "superadmin.blackboard.previewLoading": "Loading preview…",

@@ -232,9 +232,11 @@ describe('Superadmin collaborative blackboard UI', () => {
             content: itemId === 'm1' ? 'Full scrollable body of first mail.' : 'Body of second mail.',
             format: 'text' as const,
         }));
+        const removeDataset = vi.fn(async () => {});
         const sessionPort: SessionBlackboardPort = {
             read: vi.fn(async () => snapshot),
             previewItem,
+            removeDataset,
             onChange: () => () => {},
         };
 
@@ -279,6 +281,13 @@ describe('Superadmin collaborative blackboard UI', () => {
             host.querySelector<HTMLButtonElement>('[data-bb-md-section="Rollout"]')!.click();
             await vi.waitFor(() => expect(onInsertPrompt).toHaveBeenCalledTimes(1));
             expect(onInsertPrompt.mock.calls[0][0]).toContain('Rollout');
+
+            // Close and remove document tab
+            host.querySelector<HTMLButtonElement>('[data-bb-remove-tab="doc-1"]')!.click();
+            await vi.waitFor(() => expect(removeDataset).toHaveBeenCalledWith({
+                sessionId: 'ordinary-1', branch: 'main', datasetId: 'doc-1',
+            }));
+            expect(host.querySelector('[data-bb-tab="doc-1"]')).toBeNull();
         } finally {
             board.close();
             host.remove();

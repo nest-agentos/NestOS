@@ -25,7 +25,7 @@ import { t, createModuleLogger, traceBoot } from '@nestos/common';
 import { registerFlowLibraryRecovery } from '../presets/restore-flows';
 import {includeDreamMemory} from '../dream/conversation-memory';
 import { isSuperadminToolId, type SuperadminService } from '../superadmin';
-import {SESSION_BLACKBOARD_INSTRUCTIONS, SESSION_BLACKBOARD_TOOL_ID} from '../session/blackboard';
+import {SESSION_BLACKBOARD_INSTRUCTIONS, SESSION_BLACKBOARD_TOOL_IDS} from '../session/blackboard';
 import { FSError } from '@nestos/vfs-core';
 import type {ManagedAgentDirectory} from '../configuration/managed-agent-directory';
 import {assertManagedAgentSession, managedAgentName} from '../kanban/managed-agent-ownership';
@@ -148,7 +148,7 @@ export async function createConversationSystem(
                 }
                 return capabilities.resolveTools(sessionId, filtered);
             }
-            const nextIds = ids.length && !ids.includes(SESSION_BLACKBOARD_TOOL_ID) ? [...ids, SESSION_BLACKBOARD_TOOL_ID] : ids;
+            const nextIds = ids.length ? [...new Set([...ids, ...SESSION_BLACKBOARD_TOOL_IDS])] : ids;
             return {...await capabilities.resolveTools(sessionId, nextIds), sessionToolPermissions: !isSuperadmin};
         },
         resolveHarnessToolIds: capabilities.resolveHarnessToolIds,

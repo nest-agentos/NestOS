@@ -24,10 +24,17 @@ const cache = new WeakMap<object, Map<string, SuperadminBlackboardSnapshot>>();
 const listeners = new WeakMap<object, Set<(event: SessionBlackboardChangeEvent) => void>>();
 
 export const SESSION_BLACKBOARD_TOOL_ID = 'session_blackboard_publish';
+export const SESSION_BLACKBOARD_LIST_TOOL_ID = 'session_blackboard_list';
+export const SESSION_BLACKBOARD_REMOVE_TOOL_ID = 'session_blackboard_remove';
+export const SESSION_BLACKBOARD_TOOL_IDS = [
+    SESSION_BLACKBOARD_TOOL_ID,
+    SESSION_BLACKBOARD_LIST_TOOL_ID,
+    SESSION_BLACKBOARD_REMOVE_TOOL_ID,
+] as const;
 
 export const SESSION_BLACKBOARD_INSTRUCTIONS = [
     'When you produce important structured findings, comparison lists, action checklists, or key Markdown reports/plans worth keeping visible across turns, call session_blackboard_publish to place them on the session blackboard.',
-    'Normal replies never overwrite existing blackboard tabs; only pass an existing id when explicitly updating that tab.',
+    'Normal replies never overwrite existing blackboard tabs. Use session_blackboard_list to inspect existing tab IDs, pass an existing id to session_blackboard_publish to update a tab in place, and use session_blackboard_remove to clear outdated or superseded tabs.',
     'When the user references selected blackboard items, checked task items, or highlighted Markdown excerpts, operate strictly on those selected items.',
 ].join('\n');
 
@@ -115,6 +122,31 @@ export async function saveSessionBlackboardDataset(
     cacheFor(kernel).set(`${sessionId}:${key}`, next);
     emitSessionBlackboard(kernel, sessionId, next.revision);
     return next;
+}
+
+/** Remove one dataset tab by ID from the session blackboard if present. */
+export async function removeSessionBlackboardDataset(
+    kernel: Kernel,
+    sessionId: string,
+    branch: string,
+    datasetId: string,
+): Promise<{removed: boolean; revision: number}> {
+    const key = keyFor(branch);
+    const existing = await readSessionBlackboardSnapshot(kernel, sessionId, branch);
+    if (!existing || !existing.datasets.some(entry => entry.id === datasetId)) {
+        return {removed: false, revision: existing?.revision ?? 0};
+    }
+    const next: SuperadminBlackboardSnapshot = {
+        sessionId,
+        branch,
+        revision: existing.revision + 1,
+        updatedAt: Date.now(),
+        datasets: existing.datasets.filter(entry => entry.id !== datasetId),
+    };
+    await kernel.setShared(sessionId, key, JSON.stringify(next), {history: 'latest'});
+    cacheFor(kernel).set(`${sessionId}:${key}`, next);
+    emitSessionBlackboard(kernel, sessionId, next.revision);
+    return {removed: true, revision: next.revision};
 }
 
 function parsePublishItems(raw: unknown): SuperadminBlackboardItem[] {
@@ -240,6 +272,73 @@ export function createSessionBlackboardTools(
             });
             return JSON.stringify({status: 'published', datasetId: dataset.id, mode: dataset.view, revision: snapshot.revision});
         },
+    },
+    {
+        meta: {
+            id: SESSION_BLACKBOARD_LIST_TOOL_ID,
+            name: SESSION_BLACKBOARD_LIST_TOOL_ID,
+            description: 'List existing tabs currently pinned on the session blackboard with their stable IDs, titles, and modes.',
+            sideEffect: 'none',
+            timeoutMs: 10_000,
+            type: 'builtin',
+            enabled: true,
+        },
+        definition: {
+            type: 'function',
+            function: {
+                name: SESSION_BLACKBOARD_LIST_TOOL_ID,
+                description: 'List existing tabs currently on the session blackboard (id, title, mode, itemCount) so you can update or remove outdated ones.',
+                parameters: {type: 'object', additionalProperties: false, properties: {}},
+            },
+        },
+        invoke: async (_args, context) => {
+            context.abortSignal.throwIfAborted();
+            const manifest = await getRepository().getManifest(context.sessionId);
+            const snap = await readSessionBlackboardSnapshot(getKernel(), context.sessionId, manifest.currentBranch);
+            const tabs = (snap?.datasets ?? []).map(ds => ({
+                id: ds.id, title: ds.title, mode: ds.view ?? 'records',
+                itemCount: ds.view === 'document' ? 1 : ds.items.length, createdAt: ds.createdAt,
+            }));
+            return JSON.stringify({revision: snap?.revision ?? 0, tabs});
+        },
+    },
+    {
+        meta: {
+            id: SESSION_BLACKBOARD_REMOVE_TOOL_ID,
+            name: SESSION_BLACKBOARD_REMOVE_TOOL_ID,
+            description: 'Remove an outdated or superseded tab from the session blackboard by its ID.',
+            sideEffect: 'none',
+            timeoutMs: 10_000,
+            type: 'builtin',
+            enabled: true,
+        },
+        definition: {
+            type: 'function',
+            function: {
+                name: SESSION_BLACKBOARD_REMOVE_TOOL_ID,
+                description: 'Remove an outdated or superseded tab from the session blackboard by its stable id.',
+                parameters: {
+                    type: 'object',
+                    additionalProperties: false,
+                    required: ['id'],
+                    properties: {
+                        id: {type: 'string', description: 'Exact blackboard tab id returned by session_blackboard_list or session_blackboard_publish.'},
+                    },
+                },
+            },
+        },
+        invoke: async (args, context) => {
+            context.abortSignal.throwIfAborted();
+            const id = clip(args.id, 120);
+            if (!id) throw new FSError('EINVAL', 'Provide a valid blackboard tab id');
+            const manifest = await getRepository().getManifest(context.sessionId);
+            const result = await removeSessionBlackboardDataset(getKernel(), context.sessionId, manifest.currentBranch, id);
+            log.info('session.blackboard.remove', {
+                operation: SESSION_BLACKBOARD_REMOVE_TOOL_ID, sessionId: context.sessionId,
+                datasetId: id, stage: 'persist', result: result.removed ? 'success' : 'noop', revision: result.revision,
+            });
+            return JSON.stringify({status: result.removed ? 'removed' : 'not_found', datasetId: id, revision: result.revision});
+        },
     }];
 }
 
@@ -315,6 +414,17 @@ export function createSessionBlackboardPort(deps: {
                 return deps.superadmin.previewBlackboardItem(input);
             }
             throw new FSError('ENOENT', 'Blackboard item not found');
+        },
+        async removeDataset(input: {sessionId: string; branch: string; datasetId: string}): Promise<void> {
+            const manifest = await deps.repository.getManifest(input.sessionId);
+            if (manifest.archivedAt !== undefined || manifest.currentBranch !== input.branch) {
+                throw new FSError('EACCES', 'Session branch is unavailable');
+            }
+            const kernel = deps.kernel as Partial<Kernel>;
+            if (typeof kernel.setShared === 'function') {
+                await removeSessionBlackboardDataset(deps.kernel as Kernel, input.sessionId, input.branch, input.datasetId);
+            }
+            await deps.superadmin?.removeBlackboardDataset?.(input).catch(() => {});
         },
         onChange(listener: (event: SessionBlackboardChangeEvent) => void): () => void {
             const set = listenersFor(deps.kernel);

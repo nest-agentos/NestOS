@@ -80,11 +80,12 @@ import {
     projectToolOutputToBlackboard,
     readBlackboardSnapshot,
     readLocalMailPreviewBody,
+    removeBlackboardDataset,
     resolveArchiveMailTargets,
     saveBlackboardDataset,
     selectBlackboardItems,
 } from './blackboard';
-import {SESSION_BLACKBOARD_TOOL_ID} from '../session/blackboard';
+import {SESSION_BLACKBOARD_TOOL_IDS} from '../session/blackboard';
 import type {SuperadminAuditEntry} from './host-port';
 import {containsLegacyProjectContent, mailBodyTaskIds} from './model-data';
 import {MAIL_BODY_TOOL, MAIL_MATERIAL_TOOL, MATERIAL_REPORT_TOOL, readNoteActivity, type NoteActivityQuery, type MailArchiveRequest,
@@ -438,6 +439,13 @@ export class SuperadminService implements SuperadminPort {
         const result = await readBlackboardSnapshot(this.deps.kernel, sessionId, actor, branch);
         if (result) await this.requireResourceSession(actor, sessionId, branch, false);
         return result;
+    }
+
+    async removeBlackboardDataset(input: {sessionId: string; branch: string; datasetId: string}): Promise<void> {
+        const actor = this.hostPort.actorId;
+        await this.requireResourceSession(actor, input.sessionId, input.branch, false);
+        const removed = await removeBlackboardDataset(this.deps.kernel, input.sessionId, actor, input.branch, input.datasetId);
+        if (removed) this.emit('blackboard', input.sessionId);
     }
 
     async previewBlackboardItem(input: BlackboardPreviewRequest): Promise<BlackboardItemPreview> {
@@ -1323,7 +1331,7 @@ export class SuperadminService implements SuperadminPort {
             await this.authorizer.require({ capability, sessionId, operation: `superadmin.tool.${toolId}` });
             return;
         }
-        if (isSuperadmin && toolId !== 'WebSearch' && toolId !== SESSION_BLACKBOARD_TOOL_ID) {
+        if (isSuperadmin && toolId !== 'WebSearch' && !(SESSION_BLACKBOARD_TOOL_IDS as readonly string[]).includes(toolId)) {
             throw Object.assign(new FSError('EACCES', `Tool ${toolId} is not permitted in a superadmin session`), { remoteCode: 'SUPERADMIN_TOOL_RESTRICTED' });
         }
     }
@@ -1334,7 +1342,7 @@ export class SuperadminService implements SuperadminPort {
         if (binding?.ownerId !== this.hostPort.actorId || binding.analysisOnly) return [];
         const caps = await this.capabilities();
         if (!caps.canView) return [];
-        const candidates: string[] = [...SUPERADMIN_READ_TOOL_IDS, SESSION_BLACKBOARD_TOOL_ID];
+        const candidates: string[] = [...SUPERADMIN_READ_TOOL_IDS, ...SESSION_BLACKBOARD_TOOL_IDS];
         if (caps.canOperate) candidates.push(...SUPERADMIN_WRITE_TOOL_IDS);
         return candidates.filter(toolId => {
             if (!this.deps.swarm && ['superadmin_list_discussion_groups', 'superadmin_propose_swarm'].includes(toolId)) return false;

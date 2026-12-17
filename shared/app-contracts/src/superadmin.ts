@@ -527,6 +527,7 @@ export interface SessionBlackboardChangeEvent {
 export interface SessionBlackboardPort {
     read(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined>;
     previewItem(input: BlackboardPreviewRequest): Promise<BlackboardItemPreview>;
+    removeDataset?(input: {sessionId: string; branch: string; datasetId: string}): Promise<void>;
     onChange(listener: (event: SessionBlackboardChangeEvent) => void): () => void;
 }
 
@@ -563,6 +564,7 @@ export interface SuperadminPort {
     readAnalysisProgress?(sessionId: string, branch: string): Promise<SuperadminAnalysisProgress | undefined>;
     readBlackboard?(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined>;
     previewBlackboardItem?(input: BlackboardPreviewRequest): Promise<BlackboardItemPreview>;
+    removeBlackboardDataset?(input: {sessionId: string; branch: string; datasetId: string}): Promise<void>;
     proposeBlackboardAction?(input: SuperadminBlackboardActionInput): Promise<PendingConfirmationRecord>;
     capabilities(): Promise<SuperadminCapabilitySummary>;
     workbenchProject?(): Promise<import('./ports/projects').ProjectFolder>;

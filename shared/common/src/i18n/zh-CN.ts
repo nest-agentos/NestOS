@@ -4155,6 +4155,7 @@ export const zhCN = {
     "superadmin.blackboard.action.kanban.decision.run": "执行决策",
     "superadmin.blackboard.collapse": "收起黑板",
     "superadmin.blackboard.expand": "展开黑板",
+    "superadmin.blackboard.removeTab": "关闭并移除此标签页",
     "superadmin.blackboard.readFailed": "黑板刷新失败，已保留上次数据。",
     "superadmin.blackboard.previewHint": "点击查看完整内容预览",
     "superadmin.blackboard.previewLoading": "正在加载正文内容…",

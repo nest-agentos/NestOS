@@ -494,6 +494,29 @@ export async function saveBlackboardDataset(
     return next;
 }
 
+/** Remove one dataset tab by ID from the superadmin session blackboard if present. */
+export async function removeBlackboardDataset(
+    kernel: Kernel,
+    sessionId: string,
+    owner: string,
+    branch: string,
+    datasetId: string,
+): Promise<boolean> {
+    const key = keyFor(owner, branch);
+    const existing = await readBlackboardSnapshot(kernel, sessionId, owner, branch);
+    if (!existing || !existing.datasets.some(entry => entry.id === datasetId)) return false;
+    const next: SuperadminBlackboardSnapshot = {
+        sessionId,
+        branch,
+        revision: existing.revision + 1,
+        updatedAt: Date.now(),
+        datasets: existing.datasets.filter(entry => entry.id !== datasetId),
+    };
+    await kernel.setShared(sessionId, key, JSON.stringify(next), {history: 'latest'});
+    cacheFor(kernel).set(cacheKey(sessionId, owner, branch), next);
+    return true;
+}
+
 /** Read the persisted blackboard snapshot for a superadmin session branch. */
 export async function readBlackboardSnapshot(
     kernel: Kernel,

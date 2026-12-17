@@ -301,10 +301,14 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
     }
 
     function renderTabs(datasets: readonly SuperadminBlackboardDataset[]): string {
+        const canRemove = Boolean(options.sessionPort?.removeDataset || options.port?.removeBlackboardDataset);
         const tabs = datasets.map(ds => {
             const active = activeTab === ds.id;
             const suffix = ds.view === 'document' ? 'MD' : String(ds.items.length);
-            return `<button type="button" class="superadmin__blackboard-tab" data-bb-tab="${escapeHTML(ds.id)}" role="tab" aria-selected="${active}">${escapeHTML(ds.title)} (${escapeHTML(suffix)})</button>`;
+            const closeBtn = canRemove
+                ? `<button type="button" class="superadmin__blackboard-tab-close" data-bb-remove-tab="${escapeHTML(ds.id)}" title="${escapeHTML(t('superadmin.blackboard.removeTab'))}" aria-label="${escapeHTML(t('superadmin.blackboard.removeTab'))}">×</button>`
+                : '';
+            return `<span class="superadmin__blackboard-tab-wrap" data-active="${active}"><button type="button" class="superadmin__blackboard-tab" data-bb-tab="${escapeHTML(ds.id)}" role="tab" aria-selected="${active}">${escapeHTML(ds.title)} (${escapeHTML(suffix)})</button>${closeBtn}</span>`;
         });
         const pinActive = activeTab === PINNED_TAB;
         if (pinnedMap.size > 0 || datasets.some(ds => ds.view !== 'document')) {
@@ -461,6 +465,26 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
         }
     }
 
+    async function removeTab(datasetId: string): Promise<void> {
+        if (busy) return;
+        const input = {sessionId: options.sessionId, branch: options.branch, datasetId};
+        busy = true;
+        try {
+            if (options.sessionPort?.removeDataset) await options.sessionPort.removeDataset(input);
+            else if (options.port?.removeBlackboardDataset) await options.port.removeBlackboardDataset(input);
+            selectedByTab.delete(datasetId);
+            mdTasksByTab.delete(datasetId);
+            if (snapshot) {
+                applySnapshot({...snapshot, datasets: snapshot.datasets.filter(ds => ds.id !== datasetId)});
+            }
+        } catch (error) {
+            options.report?.(error);
+        } finally {
+            busy = false;
+            if (!closed && !root.hidden) render();
+        }
+    }
+
     async function handleDocumentAction(action: string, ds: SuperadminBlackboardDataset): Promise<void> {
         if (action === 'copy') {
             await navigator.clipboard?.writeText(ds.markdown ?? '').catch(() => {});
@@ -499,6 +523,13 @@ export function mountManagementBlackboard(host: HTMLElement, options: Management
             return;
         }
         if (target.closest('[data-bb-toggle]')) {collapsed = !collapsed; render(); return;}
+        const removeTabBtn = target.closest<HTMLButtonElement>('[data-bb-remove-tab]');
+        if (removeTabBtn?.dataset.bbRemoveTab) {
+            event.stopPropagation();
+            const datasetId = removeTabBtn.dataset.bbRemoveTab;
+            void removeTab(datasetId);
+            return;
+        }
         const tabBtn = target.closest<HTMLButtonElement>('[data-bb-tab]');
         if (tabBtn?.dataset.bbTab) {activeTab = tabBtn.dataset.bbTab; selectedQuote = ''; feedback = undefined; render(); return;}
         const pinBtn = target.closest<HTMLButtonElement>('[data-bb-pin]');
