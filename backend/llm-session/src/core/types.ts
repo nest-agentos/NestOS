@@ -241,6 +241,8 @@ export interface BranchMetadata {
  * 会话组（一轮对话）
  */
 export interface SessionGroup {
+    /** Durable receipt from the indexed user round, keyed by roundId. */
+    committedSource?: import('@nestos/llm-flow/contracts').SessionSubmission['source'];
     /** Canonical ordered user inputs; display projection must preserve their boundaries. */
     inputMessages?: import('@nestos/llm-context').ChatMessage[];
     target?: import('@nestos/llm-flow/contracts').TargetRef;

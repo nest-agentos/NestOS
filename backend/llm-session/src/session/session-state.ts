@@ -566,6 +566,7 @@ export class SessionState {
         if (p.userMessage) {
             groups.push({
                 id: `round-${p.roundId}-user`,
+                ...(p.committedSource ? {committedSource: {...p.committedSource}} : {}),
                 invocation: p.execution?.invocation,
                 execution: p.execution,
                 persistedNodeId: p.userMessage.persistedNodeId,

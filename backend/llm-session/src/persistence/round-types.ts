@@ -87,6 +87,7 @@ export interface ToolCallProjection {
 }
 
 export interface RoundProjection {
+    committedSource?: import('@nestos/llm-flow/contracts').SessionSubmission['source'];
     callInput?: import('../contracts/conversation').Round['callInput'];
     target?: import('@nestos/llm-flow/contracts').TargetRef;
     roundId: RoundId;

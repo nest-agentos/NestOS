@@ -18,6 +18,7 @@ import { SessionState } from './session-state';
 import { SessionEventBus } from './session-event-bus';
 import { RoundLog, roundToProjection } from '../persistence/round-log';
 import { collectHistoryChain, type SessionHistoryChain } from '../persistence/history-chain';
+import {indexedSubmissionSource} from '../persistence/submission-receipt';
 import { createSessionHost, type SessionHost } from '../utils/host-ports';
 
 /**
@@ -340,7 +341,7 @@ export class SessionRegistry {
         if (!current()) return;
         // Only shared logical IDs can refer to different branch-owned documents.
         const replace = this.loadedBranch(state) !== chain.branch && chain.chain.some(id => state.hasRound(id));
-        const projections = await this.projectRounds(chain.rounds, replace ? undefined : state, current);
+        const projections = await this.projectRounds(chain, view, replace ? undefined : state, current);
         if (!current()) return;
         // No observable deletes or branch changes until every required projection is ready.
         const events = this.applyHistory(state, chain, projections, replace);
@@ -358,13 +359,13 @@ export class SessionRegistry {
         assertBound();
         if (!canApply()) return;
         const history = ++this.historyVersion;
-        const {chain} = await this.collectHeadChain(sessionId);
+        const {chain, view} = await this.collectHeadChain(sessionId);
         assertBound();
         if (history !== this.historyVersion) return;
         if (chain.branch !== branch)
             throw new ConversationError(ConversationErrorCode.ABORTED, 'Session branch changed during history refresh');
         const replacement = new SessionState(sessionId);
-        await this.loadRounds(replacement, chain.rounds);
+        await this.loadRounds(replacement, chain, view);
         assertBound();
         if (this.historyVersion !== history || !canApply()) return;
         this.views.delete(sessionId);
@@ -405,7 +406,7 @@ export class SessionRegistry {
         const runtime: SessionRuntime = { sessionId, status: 'idle', lastActiveTime: Date.now(), unreadCount: 0 };
         const state = new SessionState(sessionId);
         const {chain, view} = await this.collectHeadChain(sessionId);
-        await this.loadRounds(state, chain.rounds);
+        await this.loadRounds(state, chain, view);
         if (!active()) throw new ConversationError(ConversationErrorCode.ABORTED, 'Registration cancelled');
 
         this.loadedBranches.set(state, chain.branch);
@@ -497,20 +498,24 @@ export class SessionRegistry {
         return {chain: await collectHistoryChain(manifest, id => log.readRound(id, manifest.currentBranch, manifest))};
     }
 
-    private async projectRounds(rounds: PersistedRound[], existing?: SessionState, current?: () => boolean): Promise<RoundProjection[]> {
+    private async projectRounds(history: SessionHistoryChain, view?: SessionLoadState, existing?: SessionState, current?: () => boolean): Promise<RoundProjection[]> {
         // Only this pass owns the task listing. Do not retain it on the registered Session.
         const scope = {};
         const projections: RoundProjection[] = [];
-        for (const round of rounds) {
+        const offset = history.chain.length - history.rounds.length;
+        for (const [index, round] of history.rounds.entries()) {
             if (current && !current()) break;
             if (!round || round._deleted || existing?.hasRound(round.id)) continue;
-            projections.push(roundToProjection(await this.restoreRound(round, scope), round.id));
+            const source = view && indexedSubmissionSource(round, history.chain[index + offset], view.manifest);
+            const projection = roundToProjection(await this.restoreRound(round, scope), round.id);
+            if (source) projection.committedSource = source;
+            projections.push(projection);
         }
         return projections;
     }
 
-    private async loadRounds(state: SessionState, rounds: PersistedRound[]): Promise<void> {
-        for (const projection of await this.projectRounds(rounds)) state.loadFromProjection(projection);
+    private async loadRounds(state: SessionState, history: SessionHistoryChain, view?: SessionLoadState): Promise<void> {
+        for (const projection of await this.projectRounds(history, view)) state.loadFromProjection(projection);
     }
 
     private applyHistory(state: SessionState, history: SessionHistoryChain, projections: RoundProjection[], replace: boolean): SessionEvent[] {

@@ -1,6 +1,6 @@
 import type { SessionSubmission } from '@nestos/llm-flow/contracts';
 import type { Round } from '../contracts';
-import type { ISessionRepository } from './types';
+import type { ConversationManifest, ISessionRepository } from './types';
 
 type SubmissionReader = Pick<ISessionRepository, 'readDocument' | 'getManifest'>;
 /** Match original input as well as the durable history identity; never reinterpret current defaults. */
@@ -21,14 +21,30 @@ async function readCommittedSubmission(reader: SubmissionReader, sessionId: stri
     const raw = await reader.readDocument(sessionId, `round-${submission.id}.json`);
     if (!raw) return undefined;
     const round = JSON.parse(raw) as Round;
-    if (round.id !== submission.id || round.sessionId !== sessionId || !round.executions?.length) return undefined;
-    const actual = round.submission ?? legacySubmission(round);
-    if (actual?.id !== submission.id || actual.source.kind !== submission.source.kind
-        || actual.source.ownerId !== submission.source.ownerId || actual.source.id !== submission.source.id) return undefined;
+    const source = submissionSource(round, submission.id, sessionId);
+    if (!source || source.kind !== submission.source.kind || source.ownerId !== submission.source.ownerId || source.id !== submission.source.id) return undefined;
     const manifest = await reader.getManifest(sessionId);
     const committed = manifest.rootRoundId === submission.id || Object.values(manifest.branches).includes(submission.id)
         || Object.values(manifest.children).some(ids => ids.includes(submission.id));
     return committed ? round : undefined;
+}
+
+/** Bind already owns the round document and index from one transaction. Other cases retain the explicit receipt lookup. */
+export function indexedSubmissionSource(round: Round, documentId: string, manifest: ConversationManifest): SessionSubmission['source'] | undefined {
+    const source = submissionSource(round, documentId, manifest.id);
+    if (!source || manifest.branchMeta?.[manifest.currentBranch]?.roundOverrides?.[round.id]) return;
+    const indexed = manifest.rootRoundId === round.id || manifest.branches[manifest.currentBranch] === round.id
+        || round.historyParentIds.some(parent => manifest.children[parent]?.includes(round.id));
+    return indexed ? source : undefined;
+}
+
+function submissionSource(round: Round, documentId: string, sessionId: string): SessionSubmission['source'] | undefined {
+    if (documentId !== round.id || round.sessionId !== sessionId || !round.executions?.length) return;
+    const submission = round.submission ?? legacySubmission(round);
+    if (submission?.id !== round.id || !submission.source) return;
+    const {kind, ownerId, id} = submission.source;
+    if (![kind, ownerId, id].every(value => typeof value === 'string' && value.length > 0)) return;
+    return {kind, ownerId, id};
 }
 /** Compatibility decoding only; legacy origin never drives conversation policy. */
 function legacySubmission(round: Round): SessionSubmission | undefined {

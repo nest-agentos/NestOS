@@ -30,6 +30,25 @@ it.each([0, 100])('loads %i rounds once each and preserves chronological message
         .toEqual(Array.from({ length: count }, (_, index) => `question ${index}`));
 });
 
+it('projects only verified submission sources using the same atomic history read', async () => {
+    const f = fixture(7), chain = [...f.records.values()].map(record => record.id);
+    const rounds = [...f.records.values()].map(record => ({...record, executions: [{role: 'primary', taskId: 'task'}],
+        submission: {id: record.id, source: {kind: 'conversation', ownerId: 's', id: record.id}}}));
+    rounds[2].executions = [];
+    rounds[3].submission.id = 'other';
+    rounds[4].sessionId = 'other';
+    const manifest = {...f.manifest, id: 's', branches: {main: null}, children: {r0: ['r1'], r1: ['r2'], r2: ['r3'], r3: ['r4'], r4: ['r5']},
+        branchMeta: {main: {roundOverrides: {r5: 'local-copy'}}}};
+    const loadView = vi.fn(async () => ({manifest, settings: {}, chain: {branch: 'main', rounds, chain}}));
+    Object.assign(f.engine, {loadView});
+    const snapshot = await f.registry.bindSession('s');
+    expect(snapshot.sessions.filter(group => group.committedSource).map(group => group.committedSource))
+        .toEqual([rounds[0].submission.source, rounds[1].submission.source]);
+    expect(loadView).toHaveBeenCalledOnce();
+    expect(f.engine.readDocument).not.toHaveBeenCalled();
+    expect(f.engine.getManifest).not.toHaveBeenCalled();
+});
+
 it('reuses the traversed rounds on branch reload and removes the old projection on an empty branch', async () => {
     const f = fixture(50); await f.registry.bindSession('s');
     await f.branches.switchBranch('empty'); expect(f.registry.getSessions()).toEqual([]);
