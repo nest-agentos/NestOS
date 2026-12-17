@@ -1158,7 +1158,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                     else {await options.startRemoteEvents!(); await applicationEvents.start();}
                 })().catch(error=>{
                     console.warn('[Boot] Deferred event connection failed', {code:(error as {code?:string})?.code??'EVENT_FEED_FAILED'});
-                });},0);
+                });},300);
             });
             cleanupFns.push(()=>{cancelAnimationFrame(frame);clearTimeout(timer);});
         } else await applicationEvents.start();

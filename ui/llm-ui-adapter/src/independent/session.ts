@@ -42,6 +42,7 @@ export interface SessionChatBindingOptions {
     readonly kernel?: import('@nestos/durable-kernel/contracts').EditorTaskControlPlane;
     readonly readExecution?: import('@nestos/app-contracts/services').ReadSessionExecution;
     readonly initialExecution?: import('@nestos/app-contracts/services').SessionExecutionTask[];
+    readonly initialCommittedSubmissions?: readonly string[];
     readonly readOnly?: boolean;
     readonly reportClientDiagnostic?: (diagnostic: import('@nestos/app-contracts/services').ClientDiagnostic) => void | Promise<void>;
     readonly instructionQueue?: boolean;
@@ -160,6 +161,7 @@ class SessionChatBinding {
         }), options.operations.subscribe(() => {this.publish(); this.scheduleIndependentAdmission();})];
         if (options.composerCommands?.subscribe) this.releases.push(options.composerCommands.subscribe(() => this.publish()));
         if (options.subscribeInput) this.releases.push(options.subscribeInput(() => this.publish()));
+        for (const id of options.initialCommittedSubmissions ?? []) this.confirmed.add(id);
         this.publish();
         if (this.targets && !options.initialTargets) void this.targets.refresh();
         if (!options.initialExecution) void this.execution?.refresh();

@@ -96,7 +96,7 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         onDiscuss: record => discussDecision(options, record, canAct(record), () => !closed, upsert), onReviewDecision: record => requestDecisionReview(options.port, record, records, canAct(record))});
     const progress=sessionId&&branch&&options.port.readAnalysisProgress
         ? analysisProgress(host,sessionId,()=>options.port.readAnalysisProgress!(sessionId,branch),isActive) : undefined;
-    blackboard = sessionId && branch && (options.port.readBlackboard || sessionPort)
+    const mountBlackboard = () => sessionId && branch && (options.port.readBlackboard || sessionPort)
         ? mountManagementBlackboard(host, {
             port: options.port, sessionPort, sessionId, branch, canOperate: options.canOperate, isActive,
             onProposed: record => {
@@ -130,6 +130,7 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
     let stop: (() => void) | undefined;
     const startAuxiliary = () => {
         if (closed) return;
+        blackboard = mountBlackboard();
         stop = options.observe?.(listen) ?? options.port.onChange(listen,undefined,sessionId ?? undefined);
         progress?.start();
         blackboard?.start();
@@ -140,8 +141,8 @@ export function mountManagementConfirmations(host: HTMLElement, options: Managem
         renderAll(records);
         startAuxiliary();
     } else {
-        // Defer secondary superadmin panels so the primary session editor renders without API contention.
-        deferTimer = setTimeout(startAuxiliary, 150);
+        // Defer secondary superadmin panels and subscriptions so the primary session editor renders with zero extra API calls.
+        deferTimer = setTimeout(startAuxiliary, 350);
     }
     return {upsert, close: () => {closed = true; clearTimeout(deferTimer); visibility.disconnect(); dialog.dismiss(); void refresh.close(); stop?.(); release(); progress?.close(); blackboard?.close(); dock.remove();}};
 }

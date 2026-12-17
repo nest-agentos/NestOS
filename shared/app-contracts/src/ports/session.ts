@@ -259,6 +259,7 @@ export interface SessionPresentationState {
     presentationCursor?: number;
     executionTasks?: SessionExecutionTask[];
     modelConnections?: SessionModelConnections;
+    committedSubmissionIds?: string[];
 }
 
 /** Prepared once by the backend; the editor owns the returned file lease. */
