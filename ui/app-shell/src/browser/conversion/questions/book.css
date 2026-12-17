@@ -38,10 +38,14 @@
 .book-split-tools{display:flex;flex-wrap:nowrap;align-items:center;gap:4px;overflow-x:auto;scrollbar-width:none;margin:6px 0;padding:6px 8px;border:1px solid #8883;border-radius:8px}
 .book-split-tools::-webkit-scrollbar{display:none}
 .book-split-tools button{white-space:nowrap;flex:0 0 auto;font-size:12px;padding:4px 8px}
-.book-card-preview{margin:6px 0;padding:10px 12px;border:1px solid #8884;border-radius:8px;background:var(--bg-primary,white);max-height:32dvh;overflow:auto}
+.question-book [hidden]{display:none!important}
+.book-question-tabs{display:flex;align-items:center;gap:4px;margin:4px 0}
+.book-question-tabs button{font-size:12px;padding:4px 10px}
+.book-question-tabs button[aria-pressed=true]{background:var(--primary-color,#245bcc);color:white;border-color:transparent}
+.book-card-preview{margin:4px 0 8px;padding:10px 12px;border:1px solid #8884;border-radius:8px;background:var(--bg-primary,white);max-height:36dvh;overflow:auto}
 .book-card-preview .document-conversion__review{height:auto;min-height:0}
 .book-card-preview .document-conversion__render{height:auto;border:none;padding:0;overflow:visible}
-.book-card-preview .document-conversion__switches{display:none}
+.book-card-preview .document-conversion__switches,.book-card-preview textarea{display:none!important}
 .book-markdown .document-conversion__review{flex:1;min-height:46dvh}
 .book-more-fields>summary{font-size:13px;color:var(--text-secondary,#666)}
 .book-crop-picker{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;margin:6px 0;border:1px solid #4353bd66;border-radius:8px;background:#4353bd14}

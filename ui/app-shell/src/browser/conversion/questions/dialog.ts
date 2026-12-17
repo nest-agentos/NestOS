@@ -84,6 +84,7 @@ class Book {
     private mdMode=false;
     private mdEdited=false;
     private mdValue='';
+    private editingQuestion=false;
     private operationId=randomUUID();
     private pending=new Map<string,{draftId:string;operationId:string}>();
     private get row(){return this.rows[this.index]!;}
@@ -285,10 +286,6 @@ class Book {
         if(!this.input.image&&/\.pdf$/i.test(this.input.sheets[0]!.name))this.form.append(this.originalPage());
         if(missingFigure(row))this.form.append(el('small',t('convert.cards.missingFigure')));
         if(row.inferred)this.form.append(el('small',t('convert.cards.inferred')));
-        const previewBox=el('div');previewBox.className='book-card-preview';
-        previewBox.append(this.cardProof.panel);
-        this.cardProof.show(new Map([[row.page,row.question]]));this.cardProof.select(row.page);
-        this.form.append(previewBox);
         for(const key of PRIMARY_FIELDS)this.addField(row,key,this.form);
         this.form.append(this.extraFields(row));
         if(this.host.generation)this.form.append(this.ai(row,this.host.generation));
@@ -322,27 +319,42 @@ class Book {
         const prop=studyProperties.find(k=>k===key);
         if(prop){input.placeholder=this.metadata[prop]??'';input.rows=1;}
         if(key==='question'){
+            const tabs=el('div');tabs.className='book-question-tabs';
+            const renderBtn=btn(t('convert.render'),()=>setEditing(false));
+            const editBtn=btn(t('convert.edit'),()=>setEditing(true));
+            tabs.append(renderBtn,editBtn);
+            const previewBox=el('div');previewBox.className='book-card-preview';
+            previewBox.append(this.cardProof.panel);
             const wrap=el('label');
             input.setAttribute('aria-label',t('convert.cards.question'));
             input.placeholder=t('convert.cards.question');
             wrap.append(input);
-            target.append(wrap);
-        }else{
-            target.append(field(t(`convert.cards.${key}`),input));
+            const bar=el('div');bar.className='book-split-tools';
+            bar.setAttribute('role','group');
+            bar.setAttribute('aria-label',t('convert.cards.splitTools'));
+            bar.append(btn(t('convert.cards.split'),()=>this.replace(splitRow(row,input.selectionStart))),
+                btn(t('convert.cards.subs'),()=>this.replace(splitRow(row))),
+                btn(t('convert.cards.merge'),()=>{
+                    const next=this.rows[this.index+1];
+                    if(next){const merged={...row};mergeRows(merged,next);this.replace([merged],2);}
+                }),btn(t('convert.cards.copy'),()=>this.replace([row,{...row,id:randomUUID(),pending:false}])),
+                btn(t('convert.cards.remove'),()=>this.removeCurrent()),
+                btn(t('convert.cards.undo'),()=>{if(this.prior){this.rows=this.prior;this.prior=undefined;this.select(Math.min(this.rows.length-1,this.index));}}));
+            const setEditing=(editing:boolean)=>{
+                this.editingQuestion=editing;
+                renderBtn.setAttribute('aria-pressed',String(!editing));
+                editBtn.setAttribute('aria-pressed',String(editing));
+                previewBox.hidden=editing;
+                wrap.hidden=!editing;
+                bar.hidden=!editing;
+                if(!editing){this.cardProof.show(new Map([[row.page,row.question]]));this.cardProof.select(row.page);}
+            };
+            target.append(tabs,previewBox,wrap,bar);
+            setEditing(this.editingQuestion);
             return;
         }
-        const bar=el('div');bar.className='book-split-tools';
-        bar.setAttribute('role','group');
-        bar.setAttribute('aria-label',t('convert.cards.splitTools'));
-        bar.append(btn(t('convert.cards.split'),()=>this.replace(splitRow(row,input.selectionStart))),
-            btn(t('convert.cards.subs'),()=>this.replace(splitRow(row))),
-            btn(t('convert.cards.merge'),()=>{
-                const next=this.rows[this.index+1];
-                if(next){const merged={...row};mergeRows(merged,next);this.replace([merged],2);}
-            }),btn(t('convert.cards.copy'),()=>this.replace([row,{...row,id:randomUUID(),pending:false}])),
-            btn(t('convert.cards.remove'),()=>this.removeCurrent()),
-            btn(t('convert.cards.undo'),()=>{if(this.prior){this.rows=this.prior;this.prior=undefined;this.select(Math.min(this.rows.length-1,this.index));}}));
-        target.append(bar);
+        target.append(field(t(`convert.cards.${key}`),input));
+        return;
     }
     private removeCurrent(){
         if(this.rows.length<=1){this.status.textContent=t('convert.cards.keepOne');return;}
