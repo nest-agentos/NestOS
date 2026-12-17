@@ -5,6 +5,8 @@ import { collect, initialize, workingCopy, type ExitBatch } from '../execution/s
 import { toolCalls } from '../model/exchange';
 import { validateOutput } from '../output/validation';
 import { advanceTools, rejectInvalidCalls, startTools } from '../tools/batch';
+import { discover, projectTools, projectionStats, searchSchema } from '../tools/discovery';
+import { validateSchemaValue } from '../output/schema';
 import { effectiveTools, parseCalls, toolName } from '../tools/calls';
 import type { DurableAgentInput, DurableAgentOutput, DurableAgentState as State } from './types';
 
@@ -15,7 +17,9 @@ export class DurableAgentProgram implements DurableTaskProgram<State, DurableAge
     constructor(version: '1' | '2' = '1') { this.manifest = { kind: 'llm.agent', version }; }
 
     init(input: DurableAgentInput): Step {
-        return initialize(input, this.manifest.version);
+        const step = initialize<DurableAgentOutput>(input, this.manifest.version);
+        if (input.allowedToolIds) step.state.discovery = { recent: [], visible: [] };
+        return step;
     }
 
     reduceExits(current: Readonly<State>, events: ExitBatch): Step | undefined {
@@ -36,7 +40,33 @@ export class DurableAgentProgram implements DurableTaskProgram<State, DurableAge
 }
 
 function requestLlm(state: State): Step {
-    return requestModel(state, contextTools(state, effectiveTools(state)));
+    return send(state, projectTools(state, contextTools(state, effectiveTools(state))));
+}
+
+function send(state: State, tools: ReturnType<typeof effectiveTools>): Step {
+    const step = requestModel<DurableAgentOutput>(state, tools);
+    if (state.discovery?.name && step.actions) {
+        step.actions.push({ type: 'emit', eventType: 'tools.projected', payload: projectionStats(state, tools) });
+    }
+    return step;
+}
+
+function search(state: State, reply: ModelReply, args: Record<string, unknown>[]): Step {
+    const calls = toolCalls(reply.value);
+    const schema = searchSchema(state)!;
+    if (calls.length !== 1 || validateSchemaValue(args[0], schema, '$') || !String(args[0].query).trim()) {
+        return rejectInvalidCalls(state, calls, reply.actions, requestLlm,
+            'No calls executed. Call the tool search alone with a non-empty query and valid pagination.');
+    }
+    const result = discover(state, args[0]);
+    const tools = projectTools(state, contextTools(state, effectiveTools(state)));
+    const loaded = result.matches.filter(name => state.discovery?.visible.includes(name));
+    const content = JSON.stringify({...result, loaded, ...(result.matches.length > loaded.length && {
+        hint: 'Only loaded schemas are available. Use select:Name for a single match. Large schemas may exceed the limit.',
+    })});
+    state.messages.push({role: 'tool', tool_call_id: calls[0].id, content});
+    const step = send(state, tools);
+    return {...step, actions: [...reply.actions, ...step.actions ?? []]};
 }
 
 function handleLlm(state: State, reply: ModelReply): Step {
@@ -53,6 +83,9 @@ function handleLlm(state: State, reply: ModelReply): Step {
     if ('error' in parsed) {
         if (parsed.recoverable) return rejectInvalidCalls(state, calls, actions, requestLlm);
         return { state, actions, next: { type: 'fail', error: { message: parsed.error, code: 'INVALID_TOOL_CALLS' } } };
+    }
+    if (state.discovery?.name && calls.some(call => toolName(call) === state.discovery?.name)) {
+        return search(state, reply, parsed.args);
     }
     const delegate = calls.findIndex(call => toolName(call) === state.input.subtaskTool);
     if (delegate < 0) return startTools(state, calls, actions, requestLlm, parsed.args);

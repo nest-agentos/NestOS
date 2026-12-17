@@ -177,7 +177,7 @@ describe('LlmChatEffectAdapter streaming', () => {
         {...context(emit), emitBatch});
         expect(emit).toHaveBeenCalledOnce();
         expect(emit.mock.calls[0][0].payload).toMatchObject({effectId: 'effect-a',
-            request: {summary: true, messageCount: 1, toolCount: 1}});
+            request: {summary: true, messageCount: 1, toolCount: 1, toolSchemaBytes: expect.any(Number), toolResultBytes: 0, toolResultCount: 0}});
         expect(JSON.stringify(emit.mock.calls)).not.toContain('private');
         expect(emitBatch).toHaveBeenCalledWith([
             {type: 'agent.event', payload: {type: 'stream:thinking', delta: 'a'}},

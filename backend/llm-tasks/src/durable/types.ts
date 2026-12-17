@@ -80,6 +80,8 @@ export interface DurableAgentOutput extends DurableChatOutput {
 }
 
 export interface DurableAgentState {
+    /** Local projection only. Authority stays in the task and skill bindings. */
+    discovery?: import('../tools/discovery').Discovery;
     context?: import('../execution/context').ContextStep;
     modelEffectId?: string;
     toolBatch?: import('../tools/types').ToolBatch;

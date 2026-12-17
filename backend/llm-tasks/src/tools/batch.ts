@@ -26,8 +26,8 @@ function resume(state: State, actions: KernelAction[], requestLlm: RequestLlm): 
     return { ...decision, actions: [...actions, ...(decision.actions ?? [])] };
 }
 
-export function rejectInvalidCalls(state: State, calls: ToolCall[], actions: KernelAction[], requestLlm: RequestLlm): Step {
-    const error = 'Invalid tool arguments. These calls were not executed. Retry with JSON objects matching the tool schemas.';
+export function rejectInvalidCalls(state: State, calls: ToolCall[], actions: KernelAction[], requestLlm: RequestLlm, reason?: string): Step {
+    const error = reason ?? 'Invalid tool arguments. These calls were not executed. Retry with JSON objects matching the tool schemas.';
     for (const call of calls) {
         const invocationId = toolEffectId(state.exchanges, call);
         state.messages.push({ role: 'tool', tool_call_id: call.id, content: error });

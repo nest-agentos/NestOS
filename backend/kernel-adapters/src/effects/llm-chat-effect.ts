@@ -7,7 +7,7 @@ import { resolveModelProtocol } from '@nestos/driver-llm/contracts';
 import { silentAdapterLog } from '../ports/diagnostics';
 import type { LlmCommunicationEvent } from '@nestos/driver-llm/contracts';
 import type { AssistantMessage, ChatCompletionChunk, ChatCompletionParams, ChatCompletionResponse, Citation, FinishReason, TokenUsage } from '@nestos/driver-llm/contracts';
-import type { ToolCall } from '@nestos/llm-context';
+import { estimateRequestTokens, type ToolCall } from '@nestos/llm-context';
 import type { ILLMService } from '@nestos/driver-llm/contracts';
 import type { EffectAdapter, EffectExecutionContext, EffectReconcileResult } from '@nestos/durable-kernel';
 import { resolveCapability, type CapabilitySource } from '../ports/capabilities';
@@ -22,6 +22,16 @@ export interface LlmChatEffectRequest {
     connectionId: string;
     request: Omit<ChatCompletionParams, 'signal'>;
     recovery?: 'retry' | 'indeterminate';
+}
+
+function toolMetrics({messages, tools}: LlmChatEffectRequest['request']) {
+    const results = messages.filter(message => message.role === 'tool');
+    return {
+        toolCount: tools?.length ?? 0,
+        toolSchemaBytes: tools?.length ? estimateRequestTokens({tools}) : 0,
+        toolResultCount: results.length,
+        toolResultBytes: results.length ? estimateRequestTokens({messages: results}) : 0,
+    };
 }
 
 export class LlmChatEffectAdapter implements EffectAdapter<LlmChatEffectRequest, ChatCompletionResponse> {
@@ -65,9 +75,9 @@ export class LlmChatEffectAdapter implements EffectAdapter<LlmChatEffectRequest,
         try {
             await this.authorize?.(request, context);
             await assertFrozenConnection(service, request);
-            const {model, stream, messages, tools} = request.request;
+            const {model, stream, messages} = request.request;
             await emit({ type: 'llm:request', effectId: context.effectId, connectionId: request.connectionId,
-                request: {summary: true, model, stream: stream !== false, messageCount: messages.length, toolCount: tools?.length ?? 0} });
+                request: {summary: true, model, stream: stream !== false, messageCount: messages.length, ...toolMetrics(request.request)} });
             await this.authorize?.(request, context);
             await assertFrozenConnection(service, request);
             context.abortSignal.throwIfAborted();

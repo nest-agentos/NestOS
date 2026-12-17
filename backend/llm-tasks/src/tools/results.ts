@@ -2,6 +2,7 @@ import type { KernelAction, SerializableError, TaskInputEvent } from '@nestos/du
 import type { ToolInvokeResult } from '@nestos/tools/contracts';
 import { emit } from '../durable/program-helpers';
 import { toolEffectId, toolName } from './calls';
+import { remember } from './discovery';
 import { waitForWindow } from './effects';
 import { failed, type Step, type ToolState } from './types';
 
@@ -36,6 +37,7 @@ function appendResults(state: ToolState, results: Record<number, string>, end: n
 }
 
 function complete(state: ToolState, index: number, result: ToolInvokeResult): KernelAction[] | Step {
+    if (result.success) remember(state, [toolName(state.pendingCalls[index])]);
     if (result.success && result.skillContext) {
         const skill = result.skillContext;
         state.skillContexts = (state.skillContexts ?? []).filter(item => item.skillId !== skill.skillId);

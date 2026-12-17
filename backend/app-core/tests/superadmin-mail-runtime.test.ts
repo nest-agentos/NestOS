@@ -24,7 +24,7 @@ it('runs mail counts, preview, and full body through real managed conversations 
         await runTurn(fixture, sessionId, 2, '看看这封邮件正文开头', 'warm');
         await runTurn(fixture, sessionId, 3, '读取这封邮件的完整正文', 'warm');
         await runTurn(fixture, sessionId, 4, '再次统计邮件数量', 'warm');
-        expect(fetch.mock.calls).toHaveLength(10);
+        expect(fetch.mock.calls).toHaveLength(14);
     } finally {await fixture.close();}
 }, 20_000);
 
@@ -42,7 +42,7 @@ async function runTurn(fixture: Awaited<ReturnType<typeof textRuntime>>, session
     }, {timeout: 4000, interval: 30});
     const elapsed = Math.round(performance.now() - started);
     expect(elapsed).toBeLessThan(5000);
-    expect(fetch.mock.calls.length - before).toBe(count === 1 || count === 4 ? 2 : 3);
+    expect(fetch.mock.calls.length - before).toBe(count === 1 || count === 4 ? 3 : 4);
     console.info(JSON.stringify({operation: 'superadmin.mail.runtime', temperature, messages: 1, durationMs: elapsed,
         logicalAppCalls: 1, httpTransport: 0, modelFixtureExchanges: exchange, load1m: loadavg()[0]}));
 }
@@ -52,7 +52,14 @@ function scriptedTurn(request: ModelRequest, turn: number, exchange: number) {
     if (exchange === 1) {
         expect(JSON.stringify(request.messages)).not.toContain(tail);
         expect(JSON.stringify(request.messages)).not.toContain('Preview line 10');
-        expect(request.tools?.some(tool => tool.function.name === readTool)).toBe(true);
+        expect(request.tools?.some(tool => tool.function.name === 'ToolSearch')).toBe(true);
+        expect(request.tools?.some(tool => tool.function.name === readTool)).toBe(false);
+        return call('ToolSearch', {query: 'select:' + [queryTool, readTool].join(',')});
+    }
+    if (exchange === 2) {
+        const names = request.tools?.map(tool => tool.function.name);
+        expect(names).toContain(queryTool);
+        expect(names).toContain(readTool);
         return call(queryTool, {mode: turn === 1 || turn === 4 ? 'summary' : 'messages', subjectPattern: scope});
     }
     const output = JSON.parse(request.messages.filter(message => message.role === 'tool').at(-1)!.content);
@@ -60,7 +67,10 @@ function scriptedTurn(request: ModelRequest, turn: number, exchange: number) {
         expect(output).toMatchObject({status: 'ok', matchingMessages: 1});
         return '邮件计数完成';
     }
-    if (exchange === 2) return call(readTool, {ref: output.items[0].ref, ...(turn === 3 ? {mode: 'full'} : {})});
+    if (exchange === 3) {
+        expect(request.tools?.some(tool => tool.function.name === readTool)).toBe(true);
+        return call(readTool, {ref: output.items[0].ref, ...(turn === 3 ? {mode: 'full'} : {})});
+    }
     expect(output.body).toBe(turn === 2 ? previewBody : previewBody + tail);
     expect(output.hasMore).toBe(turn === 2);
     return '邮件核对完成';
