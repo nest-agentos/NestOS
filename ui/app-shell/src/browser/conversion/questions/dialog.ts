@@ -4,7 +4,7 @@ import {studyFolder} from '@nestos/mdx-adapter';
 import {studyPropertiesDialog} from '../../study-properties';
 import {readFrontMatter,studyMetadata,studyProperties,type StudyMetadata,studyFields,type StudyField,type StudyGeneration} from '@nestos/mdxeditor';
 import {recognitionCode} from '@nestos/ocr';
-import {fresh,mergeRows,numbering,pair,splitRow,splitSheets,type Draft,type Sheet} from './draft';
+import {fresh,mergeRows,numbering,pair,serialize,splitRow,splitSheets,type Draft,type Sheet} from './draft';
 import {missingFigure,paperRole,readPaper} from './paper';
 import {BookWriter,type Assets} from './save';
 import {filterImage} from '../color-filter';
@@ -75,6 +75,12 @@ class Book {
     private busy=false;
     private dirty=false;
     private moreOpen=false;
+    private area=el('div');
+    private mdView=el('section');
+    private mdInput=el('textarea');
+    private mdToggle=btn('',()=>this.toggleMarkdown());
+    private mdMode=false;
+    private mdEdited=false;
     private operationId=randomUUID();
     private pending=new Map<string,{draftId:string;operationId:string}>();
     private get row(){return this.rows[this.index]!;}
@@ -125,16 +131,27 @@ class Book {
         this.root.className='question-book';this.root.oncancel=e=>{e.preventDefault();close();};
         this.root.setAttribute('aria-label',t('convert.cards.bookTitle'));
         this.host.signal.addEventListener('abort',()=>this.close(),{once:true,signal:this.life.signal});
-        const top=el('header'),bottom=el('footer'),area=el('div'),panel=el('section');
+        const top=el('header'),bottom=el('footer'),area=this.area,panel=el('section');
         this.title.value=outputName(this.host.path).slice(0,-3)+'-'+t('convert.cards.bookTitle')+'.md';
         this.title.setAttribute('aria-label',t('convert.cards.bookTitle'));
         this.title.oninput=()=>{this.dirty=true;};
-        top.append(el('strong',t('convert.cards.bookTitle')),this.title,btn(t('studyMeta.title'),()=>void this.properties()),this.headerOptions());
+        this.mdToggle.textContent=t('convert.cards.fullMarkdown');
+        this.mdToggle.setAttribute('aria-pressed','false');
+        top.append(el('strong',t('convert.cards.bookTitle')),this.title,this.mdToggle,btn(t('studyMeta.title'),()=>void this.properties()),this.headerOptions());
         this.list.className='book-questions';
         this.list.setAttribute('aria-label',t('convert.cards.select'));
         panel.append(this.rolePicker(),this.scope(),this.list,this.info,this.pairing());
         area.className='book-area';area.append(panel,this.orig.panel,this.form);
-        this.controls.append(top,area);
+        this.mdView.className='book-markdown';this.mdView.hidden=true;
+        const mdBar=el('div');mdBar.className='book-markdown-bar';
+        mdBar.append(el('small',t('convert.cards.fullMarkdownHint')),btn(t('convert.cards.syncFromCards'),()=>{
+            this.mdInput.value=this.buildFullMarkdown();this.mdEdited=false;this.dirty=true;
+        }));
+        this.mdInput.className='book-markdown-editor';
+        this.mdInput.setAttribute('aria-label',t('convert.cards.fullMarkdown'));
+        this.mdInput.oninput=()=>{this.mdEdited=true;this.dirty=true;this.refresh();};
+        this.mdView.append(mdBar,this.mdInput);
+        this.controls.append(top,area,this.mdView);
         bottom.append(this.status,btn(t('convert.cancel'),close),this.save);
         this.root.append(this.controls,bottom);document.body.append(this.root);this.root.showModal();
         this.select(0);
@@ -200,14 +217,32 @@ class Book {
             this.imports.set(id,{path:source.path,name});return '@asset/'+id+')';
         });
     }
+    private buildFullMarkdown(){
+        const selected=this.rows.filter(r=>r.selected);
+        const list=selected.length?selected:this.rows;
+        return list.map(r=>{
+            try{return serialize(r,this.cloze);}
+            catch{return r.question.trim();}
+        }).filter(Boolean).join('\n\n');
+    }
+    private toggleMarkdown(){
+        this.mdMode=!this.mdMode;
+        if(this.mdMode&&!this.mdEdited)this.mdInput.value=this.buildFullMarkdown();
+        this.area.hidden=this.mdMode;
+        this.mdView.hidden=!this.mdMode;
+        this.mdToggle.setAttribute('aria-pressed',String(this.mdMode));
+        this.mdToggle.textContent=t(this.mdMode?'convert.cards.backToCards':'convert.cards.fullMarkdown');
+        this.refresh();
+    }
     private refresh(){
         const {repeated,missing}=numbering(this.rows);
         this.info.textContent=missing.length||repeated.size?t('convert.cards.numbering',{missing:missing.join(', ')||'–',repeat:[...repeated].join(', ')||'–'}):'';
         while(this.list.children.length>this.rows.length)this.list.lastElementChild!.remove();
         this.rows.forEach((row,i)=>this.updateItem(row,i,repeated.has(Number(row.number))));
         const count=this.rows.filter(r=>r.selected).length;
-        this.save.textContent=t('convert.saveFile')+' ('+count+')';
-        this.save.disabled=this.busy||!count;
+        const canSave=this.mdEdited?Boolean(this.mdInput.value.trim()):count>0;
+        this.save.textContent=this.mdEdited?t('convert.saveFile'):t('convert.saveFile')+' ('+count+')';
+        this.save.disabled=this.busy||!canSave;
     }
     private updateItem(row:Draft,i:number,repeated:boolean){
         let item=this.list.children.item(i);
@@ -222,10 +257,10 @@ class Book {
         const toggle=item.querySelector('input')!,view=item.querySelector('button')!;
         const warning=row.inferred||missingFigure(row)||repeated;
         const preview=(row.question||row.answer||row.attempt).slice(0,50);
-        const label=(row.number||'·')+'  '+preview;
+        const label=(row.plain?'¶ ':(row.number||'·')+'  ')+preview;
         toggle.checked=row.selected;
         toggle.setAttribute('aria-label',t('convert.cards.choose')+' '+label);
-        view.textContent=(warning?'⚠ ':'')+(row.flag?'✗ ':'')+label;
+        view.textContent=(!row.plain&&warning?'⚠ ':'')+(row.flag?'✗ ':'')+label;
         view.title=label;
         view.setAttribute('aria-current',String(i===this.index));
     }
@@ -235,7 +270,8 @@ class Book {
         const number=el('input');number.value=row.number;number.size=5;
         number.oninput=()=>{row.inferred=false;row.number=number.value;this.dirty=true;this.refresh();};
         box.append(field(t('convert.cards.number'),number),
-            check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.dirty=true;this.refresh();}));
+            check(t('convert.cards.flag'),row.flag,v=>{row.flag=v;this.dirty=true;this.refresh();}),
+            check(t('convert.cards.plainText'),!!row.plain,v=>{row.plain=v;this.dirty=true;this.select(this.index);}));
         this.form.replaceChildren(box);
         if(!this.input.image&&/\.pdf$/i.test(this.input.sheets[0]!.name))this.form.append(this.originalPage());
         if(missingFigure(row))this.form.append(el('small',t('convert.cards.missingFigure')));
@@ -278,8 +314,15 @@ class Book {
                 const next=this.rows[this.index+1];
                 if(next){const merged={...row};mergeRows(merged,next);this.replace([merged],2);}
             }),btn(t('convert.cards.copy'),()=>this.replace([row,{...row,id:randomUUID(),pending:false}])),
+            btn(t('convert.cards.remove'),()=>this.removeCurrent()),
             btn(t('convert.cards.undo'),()=>{if(this.prior){this.rows=this.prior;this.prior=undefined;this.select(Math.min(this.rows.length-1,this.index));}}));
         target.append(bar);
+    }
+    private removeCurrent(){
+        if(this.rows.length<=1){this.status.textContent=t('convert.cards.keepOne');return;}
+        this.dirty=true;this.prior=this.rows.map(r=>({...r}));
+        this.rows.splice(this.index,1);
+        this.select(Math.min(this.rows.length-1,this.index));
     }
     private replace(parts:Draft[],count=1){
         if(!parts.length){this.status.textContent=t('convert.cards.break');return;}
@@ -307,7 +350,8 @@ class Book {
     }
     private async persist(){
         const path=this.input.sources[0]!.path;
-        const saved=await this.writer.save({metadata:this.metadata,rows:this.rows,cloze:this.cloze,each:this.each,title:this.title.value,path});
+        const customBody=this.mdEdited&&!this.each?this.mdInput.value:undefined;
+        const saved=await this.writer.save({metadata:this.metadata,rows:this.rows,cloze:this.cloze,each:this.each,title:this.title.value,path,customBody});
         try{await this.host.open(saved);this.close();this.input.done?.();}
         catch{this.status.textContent=t('convert.saved');}
     }

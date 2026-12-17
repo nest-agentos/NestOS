@@ -113,6 +113,7 @@ export function readPaper(name:string,body:string):Sheet[]{
 }
 
 export function missingFigure(row:Draft){
+    if(row.plain)return false;
     const text=row.question;
     return !/!\[[^\]]*\]\(/.test(text)&&(/如图|图中|下图|图所示|见图|统计图|条形图/.test(text)
         ||(/统计/.test(text)&&/根据以上信息|根据上述信息|根据以上数据/.test(text)&&/\|.*\|/.test(text)));

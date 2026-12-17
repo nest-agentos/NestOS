@@ -4,9 +4,9 @@ import {type Block} from '@nestos/ocr';
 import {attachFigures,guessNumber,lineRoles,sourceLink} from './paper';
 
 export interface Sheet {name:string;page:number;content:string;blocks?:readonly Block[];failed?:boolean;unclassified?:boolean;handLines?:number[]}
-export interface Draft extends CardContent {original?:string;failed?:boolean;selected:boolean;flag:boolean;page:number;uncertain:boolean;inferred?:boolean}
+export interface Draft extends CardContent {original?:string;failed?:boolean;selected:boolean;flag:boolean;page:number;uncertain:boolean;inferred?:boolean;plain?:boolean}
 type Role='question'|'answer'|'attempt';
-const marker=/^\s*(?:#{1,6}\s*)?(?:\*\*)?(?:第\s*)?(\d{1,3})(?:\s*题|[、．:：)]|\.(?!\d)|(?=\s|\*\*|$))\s*(?:\*\*)?\s*/;
+const marker=/^\s*(?:(?:#{1,6}\s+(?:\*\*)?(?:第\s*)?(\d{1,3})(?:\s*题|[、．:：)]|\.(?!\d)))|(?:(?:\*\*)?(?:第\s*)?(\d{1,3})(?:\s*题|[、．:：)]|\.(?!\d)|(?=\s|\*\*|$))))\s*(?:\*\*)?\s*/;
 const labels=/^\s*(?:#{1,6}\s*)?(?:\*\*)?[【\[]?(答案|正确答案|解析|解答(?!题)|分析|我的作答|提示|错因)[】\]]?[:：]?\s*(?:\*\*)?\s*/;
 const sections:Record<string,StudyField>={答案:'answer',正确答案:'answer',解析:'explanation',解答:'explanation',分析:'explanation',我的作答:'attempt',提示:'hint',错因:'cause'};
 export function fresh(sheet:Sheet,number:string):Draft{
@@ -34,7 +34,7 @@ function parseSheet(sheet:Sheet,role:Role) {
         const head=!code&&kind!=='caption'&&marker.exec(line);
         if(head){
             finish(i);
-            d=fresh(sheet,head[1]!);field=role;line=line.slice(head[0].length);
+            d=fresh(sheet,head[1]??head[2]!);field=role;line=line.slice(head[0].length);
         }
         if(kind==='uncertain'||sheet.unclassified)d.uncertain=true;
         const label=!code&&kind!=='caption'&&labels.exec(line);
@@ -92,6 +92,7 @@ export function pair(rows:Draft[],other:Draft[],role:Role){
 }
 export function serialize(row:Draft,cloze:boolean) {
     if(!row.question.trim())throw new Error('OCR_CARD_BLANK');
+    if(row.plain)return row.question.trim();
     if(!cloze)return writeCard(row);
     if(row.pending||!row.answer.trim()||/--|\n|!\[|[<>]/.test(row.answer))throw new Error('OCR_CARD_CLOZE');
     const lines=row.question.trim().split('\n');
@@ -100,7 +101,7 @@ export function serialize(row:Draft,cloze:boolean) {
 }
 
 export function numbering(rows:Draft[]){
-    const numbers=rows.map(row=>Number(row.number)).filter(n=>Number.isInteger(n)&&n>0&&n<1000);
+    const numbers=rows.filter(row=>!row.plain).map(row=>Number(row.number)).filter(n=>Number.isInteger(n)&&n>0&&n<1000);
     const repeated=new Set(numbers.filter((n,i)=>numbers.indexOf(n)!==i));
     const missing:number[]=[];
     for(let n=Math.min(...numbers);n<Math.max(...numbers)&&missing.length<15;n++)if(!numbers.includes(n))missing.push(n);

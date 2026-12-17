@@ -39,3 +39,9 @@
 .book-crop-picker{display:flex;align-items:center;flex-wrap:wrap;gap:6px;padding:8px 10px;margin:6px 0;border:1px solid #4353bd66;border-radius:8px;background:#4353bd14}
 .book-crop-picker[hidden]{display:none}
 .question-book .conversion-preview-mode button[aria-pressed=true]{background:var(--primary-color,#245bcc);color:white}
+.question-book header button[aria-pressed=true]{background:var(--primary-color,#245bcc);color:white;border-color:transparent}
+.book-markdown{display:flex;flex-direction:column;gap:8px;flex:1;min-height:0}
+.book-markdown[hidden]{display:none}
+.book-markdown-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.book-markdown-bar small{color:var(--text-secondary,#777)}
+.book-markdown-editor{flex:1;min-height:42dvh;width:100%;font:13px/1.6 ui-monospace,monospace;resize:none}
