@@ -238,6 +238,7 @@ async function activeCommand({root,releases,command,args,state,value,timeoutMs})
             if(current.launcher?.httpAuthProtocol!==requiredHttpAuth)throw launchFailure('HTTPD_LAUNCHER_UPGRADE_REQUIRED');
             accessSync(path.join(releaseDirectory(releases,target),'server/main.js'));
         }:undefined);
+    if(command==='switch' && args.includes('--enqueue-only'))return;
     if(args.includes('--force'))await stopHttpd(root,'release',releases,{timeoutMs,force:true});
     const receipt=await waitLaunch(root,'release',operationId,timeoutMs);
     // Launchers started before retention support return the original receipt format.

@@ -1,3 +1,5 @@
+import {sessionReleaseTools} from '../session/release';
+import {resolveServiceProject,serviceProjectCandidate} from '../presets/managed-service-deployment';
 import {mailCollection} from '../mail/collection';
 import {stopMailArchiveCleanup} from '../mail/lifecycle';
 import {isProjectDirectoryPreparation,prepareKanbanProjectDirectory} from '../presets/kanban-project-directory';
@@ -486,6 +488,15 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             return dream ?? resolveTwinExecution(twinServices, sessionId);
         };
         const sessionWithoutFiles = (id: string) => isRoomExecutionSession(id) || isTwinAnalysisSession(id);
+        const release = sessionReleaseTools(options.serviceControl?.sessionRelease, async (id,verify) => {
+            const {folder,parentSessionId} = await sessionRepository.getManifest(id);
+            if (parentSessionId || isSuperadminSessionFolder(folder) || sessionWithoutFiles(id)) return;
+            const scope = await projects.forFolder(folder);
+            if (scope) return (verify ? resolveServiceProject : serviceProjectCandidate)(projects.remoteMounts, scope.project.id);
+        }, async (sessionId,id) => {
+            options.moduleAuthorization?.('tools.use',id);
+            if (id === 'nestos_deploy') await ensureExecutionWrite(sessionId);
+        });
         const kernel: HeadlessKernelRuntime = await traceBoot('createKernelRuntime', () => createKernelRuntime({
             authorizeProgram: options.moduleAuthorization ? kind => {
                 if (kind.startsWith('flow.')) options.moduleAuthorization?.('flows.execute');
@@ -493,6 +504,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 if (kind === 'llm.agent' || kind === 'llm.plan') options.moduleAuthorization?.('agents.execute');
             } : undefined,
             additionalEffectTools: [
+                ...release.tools,
                 ...dreamSearchTools(() => kernel.kernel, () => dreamHost),
                 ...createSuperadminTools(() => superadmin),
                 ...createSessionBlackboardTools(() => kernel.kernel, () => sessionRepository),
@@ -739,6 +751,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         cleanupFns.push(() => executionActivity.dispose());
         let flowInstallations: FlowInstallationService | undefined;
         const conversationOptions = {
+                releaseAvailable: release.available,
                 canUseTool: id => {
                     try { options.moduleAuthorization?.('tools.use', id); return true; }
                     catch { return false; }

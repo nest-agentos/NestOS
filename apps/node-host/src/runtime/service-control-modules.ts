@@ -1,3 +1,4 @@
+import {sessionRelease} from './session-release';
 import type {RuntimeServiceControl,RuntimeServiceProject,RuntimeVerificationResult,RuntimeVerificationSuite} from '@nestos/app-contracts/services';
 import {open,readFile,realpath} from 'node:fs/promises';
 import {constants,existsSync} from 'node:fs';
@@ -56,7 +57,12 @@ export function serviceControlModules(primary:RuntimeServiceControl|undefined,
                 return projectServiceDiagnostics({id:projectId,nodeId:project.serverProjectId,serverId:project.serverId},query,undefined,undefined,access.sources);
             },
         }:{};
-    return {...diagnostics,describeForProject:async(id,project)=>{
+    const release = primary && process.env.NESTOS_HTTPD_SERVICE_ID ? sessionRelease(primary,async project=>{
+        const row=await authorize(process.env.NESTOS_HTTPD_SERVICE_ID!,project);
+        if(!row.sourceCheckout)throw failure('SERVICE_PROJECT_SOURCE_CHECKOUT_MISMATCH');
+        return row.sourceCheckout;
+    }) : undefined;
+    return {...diagnostics,sessionRelease:release,describeForProject:async(id,project)=>{
             const serviceId=id==='httpd'&&primary?process.env.NESTOS_HTTPD_SERVICE_ID??id:id;
             await authorize(serviceId,project);
             const descriptor=await(await select(serviceId)).describe();

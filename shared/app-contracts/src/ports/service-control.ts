@@ -59,7 +59,14 @@ export interface ServiceDiagnosticResult {
     records:ServiceDiagnosticRecord[];
     sources:Record<ServiceDiagnosticSource,'read'|'unavailable'|'disabled'>;
 }
+export interface SessionRelease {
+    available(project:RuntimeServiceProject):Promise<boolean>;
+    deploy(project:RuntimeServiceProject,sessionId:string,operationId:string,signal:AbortSignal,revalidate:()=>Promise<void>):Promise<SessionReleaseResult>;
+    status(project:RuntimeServiceProject,sessionId:string):Promise<SessionReleaseResult>;
+}
+export type SessionReleaseResult = {state:'running'|'succeeded'|'failed'|'missing';operationId?:string;targetVersion?:string;code?:string};
 export interface RuntimeServiceControl {
+    sessionRelease?: SessionRelease;
     verificationSuite?(target:Omit<RuntimeVerificationRequest,'checks'>,context:{signal:AbortSignal}):Promise<RuntimeVerificationSuite|undefined>;
     /** Invoke the registered read-only verifier. Reuse the request identity after a lost receipt. */
     verifyBatch?(request:RuntimeVerificationRequest,context:{signal:AbortSignal}):Promise<RuntimeVerificationResult[]|undefined>;
@@ -75,5 +82,5 @@ export interface RuntimeServiceControl {
     preparedArtifact?(request:{serviceId:string;sourceVersion:string;project:RuntimeServiceProject}):Promise<{version:string;sha256:string}|undefined>;
     provenance?(previousVersion:string,serviceId?:string):Promise<{serviceId:string;version:string;sourceCommit:string;dependencies?:Record<string,{current:string;previous:string}>}|undefined>;
     submit(request:ServiceSwitchRequest):Promise<void>;
-    inspect(request:ServiceSwitchRequest):Promise<{state:'running'|'succeeded'|'failed';version?:string;code?:string}>;
+    inspect(request:ServiceSwitchRequest,options?:{submitted:boolean}):Promise<{state:'running'|'succeeded'|'failed';version?:string;code?:string}>;
 }

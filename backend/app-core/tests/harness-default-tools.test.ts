@@ -1,3 +1,4 @@
+import * as deployment from '../src/presets/managed-service-deployment';
 import {SESSION_BLACKBOARD_TOOL_IDS} from '@nestos/app-contracts';
 import {formatDefaultFileTitle} from '@nestos/common';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -371,3 +372,46 @@ it('omits blackboard instructions and grants when the account cannot use the too
         expect(JSON.stringify(task.input)).not.toContain('session_blackboard');
     } finally {await runtime.dispose();}
 }, 15000);
+
+it('lets the model discover deployment and waits for external write approval', async () => {
+    const publish = 'nestos_deploy';
+    const requests: Array<{tools:{function:{name:string}}[];messages:unknown[]}> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        const action = requests.length === 1 ? {name:'ToolSearch', args:{query:'select:'+publish}}
+            : requests.length === 2 ? {name:publish, args:{}} : undefined;
+        const message = action ? {role:'assistant',content:'',tool_calls:[{id:'call-'+requests.length,type:'function',
+            function:{name:action.name,arguments:JSON.stringify(action.args)}}]} : {role:'assistant',content:'Published'};
+        return Response.json({id:'completion',object:'chat.completion',model:'mock-model',
+            choices:[{index:0,message,finish_reason:action?'tool_calls':'stop'}]});
+    }));
+    const deploy=vi.fn().mockResolvedValue({state:'running'});
+    const preview=vi.spyOn(deployment,'serviceProjectCandidate').mockReturnValue({
+        serverId:'server',serverProjectId:'project',principalId:'admin',root:'/x',alias:'prj'});
+    const binding=vi.spyOn(deployment,'resolveServiceProject').mockResolvedValue({
+        serverId:'server',serverProjectId:'project',principalId:'admin',root:'/x',alias:'prj'});
+    const runtime=await createApplicationRuntime({backend:await backend(),ownerKind:'tauri',digitalTwinAutoStart:false,
+        serviceControl:{describe:vi.fn(),submit:vi.fn(),inspect:vi.fn(),sessionRelease:{available:async()=>true,deploy,status:vi.fn()}}});
+    try {
+        const sessionId='release-test',folder=await runtime.projects.sessionFolder(await runtime.projects.personal());
+        await runtime.sessionRepository.createSessionWithId(sessionId,'Release','web',folder);
+        await runtime.commandBus.execute(SessionCommand.Bind,{sessionId});
+        await runtime.commandBus.execute(SessionCommand.Send,{text:'请把当前版本上线',files:[],agentId:'default',
+            overrides:{executionMode:'agent',streamMode:false}});
+        const kernel=runtime.kernel.kernel;
+        await vi.waitFor(()=>expect(requests.length).toBeGreaterThan(0),{timeout:6000});
+        expect(JSON.stringify(requests[0].messages)).toContain('call nestos_deploy once');
+        expect(requests[0].tools.map(t=>t.function.name)).not.toContain(publish);
+        const {task,request}=await vi.waitFor(async()=>{
+            const [task]=await kernel.listSessionTasks(sessionId);
+            const request=Object.values(task?.interactions??{}).find(r=>r.status==='pending');
+            if(!request)throw new Error('Expected pending deployment '+task?.status);
+            return {task,request};
+        },{timeout:6000});
+        expect(requests[1].tools.map(t=>t.function.name)).toContain(publish);
+        expect(deploy).not.toHaveBeenCalled();
+        expect(binding).not.toHaveBeenCalled();
+        await (await kernel.openTask(task.id)).respond({interactionId:request.id,value:{approved:true}},{requestId:task.id+'-ok'});
+        await vi.waitFor(()=>expect(deploy).toHaveBeenCalledOnce(),{timeout:6000});
+    } finally {preview.mockRestore();binding.mockRestore();await runtime.dispose();}
+});

@@ -1,3 +1,4 @@
+import {releaseIds,sessionToolPolicy} from '../session/release';
 import {KernelError, KernelErrorCode} from '@nestos/durable-kernel';
 import {ToolPermissionDefaults} from '../configuration/tool-permissions';
 import {registerSessionToolPermissions} from './session-tool-permissions';
@@ -37,6 +38,7 @@ export interface ConversationSystemOptions {
     managedAgents?: ManagedAgentDirectory;
     independentCalls?: import('@nestos/llm-session').IndependentCallService;
     ensureFlowDependencies?(flowId: string): Promise<void>;
+    releaseAvailable?(id:string):Promise<boolean>;
     canUseTool?(id: string): boolean;
     executionActivity?: import('@nestos/llm-session').SessionExecutionActivity;
     instructionQueueSessions?: import('@nestos/llm-session').InstructionQueueSessions;
@@ -85,7 +87,7 @@ export async function createConversationSystem(
 ): Promise<{ sessionManager: SessionManager; commandBus: CommandBus; independentCalls?: import('@nestos/llm-session').IndependentCallService; dispose(): Promise<void> }> {
     const { vfs, agentService, sessionRepository, flowEngine, kernel, systemFS } = options;
     const capabilities = createFlowCapabilities(kernel);
-    const permitted = (id: string) => !(SESSION_BLACKBOARD_TOOL_IDS as readonly string[]).includes(id) || options.canUseTool?.(id) !== false;
+    const permitted = (id: string) => !(SESSION_BLACKBOARD_TOOL_IDS as readonly string[]).includes(id) && !releaseIds.includes(id) || options.canUseTool?.(id) !== false;
     const artifacts = createTaskArtifactServices(kernel.kernel, systemFS);
     const system = await initializeConversationSystem({
         executionActivity: options.executionActivity,
@@ -149,9 +151,15 @@ export async function createConversationSystem(
                 return {...await capabilities.resolveTools(sessionId, filtered), ...blackboardPolicy(filtered)};
             }
             if (!ids.every(permitted)) throw new FSError('EACCES', 'Session tool unauthorized');
-            return {...await capabilities.resolveTools(sessionId, ids), ...blackboardPolicy(ids), sessionToolPermissions: !isSuperadmin};
+            if (ids.some(id => releaseIds.includes(id)) && !await options.releaseAvailable?.(sessionId))
+                throw new FSError('EACCES', 'Service project unauthorized');
+            return {...await capabilities.resolveTools(sessionId, ids), ...sessionToolPolicy(ids), sessionToolPermissions: !isSuperadmin};
         },
-        resolveHarnessToolIds: async id => (await capabilities.resolveHarnessToolIds(id)).filter(permitted),
+        resolveHarnessToolIds: async id => {
+            const defaults = (await capabilities.resolveHarnessToolIds(id)).filter(permitted);
+            const extra = releaseIds.filter(tool => permitted(tool) && kernel.toolCatalog.getToolMeta(tool)?.enabled);
+            return extra.length && await options.releaseAvailable?.(id) ? [...defaults,...extra] : defaults;
+        },
         resolveMCPToolIds: capabilities.resolveMCPToolIds,
     });
     const sourceExecutions = registerInputSourceExecution({commands: system.commandBus, fs: systemFS, kernel: kernel.kernel, repository: options.sessionRepository, projects: options.projects,
