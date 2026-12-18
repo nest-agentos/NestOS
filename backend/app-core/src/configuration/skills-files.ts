@@ -406,6 +406,7 @@ function toFSNode(s: LLMSkill): FSFileNode {
         tags: s.enabled ? [] : ['disabled'],
         metadata: {
             title: s.name,
+            description: s.description,
             lastModified: s.modifiedAt ?? Date.now(),
             hasUnreadUpdate: s.enabled,
             skillType: s.type,

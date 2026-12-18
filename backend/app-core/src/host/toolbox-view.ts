@@ -2,7 +2,7 @@ import {createFileSystemView, FSError, type FSEvent, type IFileSystem} from '@ne
 import {createNestosProviderTemplates} from '@nestos/kernel-adapters/llm/presets';
 import type {ApplicationBackend, LocalApplicationServices, ToolboxView} from '@nestos/app-contracts/services';
 import {createNestosFlowDrawers} from '../presets/flow-library';
-import {listRemoteHarnessAgents} from '../projects/remote-agent-catalog';
+import {listToolboxHarnessAgents} from '../projects/remote-agent-catalog';
 import {agentProjectScopes} from '../configuration/agent-project-scope';
 import {ToolboxInventory} from '../configuration/toolbox-catalog';
 import {SkillsEngine} from '../configuration/skills-files';
@@ -55,7 +55,7 @@ async function observeSources(owned: ViewScope, resources: ToolboxResources, fil
 function createInventory(services: LocalApplicationServices) {
     const { agentService, kernel, projects } = services;
     return new ToolboxInventory(() => agentService.getMCPServers(), kernel.toolCatalog, agentService,
-        () => agentService.listSystemPrompts(), () => listRemoteHarnessAgents(projects?.remoteMounts), async () => ({total: 0, offline: 0, degraded: 0, unknown: 0}),
+        () => agentService.listSystemPrompts(), () => listToolboxHarnessAgents(projects?.remoteMounts), async () => ({total: 0, offline: 0, degraded: 0, unknown: 0}),
         () => projects?.remoteMounts?.connections().map(node => ({
             id: node.id, name: node.name, endpoint: node.endpoint,
             status: projects.remoteMounts!.connectionStatus(node.id),

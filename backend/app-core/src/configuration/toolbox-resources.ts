@@ -12,14 +12,39 @@ import { type ICommandBus } from '@nestos/llm-session/contracts';
 import { type FlowDraft } from '@nestos/llm-flow/contracts';
 import { FlowCommand } from '@nestos/llm-session';
 import type { ApplicationAgentPort } from '@nestos/app-contracts/services';
-import type { IFileSystem } from '@nestos/vfs-core';
-import { TOOLBOX_KINDS, toolboxPath, type ToolboxKind } from './toolbox-identity';
+import type { FSNode, IFileSystem } from '@nestos/vfs-core';
+import { TOOLBOX_KINDS, toolboxPath, toolboxSourcePath, type ToolboxKind } from './toolbox-identity';
 import { defaultToolDrawers } from './tool-groups';
 import { createToolboxFiles } from './toolbox-files';
 import { ToolboxImportTrace } from './toolbox-import-trace';
 import { ProviderTemplates } from './provider-templates';
 import { planAgentFlowExport, publishAgentFlows, rewriteAgentFlow, rewriteFlowCalls } from './agent-flow-archive';
 import type { ToolboxInventory, ToolboxNavigation } from '@nestos/app-contracts/services';
+
+type Directory = ToolboxNavigation['directories'][number];
+type ReadDirectory = (path: string) => Promise<Directory>;
+interface GroupScan {
+    read?: ReadDirectory;
+    groups: Drawer[];
+    resources: Array<{path: string; kind: DrawerKind; groupId?: string}>;
+    directories: string[];
+}
+
+/** One navigation owns the mounted paths and revisions used for both drawers and the tree. */
+function navigationReader(files: IFileSystem): ReadDirectory {
+    const pending = new Map<string, Promise<Directory>>();
+    const load = async (path: string) => {
+        const [node, nodes] = await Promise.all([files.driver.getNode(path), files.driver.getChildren(path)]);
+        return {path, node, nodes, revision: files.revision};
+    };
+    return path => {
+        const current = pending.get(path);
+        if (current) return current;
+        const next = load(path);
+        pending.set(path, next);
+        return next;
+    };
+}
 
 /** Install related subscriptions as a group, including rollback if any source is unavailable. */
 export function subscribeToolboxSources(...sources: Array<() => (() => void) | undefined>): () => void {
@@ -65,18 +90,13 @@ export class ToolboxResources {
     /** Prepare the whole navigation read model where the source services live. */
     async navigation(refresh = true): Promise<ToolboxNavigation> {
         if (refresh) await this.inventory?.refresh();
-        const [loadedDirectories, descriptions] = await Promise.all([
-            this.prepareGroups(), this.descriptions(),
-        ]);
         const files = createToolboxFiles(this.sources);
         let stale = false;
         const stop = files.onAny!(() => { stale = true; });
         try {
-            const directories = [];
-            for (const path of ['/', ...loadedDirectories]) {
-                const [node, nodes] = await Promise.all([files.driver.getNode(path), files.driver.getChildren(path)]);
-                directories.push({ path, node, nodes, revision: files.revision });
-            }
+            const read = navigationReader(files);
+            const [loadedDirectories, descriptions] = await Promise.all([this.prepareGroups(read), this.descriptions(read)]);
+            const directories = await Promise.all(['/', ...loadedDirectories].map(read));
             if (stale) for (const directory of directories) Object.assign(directory, { stale: true });
             return { directories, loadedDirectories, descriptions };
         } finally { stop(); await files.dispose(); }
@@ -106,34 +126,44 @@ export class ToolboxResources {
         if (!tool) throw permissionError('TOOL_PERMISSION_TOOL_UNAVAILABLE');
         return {id: tool.serverId ? mcpToolId(tool.serverId, tool.name) : tool.id.slice('builtin:'.length), sideEffect: tool.sideEffect};
     }
-    private async prepareGroups(): Promise<string[]> {
+    private async prepareGroups(read?: ReadDirectory): Promise<string[]> {
         await (this.initialized ??= this.drawers.init().catch(error => { this.initialized = undefined; throw error; }));
-        return this.refreshGroups(this.inventory ? defaultToolDrawers(this.inventory) : []);
+        return this.refreshGroups(this.inventory ? defaultToolDrawers(this.inventory) : [], read);
     }
-    private async refreshGroups(toolGroups: readonly Drawer[]): Promise<string[]> {
-        const defaults: Drawer[] = [...toolGroups, ...this.defaultDrawers], resources: Array<{ path: string; kind: DrawerKind; groupId?: string }> = [];
-        const directories = TOOLBOX_KINDS.map(kind => '/' + kind);
+    private async refreshGroups(toolGroups: readonly Drawer[], read?: ReadDirectory): Promise<string[]> {
+        const scan: GroupScan = {read, groups: [...toolGroups, ...this.defaultDrawers], resources: [],
+            directories: TOOLBOX_KINDS.map(kind => '/' + kind)};
+        const {resources, directories} = scan;
         for (const group of toolGroups) for (const path of group.paths) resources.push({ path, kind: 'tools', groupId: group.id });
-        for (const skill of await this.agents.getSkills()) resources.push({ path: toolboxPath('skills', '/' + skill.id), kind: 'skills' });
-        for (const kind of ['agents', 'flows', 'prompts', 'mcp'] as const) await this.scanGroups(kind, '/', defaults, resources, directories);
+        const skills = read ? (await read('/skills')).nodes.map(node => node.path)
+            : (await this.agents.getSkills()).map(skill => toolboxPath('skills', '/' + skill.id));
+        for (const path of skills) resources.push({path, kind: 'skills'});
+        for (const kind of ['agents', 'flows', 'prompts', 'mcp'] as const) await this.scanGroups(kind, '/', scan);
         for (const item of resources) item.groupId ??= this.defaultDrawers.find(group => group.kind === item.kind && group.paths.includes(item.path))?.id;
-        this.drawers.setCatalog(resources, defaults);
+        this.drawers.setCatalog(resources, scan.groups);
         return directories;
     }
-    private async scanGroups(kind: DrawerKind, parent: string, groups: Drawer[], resources: Array<{ path: string; kind: DrawerKind; groupId?: string }>, directories: string[], group?: Drawer): Promise<void> {
-        for (const node of await this.sources[kind].driver.getChildren(parent)) {
+    private async scanGroups(kind: DrawerKind, parent: string, scan: GroupScan, group?: Drawer): Promise<void> {
+        const {read, resources} = scan;
+        const nodes = read ? (await read(toolboxPath(kind, parent))).nodes : await this.sources[kind].driver.getChildren(parent);
+        for (const node of nodes) {
             if (node.name.startsWith('.') || node.name === 'system-prompts') continue;
-            const path = toolboxPath(kind, node.path);
+            const local = read ? toolboxSourcePath(node.path) : node.path;
+            const path = toolboxPath(kind, local);
             if (node.type === 'file') {
-                if (kind !== 'agents' || node.path.endsWith('.agent')) resources.push({ path, kind, groupId: group?.id });
-            } else {
-                if (kind === 'agents' || kind === 'flows') directories.push(path);
-                if (kind === 'agents' && node.path === '/default') { await this.scanGroups(kind, node.path, groups, resources, directories); continue; }
-                const name = String(node.metadata?.title ?? node.name);
-                const next: Drawer = { id: '/drawers/legacy-' + encodeURIComponent(path), kind, name: group ? group.name + ' / ' + name : name, paths: [] };
-                groups.push(next); await this.scanGroups(kind, node.path, groups, resources, directories, next);
-            }
+                if (kind !== 'agents' || path.endsWith('.agent')) resources.push({ path, kind, groupId: group?.id });
+            } else await this.scanDirectory(kind, local, node, scan, group);
         }
+    }
+    private async scanDirectory(kind: DrawerKind, local: string, node: FSNode, scan: GroupScan, group?: Drawer) {
+        const path = toolboxPath(kind, local);
+        if (kind === 'agents' || kind === 'flows') scan.directories.push(path);
+        if (kind === 'agents' && local === '/default') return this.scanGroups(kind, local, scan);
+        const name = String(node.metadata?.title ?? node.name);
+        const next: Drawer = {id: '/drawers/legacy-' + encodeURIComponent(path), kind,
+            name: group ? group.name + ' / ' + name : name, paths: []};
+        scan.groups.push(next);
+        await this.scanGroups(kind, local, scan, next);
     }
     async create(kind: ToolboxKind, name: string, providerId?: string, providerTemplateId?: string, projectId?: string): Promise<string> {
         if (!name.trim()) throw new Error(t('toolbox.nameRequired'));
@@ -190,13 +220,15 @@ export class ToolboxResources {
         }
         return toolboxPath(kind, '/' + encodeURIComponent(id));
     }
-    private async descriptions(): Promise<Map<string, { name: string; description?: string; availability?: AgentDefinition['availability'] }>> {
-        const [agents, skills, flows] = await Promise.all([this.agents.getAgents(), this.agents.getSkills(),
+    private async descriptions(read: ReadDirectory): Promise<ToolboxNavigation['descriptions']> {
+        const [agents, skills, flows] = await Promise.all([this.agents.getAgents(), read('/skills'),
             this.commands.execute<FlowDraft[]>(FlowCommand.DraftList, {})]);
-        const map = new Map<string, { name: string; description?: string; availability?: AgentDefinition['availability'] }>();
+        const map: ToolboxNavigation['descriptions'] = new Map();
         for (const item of agents) map.set('agents/' + item.id, { name: item.name, description: item.description, availability: item.availability });
-        for (const item of skills) map.set('skills/' + item.id, item);
-        for (const item of flows) map.set('flows/' + item.id, item);
+        for (const {path, name, metadata} of skills.nodes) map.set(path.slice(1), {name: String(metadata?.title ?? name),
+            description: typeof metadata?.description === 'string' ? metadata.description : undefined});
+        for (const item of flows) map.set('flows/' + item.id, {name: item.name,
+            description: 'description' in item && typeof item.description === 'string' ? item.description : undefined});
         return map;
     }
     async export(paths: string[], drawers: Array<{ kind: DrawerKind; name: string }> = []): Promise<string> {

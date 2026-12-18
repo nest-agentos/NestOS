@@ -1,6 +1,23 @@
 import { expect, it } from 'vitest';
 import { ToolboxInventory } from '../src/configuration/toolbox-catalog';
 
+it('indexes a large set of tool definitions once, keeping the first matching signature', async () => {
+    const count = 1000;
+    let names = 0;
+    const tools = Array.from({length: count}, (_, id) => ({id: 'tool-' + id, name: 'Tool ' + id,
+        description: '', type: 'builtin', enabled: true}));
+    const definitions = tools.map(({id}) => ({get name() {names++; return id;}, parameters: {id}}));
+    const duplicate = {function: {name: tools[0].id, parameters: {id: 'duplicate'}}};
+    const catalog = {listTools: () => tools, getToolDefinitions: () => [...definitions, duplicate]};
+    const inventory = new ToolboxInventory(async () => [], catalog as never);
+    try {
+        await inventory.init();
+        expect(names).toBe(count);
+        expect(inventory.tools.get('builtin:tool-0')?.parameters).toEqual({id: 'tool-0'});
+        expect(inventory.tools.size).toBe(count);
+    } finally {await inventory.dispose();}
+});
+
 it('uses the supplied service catalog when presenting provider defaults', async () => {
     const provider = { id: 'custom', name: 'Custom', icon: 'host-icon', enabled: true, implementation: 'openai-compatible' };
     const service = { getProviders: () => [provider], getProviderDefaults: () => ({ custom: provider }),
