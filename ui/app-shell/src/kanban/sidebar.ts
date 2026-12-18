@@ -21,6 +21,7 @@ const destinations=['/@inbox','/@all','/@archive'];
 
 /** One logical resource browser per workspace, independent of editor windows. */
 export class KanbanSidebar {
+    private readonly observed = new Map<string,{revision:number;count:number}>();
     private readonly browser: VFSNavigation;
     private readonly refresh: ViewRefresh;
     private readonly status = document.createElement('p');
@@ -37,7 +38,7 @@ export class KanbanSidebar {
         if (options.service) this.controls = new KanbanSidebarControls(options.service, () => this.reload(), error => this.failure(error));
         this.list.className = 'kanban-sidebar__list'; this.status.setAttribute('role', 'alert'); this.status.hidden = true;
         options.container.classList.add('kanban-sidebar'); options.container.append(this.status, this.list);
-        this.browser = createVFSNavigation({container: this.list, title: t('kanban.title'), searchPlaceholder: t('kanban.search'),
+        this.browser = createVFSNavigation({container: this.list, sort:{by:'source'}, title: t('kanban.title'), searchPlaceholder: t('kanban.search'),
             presentation: nestOSVFSPresentation, appearance: {showTimestamp: false}, selection: false, activateDirectories: true, windowManagement: options.windowManagement,
             deletion: kanbanSidebarDeletion(options.service, async node => {await this.reload(); if (boardPath(this.selected) === node.id) await options.navigate('/');}, () => this.reload()),
             onUserActivate: node => {void this.activate(node).catch(error => this.failure(error));},
@@ -78,7 +79,8 @@ export class KanbanSidebar {
     }
     private async applyCatalog(boards: readonly KanbanBoardSummary[]): Promise<void> {
         if (this.closed) return;
-        const {catalog, items} = projectBoards(boards, this.options.service);
+        const {catalog, items} = projectBoards(boards, this.options.service,this.observed);
+        for(const id of this.observed.keys())if(!catalog.boards.has(id))this.observed.delete(id);
         const reveal = !this.catalog?.boards.has(boardPath(this.selected));
         this.catalog = catalog;
         this.controls?.update(this.boards);
@@ -97,7 +99,24 @@ export class KanbanSidebar {
         const id=destinations.includes(path)?path:board;
         this.browser.select(this.catalog?.boards.has(id)||destinations.includes(id)?[id]:[]);
     }
-    invalidate(): void {this.generation++; this.refresh.mark('kanban.committed');}
+    observeAttention(boardId:string,revision:number,count:number):void {
+        const id='/board/'+encodeURIComponent(boardId);
+        if(this.closed||this.catalog?.boards.get(id)?.revision!==revision)return;
+        this.observed.set(id,{revision,count});
+        this.queueCounts();
+    }
+    private countsQueued=false;
+    private queueCounts():void {
+        if(this.countsQueued)return;
+        this.countsQueued=true;
+        queueMicrotask(()=>{
+            this.countsQueued=false;
+            if(this.closed||!this.observed.size)return;
+            const {items}=projectBoards(this.boards,this.options.service,this.observed);
+            void this.browser.setItems(items).then(()=>this.select(this.selected)).catch(error=>this.failure(error));
+        });
+    }
+    invalidate(): void {this.observed.clear();this.generation++; this.refresh.mark('kanban.committed');}
     setVisible(visible: boolean): void {
         this.visible = visible;
         if (!visible) this.refresh.pause(); else if (this.started&&this.refresh.dirty) void this.refresh.flush();
@@ -172,7 +191,7 @@ function boardPath(path: string): string {return path.split('/').slice(0, 3).joi
 function destination(id:string,label:string,icon:string,count=0):BrowserNode {
     return {id,parentId:null,kind:'file',label:count?label+' · '+count:label,icon,fileDetails:false,deletable:false};
 }
-function projectBoards(boards: readonly KanbanBoardSummary[], service?: KanbanClient) {
+function projectBoards(boards: readonly KanbanBoardSummary[], service: KanbanClient|undefined, observed:ReadonlyMap<string,{revision:number;count:number}>) {
     const visible = new Map<string, KanbanBoardSummary>(), recurring = new Set<string>();
     const items: BrowserNode[] = [];
     const deletable = !!service?.previewDeletion && !!service.deleteBoard;
@@ -181,7 +200,8 @@ function projectBoards(boards: readonly KanbanBoardSummary[], service?: KanbanCl
         const id = '/board/' + encodeURIComponent(board.id);
         if (isKanbanRecurringRunBoard(board)) {recurring.add(id); continue;}
         visible.set(id, board);
-        const count=board.attention?.decision??0;
+        const current=observed.get(id);
+        const count=current&&current.revision===board.revision?current.count:board.attention?.decision??0;
         pending+=count;
         items.push({...destination(id,board.title,controlIcon(board.executionPhase??'automatic'),count),
             parentId:null,deletable,description:controlLabel(board.executionPhase??'automatic')});

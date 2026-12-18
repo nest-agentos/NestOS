@@ -132,6 +132,7 @@ export class KanbanWindowWorkbench {
             includeTaskSidebar:()=>!mobileTaskDetails(),
             openLoopCreation: () => this.navigation.openLoopCreation(),
             openSettings:async id=>{this.tabs.keep(tab.id);this.navigation.openSettings(id);},
+            attentionObserved:(id,revision,count)=>this.navigation.observeAttention(id,revision,count),
             catalogPrepared: boards => {void this.navigation.prepare(boards).catch(error => this.report(error));},
             getBoardSnapshot: id => this.boardSnapshots?.find(board => board.id === id),
             itemOperationsAvailable: (_board, item) => !!item.externalRefs?.some(ref => ref.system === "nestos-worktree"),

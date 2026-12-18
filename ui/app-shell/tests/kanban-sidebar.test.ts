@@ -21,12 +21,26 @@ async function fixture() {
     cleanups.push(() => sidebar.destroy()); await sidebar.start();
     return {sidebar, container, catalog, report, navigate, catalogChanged, records, createDecision};
 }
+it('reconciles attention for matching revisions without reading another catalog',async()=>{
+    const f=await fixture();
+    const current={...board('Initial'),revision:7,attention:{board:0,decision:3,log:0}};
+    await f.sidebar.prepare([current]);
+    const inbox=()=>f.container.querySelector('[data-item-id="/@inbox"]')!.textContent;
+    f.sidebar.observeAttention('Initial',7,2);
+    f.sidebar.observeAttention('Initial',6,8);
+    await vi.waitFor(()=>expect(inbox()).toContain('· 2'));
+    await f.sidebar.prepare([{...current,revision:8}]);
+    expect(inbox()).toContain('· 3');
+    expect(f.catalog).toHaveBeenCalledTimes(1);
+});
 it('leaves Dream navigation to the project workspace', async () => {
     const f = await fixture();
     expect(f.container.querySelector('[data-action="dream"]')).toBeNull();
 });
 it('uses only navigation summaries and routes across boards without opening the loop catalog',async()=>{
     const f=await fixture();
+    expect(Array.from(f.container.querySelectorAll<HTMLElement>('[data-item-id]'),row=>row.dataset.itemId))
+        .toEqual(['/@inbox','/@all','/@boards','/board/Initial','/@archive']);
     expect(f.catalog).toHaveBeenCalledWith(undefined,'navigation');
     expect(f.container.querySelector('[data-item-id="/@loops"]')).toBeNull();
     for(const path of ['/@inbox','/@all','/@archive']){
