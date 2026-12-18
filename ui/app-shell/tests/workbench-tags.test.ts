@@ -157,6 +157,77 @@ it('expands only the opened session and its ancestors while keeping the root cou
     } finally {drawer.destroy();}
 });
 
+describe('TagDrawer row activation', () => {
+    const paths = {
+        session: folderBrowserPath('/p1') + '/s1',
+        file: '/p1/docs/report.md',
+        swarm: roomChainPath('p1', '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'),
+    };
+
+    async function mountDrawer() {
+        const rows = (['session', 'file', 'swarm'] as const).map((kind, index) => ({
+            key: kind + ':' + paths[kind], path: paths[kind], kind, title: kind, projectId: 'p1', projectName: 'Core',
+            tags: ['Sprint'], activityAt: Date.UTC(2026, 0, 3 - index),
+        }));
+        const open = vi.fn(async () => {});
+        const readPage = vi.fn(async () => ({rows, failures: []}));
+        const drawer = new TagDrawer({
+            store: new ResourceTagStore(createMemoryBackend()), projects: async () => [makeProject('p1', 'Core')],
+            readPage, open, showDream: false, report: error => {throw error;},
+        });
+        document.body.append(drawer.element);
+        drawer.setVisible(true);
+        drawer.setExpanded(true);
+        const row = (kind: keyof typeof paths) => drawer.element.querySelector<HTMLElement>(`.workbench-tag-row[data-kind="${kind}"]`)!;
+        const selected = () => [...drawer.element.querySelectorAll<HTMLElement>('.workbench-tag-row.is-selected')].map(el => el.dataset.kind);
+        await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(rows.length));
+        return {drawer, row, selected, open, readPage};
+    }
+
+    it.each(['session', 'file', 'swarm'] as const)('opens a %s exactly once on title, whitespace or details and exits multi-select', async kind => {
+        const {drawer, row, selected, open, readPage} = await mountDrawer();
+        try {
+            const bar = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__selection-bar')!;
+            const toggle = drawer.element.querySelector<HTMLElement>('[data-action="toggle-bulk-select"]')!;
+            for (const target of ['.workbench-tag-row__title', '', '.workbench-tag-row__meta']) {
+                row(kind).querySelector<HTMLElement>('.workbench-tag-row__lead .vfs-node-item__icon')!.click();
+                expect(selected()).toEqual([kind]);
+                expect(bar.hidden).toBe(false);
+                expect(open).not.toHaveBeenCalled();
+                const current = row(kind);
+                (target ? current.querySelector<HTMLElement>(target)! : current).click();
+                expect(open).toHaveBeenCalledExactlyOnceWith(paths[kind]);
+                expect(selected()).toEqual([]);
+                expect(bar.hidden).toBe(true);
+                expect(toggle.classList.contains('is-active')).toBe(false);
+                expect(drawer.element.querySelector('.workbench-tag-row input:checked')).toBeNull();
+                open.mockClear();
+            }
+            expect(readPage).toHaveBeenCalledOnce();
+        } finally {drawer.destroy();}
+    });
+
+    it('keeps modified clicks, checkboxes and inline tag actions separate from opening', async () => {
+        const {drawer, row, selected, open} = await mountDrawer();
+        try {
+            const title = (kind: keyof typeof paths) => row(kind).querySelector<HTMLElement>('.workbench-tag-row__title')!;
+            title('session').dispatchEvent(new MouseEvent('click', {bubbles: true, ctrlKey: true}));
+            expect(selected()).toEqual(['session']);
+            title('swarm').dispatchEvent(new MouseEvent('click', {bubbles: true, shiftKey: true}));
+            expect(selected()).toEqual(['session', 'file', 'swarm']);
+            row('session').querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+            title('file').dispatchEvent(new MouseEvent('click', {bubbles: true, metaKey: true}));
+            expect(selected()).toEqual(['swarm']);
+            row('file').querySelector<HTMLButtonElement>('.workbench-tag-row__edit')!.click();
+            await vi.waitFor(() => expect(document.querySelector('.workbench-tag-editor__input')).not.toBeNull());
+            expect(selected()).toEqual(['swarm']);
+            expect(open).not.toHaveBeenCalled();
+            document.querySelector<HTMLElement>('.workbench-tag-editor__input')!.dispatchEvent(
+                new KeyboardEvent('keydown', {key: 'Escape', bubbles: true}));
+        } finally {drawer.destroy();}
+    });
+});
+
 describe('ui-common tag primitives', () => {
     it('renders TagChipBar with overflow toggle, attention dots, and selection', () => {
         const selected: string[] = [];
@@ -861,7 +932,7 @@ describe('ResourceTagStore and tag workbench index', () => {
             expect(drawer.element.querySelectorAll('.workbench-tag-row.is-selected')).toHaveLength(0);
 
             // Selecting one row switches box to mixed; clicking mixed selects all loaded rows
-            drawer.element.querySelector<HTMLButtonElement>('.workbench-tag-row__main')!.click();
+            drawer.element.querySelector<HTMLInputElement>('.workbench-tag-row input[type=checkbox]')!.click();
             expect(selectBox.getAttribute('aria-checked')).toBe('mixed');
             selectBox.click();
             expect(selectBox.getAttribute('aria-checked')).toBe('true');
@@ -979,10 +1050,21 @@ describe('ResourceTagStore and tag workbench index', () => {
             const entryPaths = [...drawer.element.querySelectorAll<HTMLElement>('.workbench-tag-files__entry-row')].map(el => el.dataset.entryPath);
             expect(entryPaths).toEqual([`${alphaRoot}/src`, `${alphaRoot}/README.md`]);
 
+            const entryRows = () => drawer.element.querySelectorAll<HTMLElement>('.workbench-tag-files__entry-row');
+            const calls = readDirectory.mock.calls.length;
+            entryRows()[0]!.querySelector<HTMLElement>('.workbench-tag-row__lead')!.click();
+            entryRows()[1]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
+            expect([...entryRows()].filter(row => row.classList.contains('is-selected'))).toHaveLength(2);
+            expect(drawer.element.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-edit-tags"]')!.disabled).toBe(false);
+            expect(open).not.toHaveBeenCalled();
+            expect(readDirectory).toHaveBeenCalledTimes(calls);
+
             // Open file in main tabs
             drawer.element.querySelector<HTMLButtonElement>(`.workbench-tag-files__entry-row[data-entry-path="${alphaRoot}/README.md"] .workbench-tag-row__main`)!.click();
             expect(open).toHaveBeenCalledWith(`${alphaRoot}/README.md`);
 
+            expect(drawer.element.querySelector('.workbench-tag-files__entry-row.is-selected')).toBeNull();
+            expect(drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__footer')!.hidden).toBe(true);
             // Drill into subdirectory src
             drawer.element.querySelector<HTMLButtonElement>(`.workbench-tag-files__entry-row[data-entry-path="${alphaRoot}/src"] .workbench-tag-row__main`)!.click();
             await vi.waitFor(() => expect(drawer.element.querySelector('.workbench-tag-files__subpath')?.textContent).toBe(' / src'));

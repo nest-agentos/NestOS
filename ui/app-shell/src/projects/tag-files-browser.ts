@@ -7,7 +7,7 @@ import type {FSNode} from '@nestos/vfs-core';
 import {decorateButton} from '@nestos/ui-common';
 import {displayRelativePath} from './path-display';
 import {resourceTagKey, type ResourceTagStore} from './resource-tags';
-import {openResourceTagEditor} from './tag-editor-dialog';
+import {projectTagId, type TaggedWorkbenchEntry} from './tag-workbench-index';
 
 const log = createModuleLogger('workbench-tag-files');
 const snapshotLifetimeMs = 30_000;
@@ -31,6 +31,8 @@ export interface TagFilesBrowserOptions {
     port: TagFileBrowserPort;
     store: ResourceTagStore;
     openFile(path: string): Promise<void>;
+    renderRow(entry: TaggedWorkbenchEntry): HTMLElement;
+    showEntries(entries: TaggedWorkbenchEntry[]): void;
     onStateChange(): void;
     report(error: unknown): void;
 }
@@ -135,6 +137,7 @@ export class TagFilesBrowser {
     private clearEntries(): void {
         this.dirNode = null;
         this.entries = [];
+        this.options.showEntries([]);
         this.loading = false;
         this.listEl.replaceChildren();
     }
@@ -369,16 +372,33 @@ export class TagFilesBrowser {
         this.newDirBtn.title = reason ?? t('project.createFolder');
     }
 
-    private renderEntries(): void {
-        this.listEl.replaceChildren();
+    renderEntries(): void {
+        const project = this.activeProject;
+        if (!project) return;
         const needle = this.query.trim().toLocaleLowerCase();
         const matched = needle ? this.entries.filter(item => item.name.toLocaleLowerCase().includes(needle)) : this.entries;
+        const rows = matched.map(node => ({node, entry: this.toEntry(node, project)}));
+        this.options.showEntries(rows.flatMap(row => row.entry ? [row.entry] : []));
         if (this.loading) this.setStatus(t('workbench.tags.directoryLoading'));
-        else if (!matched.length) {
-            this.setStatus(t(this.entries.length ? 'workbench.tags.directoryNoMatch' : 'workbench.tags.directoryEmpty'));
-            return;
-        } else this.setStatus('');
-        for (const node of matched) this.listEl.append(this.createEntryRow(node));
+        else if (!matched.length) this.setStatus(t(this.entries.length ? 'workbench.tags.directoryNoMatch' : 'workbench.tags.directoryEmpty'));
+        else this.setStatus('');
+        this.listEl.replaceChildren();
+        for (const {node, entry} of rows) {
+            const row = entry ? this.options.renderRow(entry) : this.openOnlyRow(node, project);
+            row.classList.add('workbench-tag-files__entry-row');
+            row.dataset.entryPath = node.path;
+            this.listEl.append(row);
+        }
+    }
+
+    private toEntry(node: FSNode, project: ProjectFolder): TaggedWorkbenchEntry | undefined {
+        if (this.loading || node.metadata?._disabled) return;
+        const projectId = project.project.id, projectName = project.displayName ?? project.name;
+        const ref = resourceTagKey(node.path, {nodeType: node.type === 'directory' ? 'directory' : 'file', projectId});
+        if (!ref) return;
+        return {...ref, path: node.path, title: node.name, projectId, projectName,
+            systemTagId: projectTagId(projectId), systemTagLabel: '#' + projectName,
+            userTags: [...this.options.store.getTags(ref.key)], attention: 'idle', activityAt: 0};
     }
 
     private setStatus(message: string): void {
@@ -414,49 +434,21 @@ export class TagFilesBrowser {
         return row;
     }
 
-    private createEntryRow(node: FSNode): HTMLElement {
-        const project = this.activeProject!;
-        const isDir = node.type === 'directory';
-        const row = document.createElement('div');
-        row.className = 'workbench-tag-row workbench-tag-files__entry-row';
-        row.dataset.kind = isDir ? 'directory' : 'file';
-        row.dataset.entryPath = node.path;
-        const main = document.createElement('button');
+    private openOnlyRow(node: FSNode, project: ProjectFolder): HTMLElement {
+        const row = document.createElement('div'), main = document.createElement('button');
+        const directory = node.type === 'directory';
+        row.className = 'workbench-tag-row';
+        row.dataset.kind = directory ? 'directory' : 'file';
         main.type = 'button';
         main.className = 'workbench-tag-row__main';
-        main.title = node.name;
-        const top = buildIconTitleLine(fileTypeIcon(node.name, isDir), node.name);
-        main.append(top);
-        const tagRef = resourceTagKey(node.path, {nodeType: isDir ? 'directory' : 'file', projectId: project.project.id});
-        const tags = tagRef ? this.options.store.getTags(tagRef.key) : [];
-        if (tags.length) main.append(tagPillsLine(tags));
+        main.disabled = node.metadata?._disabled === true;
+        main.append(buildIconTitleLine(fileTypeIcon(node.name, directory), node.name));
         main.addEventListener('click', () => {
-            if (isDir) void this.enterProject(project, node.path);
+            if (directory) void this.enterProject(project, node.path);
             else void this.options.openFile(node.path).catch(this.options.report);
         });
         row.append(main);
-        if (tagRef) row.append(this.createTagButton(node, project, tagRef));
         return row;
-    }
-
-    private createTagButton(node: FSNode, project: ProjectFolder, ref: NonNullable<ReturnType<typeof resourceTagKey>>): HTMLButtonElement {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'workbench-tag-row__edit';
-        btn.title = t('workbench.tags.edit');
-        btn.setAttribute('aria-label', t('workbench.tags.edit'));
-        btn.textContent = '#';
-        btn.disabled = this.loading;
-        btn.addEventListener('click', event => {
-            event.stopPropagation();
-            const projectLabel = `#${project.displayName ?? project.name}`;
-            void openResourceTagEditor({
-                store: this.options.store, resourceKey: ref.key, resourceTitle: node.name,
-                meta: {key: ref.key, projectId: project.project.id, kind: ref.kind, path: node.path, title: node.name, relativePath: ref.relativePath},
-                systemTags: [projectLabel], onError: this.options.report,
-            }).catch(this.options.report);
-        });
-        return btn;
     }
 }
 
@@ -491,12 +483,4 @@ function statusPill(text: string): HTMLElement {
     pill.className = 'workbench-tag-row__tag';
     pill.textContent = text;
     return pill;
-}
-
-function tagPillsLine(tags: readonly string[]): HTMLElement {
-    const meta = document.createElement('div');
-    meta.className = 'workbench-tag-row__meta';
-    for (const tag of tags.slice(0, 3)) meta.append(statusPill(tag));
-    if (tags.length > 3) meta.append(statusPill(`+${tags.length - 3}`));
-    return meta;
 }

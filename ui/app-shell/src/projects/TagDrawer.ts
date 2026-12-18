@@ -113,6 +113,7 @@ export class TagDrawer {
     private readonly abort = new AbortController();
     private entries: TaggedWorkbenchEntry[] = [];
     private visibleEntries: TaggedWorkbenchEntry[] = [];
+    private directoryEntries: TaggedWorkbenchEntry[] = [];
     private readonly selectedKeys = new Set<string>();
     private selectionMode = false;
     private lastSelectedKey?: string;
@@ -156,6 +157,7 @@ export class TagDrawer {
         if (options.files) {
             this.filesBrowser = new TagFilesBrowser({
                 port: options.files, store: options.store, openFile: options.open,
+                renderRow: entry => this.createRow(entry), showEntries: entries => this.showDirectoryEntries(entries),
                 onStateChange: () => this.syncFilesBrowserLayout(), report: options.report,
             });
         }
@@ -273,6 +275,14 @@ export class TagDrawer {
         } finally {
             this.loadingProjects = false;
         }
+    }
+
+    private showDirectoryEntries(entries: TaggedWorkbenchEntry[]): void {
+        this.directoryEntries = entries;
+        const keys = new Set(entries.map(entry => entry.key));
+        for (const key of this.selectedKeys) if (!keys.has(key)) this.selectedKeys.delete(key);
+        if (!this.selectedKeys.size) {this.selectionMode = false; this.lastSelectedKey = undefined;}
+        this.updateBulkFooter();
     }
 
     private syncFilesBrowserLayout(): void {
@@ -437,6 +447,7 @@ export class TagDrawer {
     }
 
     private selectableEntries(): readonly TaggedWorkbenchEntry[] {
+        if (this.filesBrowser?.isBrowsingDirectory()) return this.directoryEntries;
         return this.options.readPage || this.showAllRows
             ? this.visibleEntries
             : this.visibleEntries.slice(0, INITIAL_RENDER_LIMIT);
@@ -472,7 +483,8 @@ export class TagDrawer {
     }
 
     private selectedEntries(): TaggedWorkbenchEntry[] {
-        return this.entries.flatMap(tagFamilyRows).filter(entry => this.selectedKeys.has(entry.key));
+        const entries = this.filesBrowser?.isBrowsingDirectory() ? this.directoryEntries : this.entries.flatMap(tagFamilyRows);
+        return entries.filter(entry => this.selectedKeys.has(entry.key));
     }
 
     private toggleRowSelection(entry: TaggedWorkbenchEntry, shiftKey: boolean): void {
@@ -734,6 +746,7 @@ export class TagDrawer {
     }
 
     private render(): void {
+        if (this.filesBrowser?.isBrowsingDirectory()) {this.filesBrowser.renderEntries(); return;}
         if (this.options.readPage) {this.renderPaged(); return;}
         const hasTaggedFiles = Boolean(this.options.files) || this.entries.some(entry => entry.kind === 'file' || entry.kind === 'directory');
         this.kindControl.setItemHidden('file', !hasTaggedFiles);
@@ -852,6 +865,7 @@ export class TagDrawer {
     }
 
     private renderPaged(): void {
+        if (this.filesBrowser?.isBrowsingDirectory()) {this.filesBrowser.renderEntries(); return;}
         const facets = this.facets;
         this.kindControl.setItemHidden('file', !this.options.files && !facets?.hasFiles && this.state.kind !== 'file');
         this.renderPagedChips();
@@ -1068,6 +1082,10 @@ export class TagDrawer {
             row.append(main);
         }
         if (!roomBranch) row.append(this.createRowActions(entry));
+        row.addEventListener('click', event => {
+            if (event.target instanceof Element && !event.target.closest('button, input, a, [role="button"]'))
+                this.activateRow(entry, roomBranch, event);
+        });
         return row;
     }
 
@@ -1107,11 +1125,14 @@ export class TagDrawer {
     }
 
     private activateRow(entry: TaggedWorkbenchEntry, roomBranch: boolean, event: MouseEvent): void {
-        if (!roomBranch && (this.selectionMode || event.ctrlKey || event.metaKey || event.shiftKey)) {
+        if (!roomBranch && (event.ctrlKey || event.metaKey || event.shiftKey)) {
             event.preventDefault();
             this.toggleRowSelection(entry, event.shiftKey);
-        } else if (entry.kind === 'directory' && this.filesBrowser) {
-            const project = this.knownProjects.find(item => item.project.id === entry.projectId);
+            return;
+        }
+        if (this.selectionMode || this.selectedKeys.size) this.setSelectionMode(false);
+        if (entry.kind === 'directory' && this.filesBrowser) {
+            const project = this.filesBrowser.currentProject() ?? this.knownProjects.find(item => item.project.id === entry.projectId);
             if (project) void this.browseProjectFiles(project, entry.path);
             else void this.options.open(entry.path).catch(this.options.report);
         } else void this.options.open(entry.path).catch(this.options.report);
@@ -1124,7 +1145,7 @@ export class TagDrawer {
             {missingText: '—', modifiedLabel: t('project.lastActivity')});
         const kind = entry.attention === 'attention' ? 'blocked' : entry.attention === 'idle' ? undefined : entry.attention;
         const iconHtml = conversationIcon(entry);
-        const {row, content, details: metadata} = createNavigationRow(title, {
+        const {row, details: metadata} = createNavigationRow(title, {
             icon: iconHtml, selected, leading: roomBranch ? undefined : this.createLeadCheckbox(entry, iconHtml, selected),
             details, modifiedAt: entry.activityAt, locale: nestOSVFSPresentation.locale,
             status: {kind, tooltip: entry.statusText}, disclosure,
@@ -1132,10 +1153,6 @@ export class TagDrawer {
         if (entry.statusText && !kind) title.title += '\n' + entry.statusText;
         const tags = this.createMetaLine(entry, false);
         if (tags.childElementCount) metadata.append(tags);
-        content.addEventListener('click', event => {
-            if (event.target instanceof Element && !event.target.closest('button, input'))
-                this.activateRow(entry, roomBranch, event);
-        });
         return row;
     }
 
@@ -1194,7 +1211,7 @@ export class TagDrawer {
         }
         const activeIds = activeTagIds(this.state);
         const selectedProjects = activeIds.filter(id => id.startsWith('@project:'));
-        if (!(selectedProjects.length === 1 && selectedProjects[0] === entry.systemTagId)) {
+        if (!this.filesBrowser?.isBrowsingDirectory() && !(selectedProjects.length === 1 && selectedProjects[0] === entry.systemTagId)) {
             const projectPill = document.createElement('span');
             projectPill.className = 'workbench-tag-row__tag workbench-tag-row__tag--system';
             projectPill.textContent = entry.systemTagLabel;

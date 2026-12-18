@@ -66,8 +66,8 @@ it('uses shared navigation to multi-select mail rows without opening or acknowle
     const rows = () => [...sidebar.querySelectorAll<HTMLElement>('.vfs-node-item[data-item-id]')];
     expect(rows().map(row => row.dataset.itemId)).toEqual([first.id, second.id]);
     sidebar.querySelector<HTMLButtonElement>('[data-action=select-items]')!.click();
-    rows()[0]!.click();
-    rows()[1]!.click();
+    rows()[0]!.querySelector<HTMLElement>('.vfs-node-item__icon')!.click();
+    rows()[1]!.querySelector<HTMLInputElement>('[type=checkbox]')!.click();
     expect(sidebar.querySelectorAll('.vfs-node-item__content.is-selected')).toHaveLength(2);
     expect(readThread).not.toHaveBeenCalled();
     expect(confirmThreadRead).not.toHaveBeenCalled();
@@ -93,7 +93,8 @@ it('tracks actual selection mode and resolves inline mail actions against the la
     try {
         await list.update([thread], '');
         expect(list.toggleSelection?.()).toBe(true);
-        row().click(); row().click();
+        const checkbox = () => row().querySelector<HTMLInputElement>('[type=checkbox]')!;
+        checkbox().click(); checkbox().click();
         expect(list.toggleSelection?.()).toBe(true);
         list.clearSelection();
         await list.setCurrent(thread.id);
@@ -103,9 +104,31 @@ it('tracks actual selection mode and resolves inline mail actions against the la
         row().querySelector<HTMLButtonElement>('[data-inline-action="mail-unpin"]')!.click();
         await vi.waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('unpin', [latest]));
         expect(open).not.toHaveBeenCalled();
+        checkbox().click();
+        expect(open).not.toHaveBeenCalled();
         row().querySelector<HTMLElement>('[data-action="select-and-open"]')!.click();
         expect(open).toHaveBeenCalledExactlyOnceWith(thread.id);
+        expect(checkbox().checked).toBe(false);
+        expect(list.toggleSelection?.()).toBe(true);
         expect(activated).not.toHaveBeenCalled();
+    } finally {list.destroy(); host.remove();}
+});
+
+it('excludes the opened mail thread from the next selection and its delete targets', async () => {
+    const host = document.createElement('aside'), open = vi.fn(), run = vi.fn(async () => {});
+    document.body.append(host);
+    const list = createMailThreadList(host, open, {view: () => 'inbox', available: () => true, run});
+    const threads = ['first', 'next'].map(id => ({id, subject: id} as MailThread));
+    try {
+        await list.update(threads, '');
+        const rows = () => host.querySelectorAll<HTMLElement>('.vfs-node-item[data-item-id]');
+        rows()[0]!.querySelector<HTMLElement>('.vfs-node-item__title')!.click();
+        await list.setCurrent('first');
+        rows()[1]!.querySelector<HTMLElement>('.vfs-node-item__icon')!.click();
+        expect(open).toHaveBeenCalledExactlyOnceWith('first');
+        expect(rows()[0]!.querySelector<HTMLInputElement>('input')!.checked).toBe(false);
+        host.querySelector<HTMLButtonElement>('.vfs-node-list__footer [data-action="mail-delete"]')!.click();
+        await vi.waitFor(() => expect(run).toHaveBeenCalledExactlyOnceWith('delete', [threads[1]]));
     } finally {list.destroy(); host.remove();}
 });
 
