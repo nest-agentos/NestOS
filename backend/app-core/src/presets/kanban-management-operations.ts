@@ -1,3 +1,4 @@
+import {currentDelivery} from '../kanban/delivery-current';
 import {repositoryDeliveryPlan} from '@nestos/git-delivery/policy';
 import {sha256HexSync,t} from '@nestos/common';
 import type {KanbanBoard,KanbanItem} from '@nestos/kanban/contracts';
@@ -11,6 +12,7 @@ import {managementBatch} from './kanban-management-snapshot';
 import {managementOwner} from '../kanban/task-owner';
 import {managementInputs,managementScopes,savedManagementScopes,managementScopeKey,integratedContributionKey,isManagementVerifier,type ManagementScope} from './kanban-management-scope-catalog';
 
+type Reader=Pick<DevelopmentReviewOptions['journal'],'get'|'getMany'>;
 type Facts=import('@nestos/kanban').CoordinationFacts;
 interface Options extends DevelopmentReviewOptions {
     service:DevelopmentReviewOptions['service']&Pick<import('@nestos/kanban').KanbanModuleHandle,'coordinationFacts'>;
@@ -24,7 +26,7 @@ class ManagementOperations implements OperationScopeProvider {
     private projectLabel=async(id:string)=>(await this.options.projects.get(id)).name;
     private repositoryKey=(id:string)=>{const root=this.options.remote.list(id).find(mount=>mount.at==='/');return root?.serverId&&root.serverProjectId?JSON.stringify([root.serverId,root.serverProjectId]):id;};
     // These promises belong to a single authorized list request.
-    prepareFinalization=():OperationScopeProvider['describe']=>{
+    prepareFinalization=(journal:Reader=this.options.journal):OperationScopeProvider['describe']=>{
         const {service}=this.options;
         const facts=oncePerKey(async(id:string):Promise<Facts>=>{
             if(service.coordinationFacts)return service.coordinationFacts(id);
@@ -38,8 +40,8 @@ class ManagementOperations implements OperationScopeProvider {
         const projectLabel=oncePerKey(this.projectLabel);
         return async(boardId,itemId)=>{
             const {board}=await facts(boardId);
-            const item=board.items.find(row=>row.id===itemId)??(await service.item(boardId,itemId)).item;
-            return this.route(boardId,itemId,board,item,{inputs,projectLabel});
+            const item=board.items.find(row=>row.id===itemId)??(await (service.itemContext?.(boardId,itemId)??service.item(boardId,itemId))).item;
+            return this.route(boardId,itemId,board,item,{inputs,projectLabel,journal});
         };
     };
     describe=async(boardId:string,itemId:string,snapshot?:{board:KanbanBoard;item:KanbanItem})=>{
@@ -48,12 +50,18 @@ class ManagementOperations implements OperationScopeProvider {
         return this.route(boardId,itemId,board,item);
     };
     private async route(boardId:string,itemId:string,board:Facts['board'],item:Facts['board']['items'][number],
-        page?:{inputs(id:string):ReturnType<typeof managementInputs>;projectLabel(id:string):Promise<string>}){
+        page?:{journal:Reader;inputs(id:string):ReturnType<typeof managementInputs>;projectLabel(id:string):Promise<string>}){
         requireValue(board.id===boardId&&item.id===itemId,'OPERATION_SCOPE_MISMATCH');
         if(!requiresDevelopmentProject(board)||isManagementVerifier(item))return;
-        const owner=await managementOwner(this.options.service,board,item);if(!owner)return;
+        const owner=page&&item.managementId===item.id?item:await managementOwner(this.options.service,board,item);
+        if(!owner)return;
         if(owner.id!==item.id)return {owner:{boardId,itemId:owner.id},permittedActions:['accept','cancel']};
-        const scopes=await managementScopes({...this.options,projectLabel:page?.projectLabel??this.projectLabel,repositoryKey:this.repositoryKey},board,owner,page?.inputs(boardId));
+        const inputs=page?.inputs(boardId);
+        if(page&&inputs){
+            const currentStatus=await currentDelivery(page.journal,boardId,itemId,(await inputs).owners.get(itemId));
+            if(currentStatus)return {currentStatus};
+        }
+        const scopes=await managementScopes({...this.options,journal:page?.journal??this.options.journal,projectLabel:page?.projectLabel??this.projectLabel,repositoryKey:this.repositoryKey},board,owner,inputs);
         const items=new Map(board.items.map(row=>[row.id,row]));
         return {finalized:scopes.length>0&&scopes.every(scope=>scope.completed===true),scopes:scopes.map(scope=>({
             ...scope, ready:scope.contributors.every(source=>['review','completed'].includes(items.get(source.itemId)?.status??'')),

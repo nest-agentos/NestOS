@@ -22,3 +22,6 @@ export {kanbanWorkSkillContribution,kanbanWorkSkillProvider,type KanbanWorkSkill
 export {verifySoftwareBatch} from './batch-acceptance';
 export {createSoftwareBatchVerification} from './software-batch-verification';
 export {authorizeBatchRepair, batchRepairIdentity, settleBatchRepair, type BatchVerificationWork} from './batch-verification';
+
+export {aggregateFinalization} from './item-operation-scopes';
+export {cleanupReviewStatus} from './cleanup-review';

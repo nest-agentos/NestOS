@@ -39,9 +39,12 @@ export async function operationRequestOptions(options:ReviewOperationsOptions,bo
     return options;
 }
 
+type StatusReads=Pick<ReviewOperationsOptions,'scopes'>&{journal:Pick<ReviewOperationsOptions['journal'],'get'|'getMany'>};
+
 /** Project finalization facts without opening any Session or advancing an operation. */
-export async function scopedFinalizationStatus(options:ReviewOperationsOptions,board:string,item:string,describe?:OperationScopeProvider['describe']):Promise<KanbanItemOperations['automatic']> {
+export async function scopedFinalizationStatus(options:StatusReads,board:string,item:string,describe?:OperationScopeProvider['describe']):Promise<KanbanItemOperations['automatic']> {
     const route=describe?await describe(board,item):await options.scopes?.describe(board,item);
+    if(describe&&route?.currentStatus)return route.currentStatus;
     if(!route?.scopes?.length)return cleanupReviewStatus(await options.journal.get<ReviewCleanup>(reviewCleanupKey(board,item)))
         ??automaticDeliveryStatus(options.journal,board,item,undefined,developmentDeliveryPolicy.steps);
     const pending=route.scopes.filter(scope=>!scope.completed);
@@ -52,12 +55,16 @@ export async function scopedFinalizationStatus(options:ReviewOperationsOptions,b
     ]);
     const statuses=await Promise.all(pending.map(async(scope,index)=>cleanupReviewStatus(cleanup[index])??automatic[index]
         ??await manualDeliveryBlocker(options,board,item,scope.id)??{state:'running' as const,stage:scope.ready===false?'waiting-dependency':'analyze'}));
+    return aggregateFinalization(statuses);
+}
+
+export function aggregateFinalization(statuses:NonNullable<KanbanItemOperations['automatic']>[]):NonNullable<KanbanItemOperations['automatic']>{
     return statuses.find(row=>row.state==='blocked')??statuses.find(row=>row.state==='waiting-confirmation')
         ??statuses.find(row=>row.state==='running')??{state:'completed',stage:'completed'};
 }
 
 
-async function manualDeliveryBlocker(options:ReviewOperationsOptions,board:string,item:string,scopeId:string):Promise<KanbanItemOperations['automatic']> {
+async function manualDeliveryBlocker(options:StatusReads,board:string,item:string,scopeId:string):Promise<KanbanItemOperations['automatic']> {
     const settings=await options.journal.get<ReviewSettings>(reviewKey(board,item,scopeId));
     if(!settings?.jobs.length)return;
     const jobs=(await options.journal.getMany<ReviewJob>(settings.jobs.map(jobKey)))

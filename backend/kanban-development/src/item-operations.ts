@@ -1,3 +1,4 @@
+import {finalizationReads} from './finalization-reads';
 import type {KanbanOperationItemSnapshot} from '@nestos/kanban/integration';
 import {cleanupReviewStatus} from './cleanup-review';
 import {operationRuntimeVersion} from './item-operation-runtime';
@@ -59,8 +60,9 @@ export function createItemOperations(input: ReviewOperationsOptions) {
         return Promise.all([load(options,board,item,false),...scopes.map(async scope=>load(await scopedOperationOptions(options,board,item,scope.id),board,item,false))]);
     };
     const prepareFinalization=()=>{
-        const describe=options.scopes?.prepareFinalization?.();
-        return (board:string,item:string)=>scopedFinalizationStatus(options,board,item,describe);
+        const journal=finalizationReads(options.journal);
+        const describe=options.scopes?.prepareFinalization?.(journal);
+        return (board:string,item:string)=>scopedFinalizationStatus({journal,scopes:options.scopes},board,item,describe);
     };
     return {prepareFinalization,supportsScopedRead:options.supportsScopedRead,applies:(board:import('@nestos/kanban/contracts').KanbanBoard,item:KanbanItem)=>options.adapter.supports?.(board,item)!==false,finalizationStatus:(board:string,item:string)=>scopedFinalizationStatus(options,board,item),deliveryReady:async(board:string,item:KanbanItem)=>{
         const snapshot=await options.service.read(board);

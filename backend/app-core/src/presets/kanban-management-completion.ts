@@ -3,7 +3,7 @@ import {reviewKey,jobKey,deliveryKey,deliveryComplete,type AutomaticDeliveryStat
 import type {CoordinationFacts} from '@nestos/kanban';
 import type {ManagementContribution} from './kanban-management-scope-catalog';
 /** Adopt explicit historical waivers without manufacturing integration or cleanup receipts. */
-export async function waivedManagementDelivery(journal:KanbanAutomationJournal,board:CoordinationFacts['board'],owner:CoordinationFacts['board']['items'][number],rows:ManagementContribution[],dispatches:CoordinationFacts['dispatches'],scopeId:string):Promise<boolean> {
+export async function waivedManagementDelivery(journal:Pick<KanbanAutomationJournal,'get'|'getMany'>,board:CoordinationFacts['board'],owner:CoordinationFacts['board']['items'][number],rows:ManagementContribution[],dispatches:CoordinationFacts['dispatches'],scopeId:string):Promise<boolean> {
     if(owner.status!=='completed'||!rows.length||!rows.every(row=>{
         const item=board.items.find(item=>item.id===row.itemId);
         return item&&fullyWaivedDevelopmentDelivery(item,dispatches.find(dispatch=>dispatch.id===row.dispatchId));

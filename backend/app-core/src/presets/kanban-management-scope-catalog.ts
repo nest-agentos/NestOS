@@ -19,6 +19,7 @@ export const managementScopesKey=(board:string,item:string)=>'management-operati
 export const integratedContributionKey=(board:string,item:string,dispatch:string)=>'management-integrated:'+JSON.stringify([board,item,dispatch]);
 
 
+type Reader=Pick<KanbanAutomationJournal,'get'|'getMany'>;
 type Facts=import('@nestos/kanban').CoordinationFacts;
 type KanbanBoard=Facts['board'];
 type KanbanItem=KanbanBoard['items'][number];
@@ -33,21 +34,21 @@ export async function managementInputs(service:KanbanService,board:KanbanBoard,s
     const owners:Contributions=new Map();
     for(const item of board.items){
         if(item.deletedAt||item.status==='cancelled'||isManagementVerifier(item)||item.planning?.execution==='children')continue;
-        const owner=await managementOwner(service,board,item);
+        const ownerId=!saved||item.managementId===undefined?(await managementOwner(service,board,item))?.id:item.managementId;
         const projectId=workProjectId(item);
-        if(!owner||!projectId)continue;
-        const groups=owners.get(owner.id)??new Map<string,ManagementContribution[]>();
+        if(!ownerId||!projectId)continue;
+        const groups=owners.get(ownerId)??new Map<string,ManagementContribution[]>();
         const dispatch=latest.get(item.id);
         const refs=item.externalRefs?.filter(ref=>ref.system==='nestos-worktree')??[],worktree=refs.length===1?refs[0]:undefined;
         const rows=groups.get(projectId)??[];
         rows.push({itemId:item.id,title:item.title,...(dispatch?{dispatchId:dispatch.id}:{}),...(worktree?{worktreeId:worktree.id}:{})});
         groups.set(projectId,rows);
-        owners.set(owner.id,groups);
+        owners.set(ownerId,groups);
     }
     return {dispatches,owners};
 }
 
-export async function managementScopes(options:{service:KanbanService;journal:KanbanAutomationJournal;projectLabel(id:string):Promise<string>;repositoryKey?(id:string):string},board:KanbanBoard,owner:KanbanItem,inputs?:ReturnType<typeof managementInputs>):Promise<ManagementScope[]> {
+export async function managementScopes(options:{service:KanbanService;journal:Reader;projectLabel(id:string):Promise<string>;repositoryKey?(id:string):string},board:KanbanBoard,owner:KanbanItem,inputs?:ReturnType<typeof managementInputs>):Promise<ManagementScope[]> {
     const {dispatches,owners}=await (inputs??managementInputs(options.service,board));
     const groups=owners.get(owner.id)??new Map<string,ManagementContribution[]>();
     const repositories=new Map<string,{projectId:string;rows:ManagementContribution[]}>();
@@ -67,7 +68,7 @@ export async function managementScopes(options:{service:KanbanService;journal:Ka
     return [...previous.filter(scope=>!historical.has(scope.id)&&!current.some(row=>row.id===scope.id)),...current];
 }
 /** Keep failed attempts accessible by ID without treating integrated sources as outstanding work. */
-export async function supersededManagementScopes(journal:KanbanAutomationJournal,scopes:ManagementScope[]):Promise<Set<string>> {
+export async function supersededManagementScopes(journal:Reader,scopes:ManagementScope[]):Promise<Set<string>> {
     const integrated=new Map(scopes.filter(scope=>scope.stage&&scope.stage!=='prepared').map(scope=>[scope.id,scope]));
     const superseded=new Set<string>();
     if(!integrated.size)return superseded;
@@ -84,12 +85,12 @@ export async function supersededManagementScopes(journal:KanbanAutomationJournal
     }
     return superseded;
 }
-async function settledScopeJobs(journal:KanbanAutomationJournal,scope:ManagementScope):Promise<boolean> {
+async function settledScopeJobs(journal:Reader,scope:ManagementScope):Promise<boolean> {
     const settings=await journal.get<ReviewSettings>(reviewKey(scope.boardId,scope.ownerId,scope.id));
     const jobs=await journal.getMany<ReviewJob>((settings?.jobs??[]).map(jobKey));
     return jobs.every(job=>job?.phase==='settled');
 }
-export async function savedManagementScopes(journal:KanbanAutomationJournal,board:string,item:string):Promise<ManagementScope[]> {
+export async function savedManagementScopes(journal:Reader,board:string,item:string):Promise<ManagementScope[]> {
     const ids=await journal.get<string[]>(managementScopesKey(board,item))??[];
     const rows=await journal.getMany<ManagementScope>(ids.map(managementScopeKey));
     return rows.filter((row):row is ManagementScope=>!!row&&row.boardId===board&&row.ownerId===item);
