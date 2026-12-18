@@ -10,6 +10,7 @@ const suites = {
     budget: ['node', ['--test', 'scripts/tests/performance-budget.test.mjs', 'scripts/tests/preload-shell.test.mjs']],
     core: ['pnpm', ['--filter', '@nestos/app-core', 'exec', 'vitest', 'run', '--fileParallelism=false',
         'tests/host/session-view.test.ts', 'tests/host/session-performance.test.ts', 'tests/session-browser.test.ts',
+        'tests/host/project-scale.test.ts', 'tests/host/toolbox-concurrency.test.ts', 'tests/decision-conversation-watches.test.ts',
         'tests/assistant-session-projection.test.ts', 'tests/kanban-session-source.test.ts', 'tests/kanban-session-resource.test.ts', 'tests/session-resource.test.ts', 'tests/recovery-index-performance.test.ts']],
     twin: ['pnpm', ['--filter', '@nestos/digital-twin', 'exec', 'vitest', 'run', 'tests/digital-twin-view.test.ts']],
     transport: ['pnpm', ['--filter', '@nestos/http-app', 'exec', 'vitest', 'run', '--fileParallelism=false', 'tests/view-performance.test.ts', 'tests/json-compression.test.ts']],
