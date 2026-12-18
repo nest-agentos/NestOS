@@ -82,7 +82,7 @@
 .llm-draft-header__title { flex: 1; width: 100%; font-weight: 600; }
 .llm-draft-header__project:hover, .llm-draft-header__title:hover { border-color: var(--llm-border-color); }
 .llm-draft-header__project:focus-visible, .llm-draft-header__title:focus-visible { outline: 2px solid var(--llm-color-primary); }
-@media (max-width: 768px) {
+@container llm-chat (max-width: 768px) {
     .llm-draft-header { flex-direction: row; align-items: center; gap: 4px; }
     .llm-draft-header__project, .llm-draft-header__title { min-height: 44px; padding: 2px; font-size: 16px; }
     .llm-draft-header__project { flex: 0 1 35%; width: 35%; }

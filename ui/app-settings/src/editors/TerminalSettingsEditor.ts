@@ -1,4 +1,4 @@
-import {MOBILE_NAVIGATION_QUERY, retainTitleBarNodes} from '@nestos/ui-common';
+import {MOBILE_NAVIGATION_QUERY, observeCompactLayout, retainTitleBarNodes} from '@nestos/ui-common';
 import {RemoteTerminalSettings} from './remote-terminal-settings';
 import {LocalTerminalSettings} from './local-terminal-settings';
 import {createTerminalDictation} from './terminal-dictation';
@@ -93,15 +93,13 @@ export class TerminalSettingsEditor extends BaseSettingsEditor<ServerTerminals |
     }
 
     private dockControls(bar: HTMLElement): () => void {
-        const media = window.matchMedia?.(MOBILE_NAVIGATION_QUERY + ', (pointer: coarse) and (max-height: 520px)');
+        const query = MOBILE_NAVIGATION_QUERY + ', (pointer: coarse) and (max-height: 520px)';
         let restore: (() => void) | undefined;
-        const update = () => {
-            if (media?.matches) restore ??= this.moveControls(bar);
+        const stop = observeCompactLayout(this.body, 769, query, compact => {
+            if (compact) restore ??= this.moveControls(bar);
             else { restore?.(); restore = undefined; }
-        };
-        update();
-        media?.addEventListener?.('change', update);
-        return () => { media?.removeEventListener?.('change', update); restore?.(); };
+        });
+        return () => {stop(); restore?.();};
     }
 
     private moveControls(bar: HTMLElement): () => void {

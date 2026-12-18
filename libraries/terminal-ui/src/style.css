@@ -1,6 +1,8 @@
 @import '@xterm/xterm/css/xterm.css';
 
 .terminal-widget {
+    container: terminal / inline-size;
+    min-width: 0;
     --terminal-control-height: 30px;
     display: flex;
     flex-direction: column;
@@ -237,7 +239,7 @@
 }
 .terminal-widget__info > summary::-webkit-details-marker { display: none; }
 .terminal-widget__info-content {
-    inline-size: min(240px, 70vw);
+    inline-size: min(240px, 70cqi);
     max-block-size: 30vh;
     overflow: auto;
     overflow-wrap: anywhere;
@@ -334,7 +336,7 @@
 .terminal-widget__keys[data-docked] {
     order: 1;
     --terminal-control-height: 38px;
-    --edge-key: clamp(30px, 8.5vw, 42px);
+    --edge-key: clamp(30px, 8.5cqi, 42px);
     gap: 2px;
     padding: 2px 3px;
 }
@@ -712,10 +714,9 @@
 }
 
 @media (max-width: 768px) {
-    .terminal-widget__commands {
-        inset: 8px 0 auto;
-        margin: 0 auto;
-    }
+    .terminal-widget__commands { inset: 8px 0 auto; margin: 0 auto; }
+}
+@container terminal (max-width: 768px) {
     .terminal-widget__status[data-state="error"] { white-space: nowrap; }
     .terminal-widget__status-message:not([hidden]) {
         display: block;

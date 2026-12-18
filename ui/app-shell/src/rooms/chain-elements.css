@@ -108,6 +108,6 @@
     color: #b91c1c;
 }
 
-@media (max-width: 768px) {
+@container (max-width: 768px) {
     .swarm-btn { min-block-size: 44px; }
 }

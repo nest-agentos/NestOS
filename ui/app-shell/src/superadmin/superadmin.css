@@ -536,7 +536,7 @@
     flex-direction: column;
     flex: 1 1 auto;
     min-height: 0;
-    max-height: 42dvh;
+    max-height: 42cqb;
 }
 
 .superadmin__blackboard-body[hidden] {
@@ -831,20 +831,17 @@
     color: var(--danger-color, #d92d20);
 }
 
-@media (max-width: 1023px) {
+.superadmin__has-blackboard { position: relative; }
+
+@container workbench-panel (width < 1024px) {
     .superadmin__blackboard {
         order: -1;
     }
 }
 
-@media (min-width: 1024px) {
-    .superadmin__has-blackboard {
-        position: relative;
-        padding-inline-end: var(--superadmin-bb-width, 360px);
-    }
-
-    .superadmin__has-blackboard.superadmin__blackboard-collapsed {
-        padding-inline-end: 0;
+@container workbench-panel (min-width: 1024px) {
+    .superadmin__has-blackboard:not(.superadmin__blackboard-collapsed) > :not(.superadmin__blackboard) {
+        margin-inline-end: var(--superadmin-bb-width, 360px);
     }
 
     .superadmin__has-blackboard > .superadmin__blackboard {
@@ -877,8 +874,8 @@
     }
 }
 
-@media (min-width: 1440px) {
-    .superadmin__has-blackboard {
+@container workbench-panel (min-width: 1440px) {
+    .superadmin__has-blackboard > * {
         --superadmin-bb-width: 400px;
     }
 }

@@ -1,9 +1,12 @@
 /* ===== Swarm & Multi-Swarm Orchestration UX ===== */
 .room-chain-page {
+    container-type: inline-size;
+    inline-size: 100%;
+    box-sizing: border-box;
     max-inline-size: 64rem;
     margin-inline: auto;
     min-block-size: 0;
-    padding: clamp(16px, 2.5vw, 28px);
+    padding: clamp(16px, 2.5cqi, 28px);
     overflow: auto;
     color: var(--text-primary, #0f172a);
     display: grid;
@@ -430,7 +433,7 @@
 .swarm-create-shell {
     max-inline-size: 46rem;
     margin-inline: auto;
-    padding: clamp(14px, 2.5vw, 24px);
+    padding: clamp(14px, 2.5cqi, 24px);
     display: grid;
     gap: 12px;
 }
@@ -585,7 +588,7 @@
 .swarm-evidence-drawer > button { justify-self: end; }
 .swarm-structured-list { display: grid; gap: 8px; padding-top: 8px; }
 
-@media (max-width: 768px) {
+@container (max-width: 768px) {
     .swarm-stage-card__picker { grid-template-columns: minmax(0, 1fr); }
     .swarm-materials-picker .swarm-checkbox-field { min-block-size: 44px; }
     .swarm-form-footer { flex-direction: column-reverse; align-items: stretch; }
@@ -618,13 +621,13 @@
     display: grid;
     gap: 10px;
 }
-@media (max-width: 768px) {
+@container (max-width: 768px) {
     .room-workflow-review:has(> aside:not([hidden])),
     .room-workflow-comparison { grid-template-columns: minmax(0, 1fr); }
 }
 
 .room-with-workflow { display: flex; flex-direction: column; height: 100%; min-height: 0; }
-.room-with-workflow__content { flex: 1 1 auto; min-height: 0; overflow: auto; }
+.room-with-workflow__content { container-type: inline-size; flex: 1 1 auto; min-height: 0; overflow: auto; }
 .room-discussion-controls {
     flex: none;
     padding: 8px 14px;

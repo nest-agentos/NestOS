@@ -420,6 +420,8 @@ publish-plan → prepare-dispatch → observe-execution → accept-execution 表
 
 ## UI 契约与可选能力的归属
 
+工作台以 `.workbench-tabs__panel` 提供名为 `workbench-panel` 的 CSS 尺寸容器，宽高取侧栏和标签栏以外的可用空间。独立组件以自身挂载区作为查询容器，内部排版使用容器查询，跨窗口导航和全屏弹窗使用视口尺寸。确需移动控件时，`observeCompactLayout` 只在布局状态变化时通知，忽略隐藏面板的零宽度，卸载时释放观察。切换布局复用原控件，不重新打开资源或发起数据读取。
+
 独立 ui-common 只提供 DOM 布局、弹窗、Toast、确认框、剪贴板、带调用方 locale 的时间展示及通用菜单 DTO；无运行时依赖。ui-common-adapter 保留通用 EditorOptions / IEditor 与应用设置基础设施。llm-ui-adapter/contracts 的 ChatEditorOptions 扩展 conversation、remoteAgents、sessionDraft，ConversationControls / SessionDraftControls 同入口导出；conversationStatus 从 /presentation 轻量入口提供，不拉入聊天运行代码。旧 ISessionUI、列表和自动补全重复定义已移除，资源列表直接使用 vfs-ui 公共契约。
 
 ChatOptions.ocr 是独立 llm-ui 的可选识别端口，支持 recognize、read、prepare 与安全阶段诊断。进度、取消、失败重试、结果审阅及按附件稳定身份/修订插入与移除均由库负责；模型连接与提示词不进入库。应用 OcrControls/OcrSettingsState 属于 app-contracts/services，配置表单属于 llm-ui/settings；聊天设置不重复模型配置。
@@ -440,7 +442,7 @@ ChatOptions.ocr 是独立 llm-ui 的可选识别端口，支持 recognize、read
 
 `@nestos/ui-common` 的 `OutlineItem`（不透明 `id`、显示 `label`、可选 `level`）、`OutlineView`、`mountOutlinePopup` 和 `WindowOutline` 提供同一套目录数据、展示、键盘和生命周期机制。公共层只接受名称与定位回调，不包含 LLM 或邮件策略；安全诊断只记录操作身份、阶段、结果、分类和耗时。
 
-`@nestos/mdxeditor` 标题栏依次为复制、目录、up、更多，保存等次要操作保留在更多。H1–H3 使用与渲染相同的 Markdown 语法，重复标题 ID 带出现序号，源码位置保留代码块和 CRLF 偏移。`ContentListView` 的 `ContentListItem.outlineName` 可选；`getOutline()` 与 `reveal(id)` 管理命名窗口并展开定位目标。
+`@nestos/mdxeditor` 宽屏标题栏提供复制、目录、上级和更多。移动端或标题栏不足 480px 时复制、目录等操作移入更多，保留原按钮和事件。H1–H3 使用与渲染相同的 Markdown 语法，重复标题 ID 带出现序号，源码位置保留代码块和 CRLF 偏移。`ContentListView` 的 `ContentListItem.outlineName` 可选；`getOutline()` 与 `reveal(id)` 管理命名窗口并展开定位目标。
 
 `SessionRenderer` 通过 `RendererContext.windowName` 接受可选名称，`getWindowOutline()`/`revealWindow(id)` 使用同一注册表。LLM 宿主仅给用户窗口配置时间与提问摘要，回复不配置；邮件给正文窗口配置时间与发件人。稳定消息/邮件 ID 不随显示名称、内容更新或重渲染改变，移除和卸载撤销引用。
 
