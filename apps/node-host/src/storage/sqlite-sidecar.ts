@@ -1,3 +1,4 @@
+import {instrumentSql} from './profile-sql';
 import { performance } from 'node:perf_hooks';
 import { SqliteSidecarDb, type RowDatabase } from '@nestos/vfsdriver-local';
 import { storageStartupError } from './startup-error';
@@ -6,7 +7,7 @@ type DatabaseSync = RowDatabase & { close(): void };
 type DatabaseSyncConstructor = new (path: string) => DatabaseSync;
 
 export class NodeSqliteSidecarDb extends SqliteSidecarDb {
-    private constructor(db: DatabaseSync) { super(db, 'full'); }
+    private constructor(db: DatabaseSync) { super(instrumentSql(db), 'full'); }
 
     static async open(filePath: string): Promise<NodeSqliteSidecarDb> {
         assertNodeVersion();

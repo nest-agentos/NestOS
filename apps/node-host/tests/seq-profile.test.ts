@@ -19,3 +19,19 @@ it('isolates concurrent SeqFile profiles and never emits dynamic keys or values'
         expect(seqTiming()).toBeUndefined();
     }finally{await manager.dispose();}
 });
+
+it('counts actual executions of a reused SQLite statement inside the current request',async()=>{
+    const {instrumentSql}=await import('../src/storage/profile-sql');
+    const db=instrumentSql({prepare:()=>({get:()=>1,all:()=>[],run:()=>1}),exec:()=>{},close:()=>{}});
+    const query=db.prepare('SELECT secret FROM private');
+    query.get();
+    const timed=profileSeqReads(()=>{
+        db.exec('BEGIN');
+        query.get();
+        query.all();
+        db.exec('COMMIT');
+        return seqTiming();
+    });
+    expect(timed).toContain('reads=2 metadata=0 control=2 writes=0');
+    expect(timed).not.toMatch(/secret|private/);
+});
