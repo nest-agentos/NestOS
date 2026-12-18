@@ -190,7 +190,9 @@ describe('TagDrawer row activation', () => {
             const bar = drawer.element.querySelector<HTMLElement>('.workbench-tags-drawer__selection-bar')!;
             const toggle = drawer.element.querySelector<HTMLElement>('[data-action="toggle-bulk-select"]')!;
             for (const target of ['.workbench-tag-row__title', '', '.workbench-tag-row__meta']) {
-                row(kind).querySelector<HTMLElement>('.workbench-tag-row__lead .vfs-node-item__icon')!.click();
+                const original = row(kind);
+                original.querySelector<HTMLElement>('.workbench-tag-row__lead .vfs-node-item__icon')!.click();
+                expect(row(kind)).toBe(original);
                 expect(selected()).toEqual([kind]);
                 expect(bar.hidden).toBe(false);
                 expect(open).not.toHaveBeenCalled();
@@ -1052,7 +1054,9 @@ describe('ResourceTagStore and tag workbench index', () => {
 
             const entryRows = () => drawer.element.querySelectorAll<HTMLElement>('.workbench-tag-files__entry-row');
             const calls = readDirectory.mock.calls.length;
-            entryRows()[0]!.querySelector<HTMLElement>('.workbench-tag-row__lead')!.click();
+            const original = entryRows()[0]!;
+            original.querySelector<HTMLElement>('.workbench-tag-row__lead')!.click();
+            expect(entryRows()[0]).toBe(original);
             entryRows()[1]!.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click();
             expect([...entryRows()].filter(row => row.classList.contains('is-selected'))).toHaveLength(2);
             expect(drawer.element.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-edit-tags"]')!.disabled).toBe(false);

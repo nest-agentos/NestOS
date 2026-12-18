@@ -1369,6 +1369,7 @@
     background: var(--vfs-active-bg, #eef2ff);
     border-color: color-mix(in srgb, var(--primary-color, #4f46e5) 35%, transparent);
 }
+.workbench-tags-drawer.is-selecting .workbench-tag-row__archive { display: none; }
 .workbench-tag-row__lead { --vfs-item-icon-size: 16px; }
 .workbench-tag-row__lead + .workbench-tag-row__main .workbench-tag-row__meta { padding-left: 0; }
 .workbench-tags-drawer__selection-bar {

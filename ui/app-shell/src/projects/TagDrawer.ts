@@ -114,6 +114,7 @@ export class TagDrawer {
     private entries: TaggedWorkbenchEntry[] = [];
     private visibleEntries: TaggedWorkbenchEntry[] = [];
     private directoryEntries: TaggedWorkbenchEntry[] = [];
+    private readonly rowSelections = new WeakMap<Element, () => void>();
     private readonly selectedKeys = new Set<string>();
     private selectionMode = false;
     private lastSelectedKey?: string;
@@ -439,11 +440,16 @@ export class TagDrawer {
         this.bulkFooter.append(actions);
     }
 
+    private syncSelection(): void {
+        this.updateSelectToggle();
+        this.updateBulkFooter();
+        for (const row of this.element.querySelectorAll('.workbench-tag-row')) this.rowSelections.get(row)?.();
+    }
+
     private setSelectionMode(enabled: boolean): void {
         this.selectionMode = enabled;
         if (!enabled) { this.selectedKeys.clear(); this.lastSelectedKey = undefined; }
-        this.updateSelectToggle();
-        this.render();
+        this.syncSelection();
     }
 
     private selectableEntries(): readonly TaggedWorkbenchEntry[] {
@@ -467,7 +473,7 @@ export class TagDrawer {
         } else {
             for (const entry of targets) this.selectedKeys.add(entry.key);
         }
-        this.render();
+        this.syncSelection();
     }
 
     private updateSelectToggle(): void {
@@ -498,7 +504,7 @@ export class TagDrawer {
         }
         this.lastSelectedKey = entry.key;
         this.selectionMode = this.selectedKeys.size > 0;
-        this.render();
+        this.syncSelection();
     }
 
     private toMeta(entry: TaggedWorkbenchEntry): ResourceTagMeta {
@@ -1068,20 +1074,22 @@ export class TagDrawer {
         const roomBranch = Boolean((route?.roomId && route.branchId) || route?.invocationId);
         const main = this.createOpenButton(entry, roomBranch);
         const navigation = entry.kind === 'session' || entry.kind === 'swarm';
-        const row = navigation ? this.createConversationRow(entry, main, disclosure, selected, roomBranch) : document.createElement('div');
+        const icon = navigation ? conversationIcon(entry) : entry.kind === 'dream' ? ACTION_ICONS.calendarView
+            : fileTypeIcon(entry.relativePath ?? entry.path, entry.kind === 'directory');
+        const lead = roomBranch ? undefined : this.createLeadCheckbox(entry, icon, selected);
+        const conversation = navigation ? this.createConversationRow(entry, main, disclosure, selected, icon, lead) : undefined;
+        const row = conversation?.row ?? document.createElement('div');
         row.classList.add('workbench-tag-row');
         row.classList.toggle('workbench-tag-row--conversation', navigation);
         row.classList.toggle('is-selected', selected);
         row.dataset.kind = entry.kind;
         row.dataset.attention = entry.attention;
         if (!navigation) {
-            const icon = entry.kind === 'dream' ? ACTION_ICONS.calendarView
-                : fileTypeIcon(entry.relativePath ?? entry.path, entry.kind === 'directory');
-            if (!roomBranch) row.append(this.createLeadCheckbox(entry, icon, selected));
+            if (lead) row.append(lead);
             main.append(this.createTopLine(entry), this.createMetaLine(entry));
             row.append(main);
         }
-        if (!roomBranch) row.append(this.createRowActions(entry));
+        if (lead) this.bindSelection(row, entry, lead, conversation?.setSelected);
         row.addEventListener('click', event => {
             if (event.target instanceof Element && !event.target.closest('button, input, a, [role="button"]'))
                 this.activateRow(entry, roomBranch, event);
@@ -1089,7 +1097,18 @@ export class TagDrawer {
         return row;
     }
 
-    private createLeadCheckbox(entry: TaggedWorkbenchEntry, iconHtml: string, selected: boolean): HTMLElement {
+    private bindSelection(row: HTMLElement, entry: TaggedWorkbenchEntry, lead: ReturnType<typeof createSelectionLead>,
+        setSelected?: (selected: boolean) => void): void {
+        row.append(this.createRowActions(entry));
+        this.rowSelections.set(row, () => {
+            const checked = this.selectedKeys.has(entry.key);
+            row.classList.toggle('is-selected', checked);
+            lead.setSelection(checked, this.selectionMode);
+            setSelected?.(checked);
+        });
+    }
+
+    private createLeadCheckbox(entry: TaggedWorkbenchEntry, iconHtml: string, selected: boolean) {
         const lead = createSelectionLead({iconHTML: iconHtml, label: entry.title, selected,
             selectionMode: this.selectionMode || this.selectedKeys.size > 0,
             toggle: event => this.toggleRowSelection(entry, event.shiftKey)});
@@ -1098,8 +1117,7 @@ export class TagDrawer {
     }
 
     private createRowActions(entry: TaggedWorkbenchEntry): HTMLElement {
-        const selecting = this.selectionMode || this.selectedKeys.size > 0;
-        const canArchive = !selecting && !!this.options.onArchive && !!this.options.canArchive?.(entry);
+        const canArchive = !!this.options.onArchive && !!this.options.canArchive?.(entry);
         if (!canArchive) return this.createEditButton(entry);
         const actions = document.createElement('div');
         actions.className = 'workbench-tag-row__actions';
@@ -1138,22 +1156,21 @@ export class TagDrawer {
         } else void this.options.open(entry.path).catch(this.options.report);
     }
 
-    private createConversationRow(entry: TaggedWorkbenchEntry, title: HTMLButtonElement, disclosure: HTMLButtonElement | undefined, selected: boolean, roomBranch: boolean) {
+    private createConversationRow(entry: TaggedWorkbenchEntry, title: HTMLButtonElement, disclosure: HTMLButtonElement | undefined, selected: boolean, icon: string, leading?: HTMLElement) {
         title.classList.add('workbench-tag-row__title');
         title.textContent = [entry.title,entry.progress].filter(Boolean).join(' · ');
         const details = navigationTimeDetails({createdAt: entry.createdAt, modifiedAt: entry.activityAt}, nestOSVFSPresentation,
             {missingText: '—', modifiedLabel: t('project.lastActivity')});
         const kind = entry.attention === 'attention' ? 'blocked' : entry.attention === 'idle' ? undefined : entry.attention;
-        const iconHtml = conversationIcon(entry);
-        const {row, details: metadata} = createNavigationRow(title, {
-            icon: iconHtml, selected, leading: roomBranch ? undefined : this.createLeadCheckbox(entry, iconHtml, selected),
+        const navigation = createNavigationRow(title, {
+            icon, selected, leading,
             details, modifiedAt: entry.activityAt, locale: nestOSVFSPresentation.locale,
             status: {kind, tooltip: entry.statusText}, disclosure,
         });
         if (entry.statusText && !kind) title.title += '\n' + entry.statusText;
         const tags = this.createMetaLine(entry, false);
-        if (tags.childElementCount) metadata.append(tags);
-        return row;
+        if (tags.childElementCount) navigation.details.append(tags);
+        return navigation;
     }
 
     private createEditButton(entry: TaggedWorkbenchEntry): HTMLButtonElement {
