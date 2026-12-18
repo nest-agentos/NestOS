@@ -58,7 +58,11 @@ export function createItemOperations(input: ReviewOperationsOptions) {
         const route=await options.scopes?.describe(board,item),scopes=route?.scopes??[];
         return Promise.all([load(options,board,item,false),...scopes.map(async scope=>load(await scopedOperationOptions(options,board,item,scope.id),board,item,false))]);
     };
-    return {supportsScopedRead:options.supportsScopedRead,applies:(board:import('@nestos/kanban/contracts').KanbanBoard,item:KanbanItem)=>options.adapter.supports?.(board,item)!==false,finalizationStatus:(board:string,item:string)=>scopedFinalizationStatus(options,board,item),deliveryReady:async(board:string,item:KanbanItem)=>{
+    const prepareFinalization=()=>{
+        const describe=options.scopes?.prepareFinalization?.();
+        return (board:string,item:string)=>scopedFinalizationStatus(options,board,item,describe);
+    };
+    return {prepareFinalization,supportsScopedRead:options.supportsScopedRead,applies:(board:import('@nestos/kanban/contracts').KanbanBoard,item:KanbanItem)=>options.adapter.supports?.(board,item)!==false,finalizationStatus:(board:string,item:string)=>scopedFinalizationStatus(options,board,item),deliveryReady:async(board:string,item:KanbanItem)=>{
         const snapshot=await options.service.read(board);
         return options.adapter.supports?.(snapshot,item)===false?true:(await options.scopes?.dependencyReady?.(board,item,snapshot))??automatic.ready(board,item,snapshot);
     },itemOperations: (board: string, item: string, snapshot?:KanbanOperationItemSnapshot) => {

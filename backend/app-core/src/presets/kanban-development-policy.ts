@@ -25,6 +25,6 @@ export function validateDevelopmentOptions(options: Record<string, string> = {})
 export function validModulePath(path: string): boolean {
     return path.length <= 512 && path.split('/').every(part => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(part));
 }
-export function requiresDevelopmentProject(board:KanbanBoard):boolean {
+export function requiresDevelopmentProject(board:Pick<KanbanBoard,'automation'>):boolean {
     return board.automation?.preparation?.system==='nestos-work-preparation'&&board.automation.preparation.id==='git-worktree';
 }

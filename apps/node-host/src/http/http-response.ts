@@ -1,3 +1,4 @@
+import {seqTiming} from '../logging/seq-profile';
 import type { ServerResponse, IncomingMessage } from './message-types';
 import { FSError, type FSErrorCode } from '@nestos/vfs-core';
 import { MAX_BODY_BYTES } from '@nestos/app-transport/rpc';
@@ -65,6 +66,8 @@ function jsonBody(payload: unknown): Buffer {
     return body;
 }
 function writeJson(response: ServerResponse, status: number, body: Buffer, encoded = false): void {
+    const timing=seqTiming();
+    if(timing)response.setHeader('Server-Timing',[response.getHeader('Server-Timing'),timing].filter(Boolean).join(', '));
     response.writeHead(status, {'Content-Type':'application/json', 'Cache-Control':'no-store', 'Content-Length':body.length,
         Vary:'Accept-Encoding', ...(encoded ? {'Content-Encoding':'gzip'} : {})});
     recordResponseQueued(response); response.end(body);

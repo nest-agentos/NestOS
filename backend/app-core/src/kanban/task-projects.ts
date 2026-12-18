@@ -6,7 +6,7 @@ import {requireValue} from './validation';
 type Projects=Pick<ProjectService,'get'>;
 const projectRefs=(refs:KanbanExternalReference[]=[])=>(refs.filter(ref=>ref.system===REMOTE_PROJECT_REFERENCE));
 export const inheritWorkReferences = (refs:readonly KanbanExternalReference[]) => refs.filter(ref=>[REMOTE_PROJECT_REFERENCE,PRIMARY_PROJECT_REFERENCE,'nestos-decision-run','nestos-work-delivery'].includes(ref.system));
-export function workProjectId(item:Pick<KanbanItem,'externalRefs'|'planning'|'purpose'>):string|undefined {
+export function workProjectId(item:Pick<KanbanItem,'externalRefs'|'purpose'>&{planning?:{execution?:string}}):string|undefined {
     const selected=projectRefs(item.externalRefs),primary=item.externalRefs?.find(ref=>ref.system===PRIMARY_PROJECT_REFERENCE)?.id;
     return (item.purpose==='planning'||item.planning?.execution==='children')&&selected.some(ref=>ref.id===primary)?primary:selected[0]?.id;
 }

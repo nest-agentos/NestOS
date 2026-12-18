@@ -40,8 +40,8 @@ export async function operationRequestOptions(options:ReviewOperationsOptions,bo
 }
 
 /** Project finalization facts without opening any Session or advancing an operation. */
-export async function scopedFinalizationStatus(options:ReviewOperationsOptions,board:string,item:string):Promise<KanbanItemOperations['automatic']> {
-    const route=await options.scopes?.describe(board,item);
+export async function scopedFinalizationStatus(options:ReviewOperationsOptions,board:string,item:string,describe?:OperationScopeProvider['describe']):Promise<KanbanItemOperations['automatic']> {
+    const route=describe?await describe(board,item):await options.scopes?.describe(board,item);
     if(!route?.scopes?.length)return cleanupReviewStatus(await options.journal.get<ReviewCleanup>(reviewCleanupKey(board,item)))
         ??automaticDeliveryStatus(options.journal,board,item,undefined,developmentDeliveryPolicy.steps);
     const pending=route.scopes.filter(scope=>!scope.completed);

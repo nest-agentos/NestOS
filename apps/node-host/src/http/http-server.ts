@@ -1,3 +1,4 @@
+import {profileSeqReads} from '../logging/seq-profile';
 import {CELLS_MANAGEMENT_ENDPOINT, HOST_AUDIT_ENDPOINT} from '@nestos/app-contracts';
 import {ConnectionDiagnostics,connectionId,countConnectionRequest} from '../logging/connection-diagnostics';
 import {CELLS_IDENTITY_ENDPOINT, CELLS_PROJECT_ACCESS_ENDPOINT, PERSONAL_MODELS_ENDPOINT, GLOBAL_MODEL_BUDGETS_ENDPOINT, USER_MODULE_PERMISSIONS_ENDPOINT, USER_PERMISSIONS_HEADER, NATIVE_SESSION_RECOVERY_ENDPOINT} from '@nestos/app-contracts';
@@ -169,7 +170,10 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         }
         if (!options.multiUser && authenticatesStartup(pathname, request.method))
             response.setHeader('X-NestOS-Authenticated-User', userId ?? 'admin');
-        await traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,authorize,userId)); return;
+        const run=()=>traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,authorize,userId));
+        if(pathname==='/api/application'&&userId==='admin'&&request.headers['x-nestos-seq-profile']==='1')await profileSeqReads(run);
+        else await run();
+        return;
     }
     if (pathname === '/api/vfs') throw new FSError('EACCES', 'Storage is private to the daemon');
     if (pathname === '/api/health') { json(response, 200, { ready: true, ...options.build }); return; }

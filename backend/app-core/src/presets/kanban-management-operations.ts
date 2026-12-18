@@ -9,9 +9,11 @@ import type {DevelopmentReviewOptions} from './kanban-development-review';
 import {requiresDevelopmentProject} from './kanban-development-policy';
 import {managementBatch} from './kanban-management-snapshot';
 import {managementOwner} from '../kanban/task-owner';
-import {managementScopes,savedManagementScopes,managementScopeKey,integratedContributionKey,isManagementVerifier,type ManagementScope} from './kanban-management-scope-catalog';
+import {managementInputs,managementScopes,savedManagementScopes,managementScopeKey,integratedContributionKey,isManagementVerifier,type ManagementScope} from './kanban-management-scope-catalog';
 
+type Facts=import('@nestos/kanban').CoordinationFacts;
 interface Options extends DevelopmentReviewOptions {
+    service:DevelopmentReviewOptions['service']&Pick<import('@nestos/kanban').KanbanModuleHandle,'coordinationFacts'>;
     basePlan:NonNullable<ReviewOperationsOptions['deliveryPlan']>;
     cleanup?:ReviewOperationsOptions['cleanup'];
 }
@@ -21,14 +23,37 @@ class ManagementOperations implements OperationScopeProvider {
     constructor(private readonly options:Options) {}
     private projectLabel=async(id:string)=>(await this.options.projects.get(id)).name;
     private repositoryKey=(id:string)=>{const root=this.options.remote.list(id).find(mount=>mount.at==='/');return root?.serverId&&root.serverProjectId?JSON.stringify([root.serverId,root.serverProjectId]):id;};
+    // These promises belong to a single authorized list request.
+    prepareFinalization=():OperationScopeProvider['describe']=>{
+        const {service}=this.options;
+        const facts=oncePerKey(async(id:string):Promise<Facts>=>{
+            if(service.coordinationFacts)return service.coordinationFacts(id);
+            const board=await service.read(id);
+            return {board,dispatches:Object.values((await service.workflow(id)).dispatches)};
+        });
+        const inputs=oncePerKey(async(id:string)=>{
+            const {board,dispatches}=await facts(id);
+            return managementInputs(service,board,dispatches);
+        });
+        const projectLabel=oncePerKey(this.projectLabel);
+        return async(boardId,itemId)=>{
+            const {board}=await facts(boardId);
+            const item=board.items.find(row=>row.id===itemId)??(await service.item(boardId,itemId)).item;
+            return this.route(boardId,itemId,board,item,{inputs,projectLabel});
+        };
+    };
     describe=async(boardId:string,itemId:string,snapshot?:{board:KanbanBoard;item:KanbanItem})=>{
         const board=snapshot?.board??await this.options.service.read(boardId);
         const item=snapshot?.item??board.items.find(row=>row.id===itemId)??(await this.options.service.item(boardId,itemId)).item;
+        return this.route(boardId,itemId,board,item);
+    };
+    private async route(boardId:string,itemId:string,board:Facts['board'],item:Facts['board']['items'][number],
+        page?:{inputs(id:string):ReturnType<typeof managementInputs>;projectLabel(id:string):Promise<string>}){
         requireValue(board.id===boardId&&item.id===itemId,'OPERATION_SCOPE_MISMATCH');
         if(!requiresDevelopmentProject(board)||isManagementVerifier(item))return;
         const owner=await managementOwner(this.options.service,board,item);if(!owner)return;
         if(owner.id!==item.id)return {owner:{boardId,itemId:owner.id},permittedActions:['accept','cancel']};
-        const scopes=await managementScopes({...this.options,projectLabel:this.projectLabel,repositoryKey:this.repositoryKey},board,owner);
+        const scopes=await managementScopes({...this.options,projectLabel:page?.projectLabel??this.projectLabel,repositoryKey:this.repositoryKey},board,owner,page?.inputs(boardId));
         const items=new Map(board.items.map(row=>[row.id,row]));
         return {finalized:scopes.length>0&&scopes.every(scope=>scope.completed===true),scopes:scopes.map(scope=>({
             ...scope, ready:scope.contributors.every(source=>['review','completed'].includes(items.get(source.itemId)?.status??'')),
@@ -77,7 +102,7 @@ class ManagementOperations implements OperationScopeProvider {
         for(const source of managementBatch(job.snapshot).sources)await this.options.journal.update(integratedContributionKey(job.boardId,job.itemId,source.dispatchId),old=>old??{operationId:job.id,scopeId:scope.id,sourceVersion:source.snapshot.sourceVersion,targetHead:(job.result as {targetHead:string}).targetHead});
     };
 }
-function contributorBlocker(item:KanbanItem|undefined,attemptId:string|undefined) {
+function contributorBlocker(item:Pick<KanbanItem,'status'|'blocked'|'issues'>|undefined,attemptId:string|undefined) {
     if(!item||['completed','review'].includes(item.status))return {};
     const issue=attemptId?item.issues?.filter(row=>row.attemptId===attemptId&&!row.resolvedBy).at(-1):undefined;
     const code=item.blocked?.reason;
@@ -120,4 +145,13 @@ async function requireUpstreamIntegration(options:Options,scope:ManagementScope,
             requireValue(latest&&await options.journal.get(integratedContributionKey(board.id,scope.ownerId,latest.id)),'OPERATION_UPSTREAM_INTEGRATION_REQUIRED');
         }
     }
+}
+
+function oncePerKey<T>(read:(id:string)=>Promise<T>){
+    const entries=new Map<string,Promise<T>>();
+    return (id:string)=>{
+        const pending=entries.get(id)??read(id);
+        entries.set(id,pending);
+        return pending;
+    };
 }

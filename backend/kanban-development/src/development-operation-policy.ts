@@ -63,7 +63,7 @@ async function acceptedScopeCleanup(journal:import('@nestos/kanban/integration')
 }
 
 /** Historical waivers settle delivery only for the accepted dispatch, never a new handoff. */
-export function fullyWaivedDevelopmentDelivery(item:import('@nestos/kanban/contracts').KanbanItem,dispatch:import('@nestos/kanban/contracts').KanbanDispatch|undefined):boolean {
+export function fullyWaivedDevelopmentDelivery(item:import('@nestos/kanban').CoordinationFacts['board']['items'][number],dispatch:import('@nestos/kanban').CoordinationFacts['dispatches'][number]|undefined):boolean {
     const acceptance=item.acceptanceResult;
     if(item.status!=='completed'||dispatch?.itemId!==item.id||dispatch.outcome!=='accepted'||acceptance?.outcome!=='waived'||acceptance.dispatchId!==dispatch.id)return false;
     const waivers=(item.operationWaivers??[]).filter(row=>row.dispatchId===dispatch.id);

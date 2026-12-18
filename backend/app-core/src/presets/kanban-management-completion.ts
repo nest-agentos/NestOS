@@ -1,12 +1,12 @@
 import {fullyWaivedDevelopmentDelivery,type ReviewJob,type ReviewSettings} from '@nestos/kanban-development';
 import {reviewKey,jobKey,deliveryKey,deliveryComplete,type AutomaticDeliveryState,type KanbanAutomationJournal} from '@nestos/kanban/integration';
-import type {KanbanBoard,KanbanItem,KanbanWorkflowState} from '@nestos/kanban/contracts';
+import type {CoordinationFacts} from '@nestos/kanban';
 import type {ManagementContribution} from './kanban-management-scope-catalog';
 /** Adopt explicit historical waivers without manufacturing integration or cleanup receipts. */
-export async function waivedManagementDelivery(journal:KanbanAutomationJournal,board:KanbanBoard,owner:KanbanItem,rows:ManagementContribution[],workflow:KanbanWorkflowState,scopeId:string):Promise<boolean> {
+export async function waivedManagementDelivery(journal:KanbanAutomationJournal,board:CoordinationFacts['board'],owner:CoordinationFacts['board']['items'][number],rows:ManagementContribution[],dispatches:CoordinationFacts['dispatches'],scopeId:string):Promise<boolean> {
     if(owner.status!=='completed'||!rows.length||!rows.every(row=>{
         const item=board.items.find(item=>item.id===row.itemId);
-        return item&&fullyWaivedDevelopmentDelivery(item,Object.values(workflow.dispatches).find(dispatch=>dispatch.id===row.dispatchId));
+        return item&&fullyWaivedDevelopmentDelivery(item,dispatches.find(dispatch=>dispatch.id===row.dispatchId));
     }))return false;
     const saved=await journal.get<string[]>('management-operation-scopes:'+JSON.stringify([board.id,owner.id]))??[];
     const scopes=[...new Set([...saved,scopeId])],keys=[reviewKey(board.id,owner.id),...scopes.map(id=>reviewKey(board.id,owner.id,id))];

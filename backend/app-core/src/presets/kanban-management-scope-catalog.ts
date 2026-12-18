@@ -1,7 +1,7 @@
 import {managementOwner} from '../kanban/task-owner';
 import {waivedManagementDelivery} from './kanban-management-completion';
 import {sha256HexSync} from '@nestos/common';
-import type {KanbanBoard,KanbanItem,KanbanService,KanbanDispatch} from '@nestos/kanban/contracts';
+import type {KanbanService} from '@nestos/kanban/contracts';
 import type {KanbanAutomationJournal} from '@nestos/kanban/integration';
 import {jobKey,reviewKey} from '@nestos/kanban/integration';
 import {workProjectId} from '../kanban/task-projects';
@@ -19,20 +19,37 @@ export const managementScopesKey=(board:string,item:string)=>'management-operati
 export const integratedContributionKey=(board:string,item:string,dispatch:string)=>'management-integrated:'+JSON.stringify([board,item,dispatch]);
 
 
-async function contributions(service:KanbanService,board:KanbanBoard,owner:KanbanItem,dispatches:KanbanDispatch[]):Promise<Map<string,ManagementContribution[]>> {
-    const groups=new Map<string,ManagementContribution[]>();
+type Facts=import('@nestos/kanban').CoordinationFacts;
+type KanbanBoard=Facts['board'];
+type KanbanItem=KanbanBoard['items'][number];
+type Contributions=Map<string,Map<string,ManagementContribution[]>>;
+export async function managementInputs(service:KanbanService,board:KanbanBoard,saved?:Facts['dispatches']) {
+    const dispatches=saved??Object.values((await service.workflow(board.id)).dispatches);
+    const latest=new Map<string,Facts['dispatches'][number]>();
+    for(const row of dispatches){
+        const previous=latest.get(row.itemId);
+        if(!previous||previous.attempt<row.attempt)latest.set(row.itemId,row);
+    }
+    const owners:Contributions=new Map();
     for(const item of board.items){
-        if(item.deletedAt||item.status==='cancelled'||isManagementVerifier(item)||item.planning?.execution==='children'||(await managementOwner(service,board,item))?.id!==owner.id)continue;
-        const projectId=workProjectId(item);if(!projectId)continue;
-        const dispatch=dispatches.filter(row=>row.itemId===item.id).sort((a,b)=>b.attempt-a.attempt)[0];
+        if(item.deletedAt||item.status==='cancelled'||isManagementVerifier(item)||item.planning?.execution==='children')continue;
+        const owner=await managementOwner(service,board,item);
+        const projectId=workProjectId(item);
+        if(!owner||!projectId)continue;
+        const groups=owners.get(owner.id)??new Map<string,ManagementContribution[]>();
+        const dispatch=latest.get(item.id);
         const refs=item.externalRefs?.filter(ref=>ref.system==='nestos-worktree')??[],worktree=refs.length===1?refs[0]:undefined;
         const rows=groups.get(projectId)??[];
-        rows.push({itemId:item.id,title:item.title,...(dispatch?{dispatchId:dispatch.id}:{}),...(worktree?{worktreeId:worktree.id}:{})});groups.set(projectId,rows);
+        rows.push({itemId:item.id,title:item.title,...(dispatch?{dispatchId:dispatch.id}:{}),...(worktree?{worktreeId:worktree.id}:{})});
+        groups.set(projectId,rows);
+        owners.set(owner.id,groups);
     }
-    return groups;
+    return {dispatches,owners};
 }
-export async function managementScopes(options:{service:KanbanService;journal:KanbanAutomationJournal;projectLabel(id:string):Promise<string>;repositoryKey?(id:string):string},board:KanbanBoard,owner:KanbanItem):Promise<ManagementScope[]> {
-    const workflow=await options.service.workflow(board.id),groups=await contributions(options.service,board,owner,Object.values(workflow.dispatches));
+
+export async function managementScopes(options:{service:KanbanService;journal:KanbanAutomationJournal;projectLabel(id:string):Promise<string>;repositoryKey?(id:string):string},board:KanbanBoard,owner:KanbanItem,inputs?:ReturnType<typeof managementInputs>):Promise<ManagementScope[]> {
+    const {dispatches,owners}=await (inputs??managementInputs(options.service,board));
+    const groups=owners.get(owner.id)??new Map<string,ManagementContribution[]>();
     const repositories=new Map<string,{projectId:string;rows:ManagementContribution[]}>();
     for(const [projectId,rows] of groups){const key=options.repositoryKey?.(projectId)??projectId,group=repositories.get(key);
         if(group)group.rows.push(...rows);else repositories.set(key,{projectId,rows});}
@@ -42,7 +59,7 @@ export async function managementScopes(options:{service:KanbanService;journal:Ka
         const receipts=await options.journal.getMany(rows.map(row=>integratedContributionKey(board.id,owner.id,row.dispatchId??row.itemId)));
         const pending=rows.filter((_row,index)=>!receipts[index]);if(!pending.length)continue;
         const id='repository-'+sha256HexSync(JSON.stringify([board.id,owner.id,repository,pending.map(row=>[row.itemId,row.dispatchId])])).slice(0,40);
-        const completed=await waivedManagementDelivery(options.journal,board,owner,rows,workflow,id);
+        const completed=await waivedManagementDelivery(options.journal,board,owner,rows,dispatches,id);
         current.push({schema:1,id,boardId:board.id,ownerId:owner.id,projectId,label:await options.projectLabel(projectId),contributors:pending,...(completed?{completed:true}:{})});
     }
     const previous=await savedManagementScopes(options.journal,board.id,owner.id);

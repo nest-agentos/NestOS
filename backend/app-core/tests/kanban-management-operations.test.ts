@@ -119,3 +119,23 @@ it('preserves completed historical delivery waivers when discovering management 
  f.dispatches.a={...f.dispatches.a,id:'a-next',attempt:2};
  expect((await managementScopes(f.options as never,f.board as never,f.owner as never)).find(scope=>scope.projectId==='repo-one')?.completed).not.toBe(true);
 });
+
+it('shares board, workflow and project reads only within one finalization page',async()=>{
+    const {managementOperationScopes}=await import('../src/presets/kanban-management-operations');
+    const f=await fixture(),second={...f.owner,id:'second'};
+    const board={...f.board,automation:{preparation:{system:'nestos-work-preparation',id:'git-worktree'}},
+        items:[...f.items,second,{...f.items[1],id:'child2',planning:{parentId:'second'}}]};
+    const read=vi.fn(async()=>board),workflow=vi.fn(f.options.service.workflow);
+    const get=vi.fn(async(id:string)=>({name:id}));
+    const scopes=managementOperationScopes({...f.options,service:{...f.options.service,read,workflow},
+        remote:{list:()=>[]},projects:{get}} as never);
+    const describe=scopes.prepareFinalization();
+    const [first,next]=await Promise.all([describe('board','manager'),describe('board','second')]);
+    expect(first?.scopes).toHaveLength(2);
+    expect(next?.scopes).toHaveLength(1);
+    expect(read).toHaveBeenCalledOnce();
+    expect(workflow).toHaveBeenCalledOnce();
+    expect(get).toHaveBeenCalledTimes(2);
+    read.mockRejectedValueOnce(new Error('revoked'));
+    await expect(scopes.prepareFinalization()('board','second')).rejects.toThrow('revoked');
+});

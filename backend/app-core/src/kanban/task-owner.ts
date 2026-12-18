@@ -1,9 +1,13 @@
 import {createModuleLogger} from '@nestos/common';
 import {resolveManagementTaskOwner,safeCode} from '@nestos/kanban/integration';
 import type {KanbanBoard,KanbanItem,KanbanService} from '@nestos/kanban/contracts';
+type Board=import('@nestos/kanban').CoordinationFacts['board'];
+type Item=Board['items'][number];
 const log=createModuleLogger('kanban');
 /** Board visibility never changes the stable identity used to resolve ownership. */
-export async function managementOwner(service:Pick<KanbanService,'item'>,board:KanbanBoard,item:KanbanItem):Promise<KanbanItem|undefined> {
+export function managementOwner(service:Pick<KanbanService,'item'>,board:KanbanBoard,item:KanbanItem):Promise<KanbanItem|undefined>;
+export function managementOwner(service:Pick<KanbanService,'item'>,board:Board,item:Item):Promise<Item|undefined>;
+export async function managementOwner(service:Pick<KanbanService,'item'>,board:Board,item:Item):Promise<Item|undefined> {
     const started=Date.now();let parentArchived=false;
     try{return await resolveManagementTaskOwner(board,item,async id=>{
         try{const detail=await service.item(board.id,id);parentArchived||=!!detail.archive;return detail.item;}
