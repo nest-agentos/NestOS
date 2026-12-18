@@ -146,3 +146,50 @@ it.each(['missing', 'identity', 'syntax'])('rejects %s corruption even on a row 
     else await seq.setEntry(path, key, damage === 'syntax' ? '{PRIVATE_FIXTURE' : JSON.stringify(events[1]));
     await expectReadOnlyFailure(fs, key, 'PRIVATE_FIXTURE');
 });
+
+it('persists the first success immediately and commits repeats at a fixed 250 ms deadline', async () => {
+    const fs = await fixture(), journal = await open(fs), event = input(1);
+    const writes = vi.fn(), stop = fs.on('seq:committed', writes);
+    vi.useFakeTimers({toFake: ['Date', 'setTimeout', 'clearTimeout']});
+    try {
+        const first = journal.record(event);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(writes).toHaveBeenCalledOnce();
+        journal.record(event);
+        await vi.advanceTimersByTimeAsync(150);
+        journal.record(event);
+        await vi.advanceTimersByTimeAsync(99);
+        expect((await journal.query()).totalOccurrences).toBe(3);
+        expect(writes).toHaveBeenCalledOnce();
+        expect((await persisted(fs)).events[0].series?.count).toBe(1);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(writes).toHaveBeenCalledTimes(2);
+        expect((await persisted(fs)).events).toMatchObject([{id: first.id, series: {count: 3}}]);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(writes).toHaveBeenCalledTimes(2);
+    } finally {stop(); vi.useRealTimers();}
+});
+
+it.each(['failure', 'flush', 'dispose'])('persists pending successes immediately on %s without a late extra commit', async action => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fs = await fixture(), journal = await open(fs), event = input(2);
+    journal.record(event);
+    await journal.flush();
+    const writes = vi.fn(), stop = fs.on('seq:committed', writes);
+    vi.useFakeTimers({toFake: ['Date', 'setTimeout', 'clearTimeout']});
+    try {
+        journal.record(event);
+        await vi.advanceTimersByTimeAsync(20);
+        expect(writes).not.toHaveBeenCalled();
+        if (action === 'failure') journal.record({...event, result: 'failure', level: 'warn', code: 'EIO'});
+        else if (action === 'dispose') await journal.dispose();
+        else await journal.flush();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(writes).toHaveBeenCalledOnce();
+        const {events} = await persisted(fs);
+        expect(events[0].series?.count).toBe(2);
+        if (action === 'failure') expect(events[1]).toMatchObject({result: 'failure', code: 'EIO'});
+        await vi.advanceTimersByTimeAsync(250);
+        expect(writes).toHaveBeenCalledOnce();
+    } finally {stop(); vi.useRealTimers();}
+});

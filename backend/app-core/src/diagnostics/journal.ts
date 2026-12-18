@@ -6,6 +6,7 @@ import {DiagnosticStore, maxEntries, maxBytes} from './store';
 import {DiagnosticSeriesTracker, initial} from './series';
 import {clean} from './codec';
 type Input = Omit<DiagnosticEvent, 'id' | 'timestamp' | 'operationId' | 'series'> & {operationId?: string};
+const repeatWriteWindowMs = 250;
 const log = createModuleLogger('application-diagnostics');
 
 /** One journal per application runtime, including when several users share a Node process. */
@@ -21,16 +22,19 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
     private persistenceError?: DiagnosticPage['persistenceError'];
     private pending?: Promise<void>;
     private dirty = false;
+    private repeatTimer?: ReturnType<typeof setTimeout>;
     private closed = false;
 
     record(input: Input): DiagnosticEvent {
         const event = clean({...input, ...diagnosticContext(), id: randomUUID(), operationId: input.operationId ?? randomUUID(), timestamp: Date.now()});
         const aggregated = this.tracker.add(this.events, event, (entry, removed) => this.change(entry,removed));
-        this.markDirty();
+        this.trim();
         const data = {...aggregated};
         log[event.level](event.operation, data);
         if (event.result === 'failure') console.warn('[ApplicationDiagnostic]', data);
-        this.notify(); this.schedule(); return structuredClone(aggregated);
+        this.notify();
+        this.schedule(event.result === 'success' && aggregated !== event);
+        return structuredClone(aggregated);
     }
     async query(query: DiagnosticQuery = {}): Promise<DiagnosticPage> {
         const limit = Math.max(1, Math.min(200, Math.floor(query.limit ?? 100) || 100));
@@ -69,22 +73,30 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
             }
             for (const event of pending) this.tracker.add(this.events, event, (entry, removed) => this.change(entry,removed));
             const count = this.events.length;
-            this.markDirty(); this.schedule();
+            this.trim(); this.schedule();
             log.info('diagnostics.persist', {operationId: randomUUID(), stage: 'load', result: 'success', durationMs: Date.now() - started,
                 readCount: saved.length, count: this.events.length, evicted: count - this.events.length});
         } catch (error) {this.persistence = 'unavailable'; this.storageFailure(error, 'load', started);}
     }
     endSource(match: Partial<Pick<DiagnosticEvent, 'projectId' | 'connectionId' | 'mountId' | 'profileId' | 'sessionId'>>, ending: 'changed' | 'recovered' | 'restarted' = 'changed'): void {
         this.tracker.close(this.events, match, Date.now(), ending, event => this.change(event));
-        this.markDirty(); this.notify(); this.schedule();
+        this.trim(); this.notify(); this.schedule();
     }
     async dispose(): Promise<void> {
         if (this.closed) return;
         this.endSource({}, 'restarted'); await this.flush(); this.closed = true; this.listeners.clear();
     }
     async flush(): Promise<void> { do {this.schedule(); await this.pending;} while (this.pending); }
-    private schedule(): void {
-        if (this.closed || this.pending || !this.store || this.persistence !== 'ready') return;
+    private schedule(repeatedSuccess = false): void {
+        if (this.closed || !this.store || this.persistence !== 'ready') return;
+        // A fixed window covers only repeat counters. New events and flush never wait for it.
+        if (repeatedSuccess && !this.dirty) {
+            this.repeatTimer ??= setTimeout(() => this.schedule(), repeatWriteWindowMs);
+            return;
+        }
+        clearTimeout(this.repeatTimer); this.repeatTimer = undefined;
+        this.dirty = true;
+        if (this.pending) return;
         this.pending = Promise.resolve().then(async () => {
             while (this.dirty) {
                 this.dirty = false;
@@ -102,8 +114,7 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
         else this.entryLengths.set(entry.id,raw.length);
         if(this.persistence!=='unavailable')this.changes.set(entry.id,raw);
     }
-    private markDirty(): void {
-        this.dirty = true;
+    private trim(): void {
         while (this.events.length > maxEntries || (this.serializedLength+Math.max(0,this.events.length-1)+2)*2 > maxBytes) {
             const removed = this.events.shift()!; this.tracker.remove(removed); this.change(removed,true);
         }
@@ -112,6 +123,7 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
     private storageFailure(error: unknown, stage: 'load' | 'write', started: number): void {
         const raw = (error as {code?: unknown})?.code;
         const code = typeof raw === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : error instanceof SyntaxError ? 'DIAGNOSTIC_FORMAT_INVALID' : 'DIAGNOSTIC_STORAGE_UNAVAILABLE';
+        clearTimeout(this.repeatTimer); this.repeatTimer = undefined;
         this.changes.clear();
         this.persistenceError = {stage, code};
         console.warn('[ApplicationDiagnostic]', {operation: 'diagnostics.persist', operationId: randomUUID(), stage, result: 'failure', code, durationMs: Date.now() - started});
