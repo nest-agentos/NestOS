@@ -40,3 +40,17 @@ test('test script forwards the suite exit status', t => {
     const result = spawnSync('bash', [script('test.sh')], {env:{PATH:bin + ':/usr/bin:/bin'}});
     assert.equal(result.status, 19);
 });
+
+test('sandbox builds use the offline workspace cache and preserve pnpm failures', t => {
+    const bin = mkdtempSync(join(tmpdir(), 'project-offline-'));
+    t.after(() => rmSync(bin, {recursive: true, force: true}));
+    writeFileSync(join(bin, 'pnpm'), [
+        '#!/bin/sh',
+        '[ "$XDG_CACHE_HOME" = "$PWD/.cache" ] || exit 21',
+        '[ "$NODE_OPTIONS" = "--max-old-space-size=2304" ] || exit 22',
+        '[ "$*" = "httpd:build --no-activate --receipt" ] || exit 23',
+        'exit 24',
+    ].join('\n'), {mode: 0o700});
+    const env = {PATH:bin + ':/usr/bin:/bin', CODEMCP_OUTPUT_DIR:bin};
+    assert.equal(spawnSync('bash', [script('build.sh')], {env}).status, 24);
+});
