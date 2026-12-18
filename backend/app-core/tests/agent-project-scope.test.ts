@@ -51,3 +51,61 @@ it('publishes changes only after persistence and reports classified denial witho
         expect(serialized).not.toContain('PRIVATE-CORRUPT-BODY');
     } finally {stop(); await manager.dispose(); getLogger().clear();}
 });
+
+it('waits for prior changes to the same Agent without blocking other reads, writes or admission', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    let resume!: () => void;
+    const gate = new Promise<void>(resolve => {resume = resolve;});
+    const get = vi.fn(async (id: string) => {if (id === 'slow') await gate; return {};});
+    const scopes = agentProjectScopes(manager, {get} as never);
+    const first = scopes.save('a', {kind: 'selected', projectIds: ['slow']});
+    const second = scopes.save('a', {kind: 'selected', projectIds: ['final']});
+    const read = scopes.read(['a', 'a']), seen = vi.fn();
+    void read.then(seen);
+    try {
+        await scopes.save('b', {kind: 'selected', projectIds: ['quick', 'quick']});
+        await scopes.assert('b', 'quick');
+        await expect(scopes.assert('b', 'slow')).rejects.toMatchObject({code: 'AGENT_PROJECT_SCOPE_DENIED'});
+        expect(seen).not.toHaveBeenCalled();
+        expect(get.mock.calls.map(([id]) => id)).toEqual(['slow', 'quick']);
+        resume();
+        await Promise.all([first, second]);
+        expect(await read).toEqual({a: {kind: 'selected', projectIds: ['final']}});
+        await expect(scopes.assert('a', 'slow')).rejects.toMatchObject({code: 'AGENT_PROJECT_SCOPE_DENIED'});
+    } finally {resume(); await Promise.allSettled([first, second, read]); await manager.dispose();}
+});
+
+it('shares the first directory creation across 100 Agents and reads each distinct policy once', async () => {
+    const backend = new MemoryBackend(), {manager} = await createVFS({rootBackend: backend});
+    const mkdir = vi.spyOn(backend, 'mkdir');
+    const scopes = agentProjectScopes(manager, {get: async () => ({})} as never);
+    const ids = Array.from({length: 100}, (_, i) => 'agent-' + i);
+    try {
+        await Promise.all(ids.map(id => scopes.save(id, {kind: 'selected', projectIds: [id]})));
+        expect(mkdir.mock.calls.filter(([path]) => path.endsWith('/agent-project-scopes'))).toHaveLength(1);
+        const read = vi.spyOn(backend, 'read');
+        const result = await scopes.read([...ids, ...ids]);
+        expect(read).toHaveBeenCalledTimes(ids.length);
+        for (const id of ids) expect(result[id]).toEqual({kind: 'selected', projectIds: [id]});
+    } finally {await manager.dispose();}
+});
+
+it('retains the last persisted restriction on failed updates and accepts later writes on the same key', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    const get = vi.fn(async (id: string) => {
+        if (id === 'missing') throw Object.assign(new Error('Unavailable'), {code: 'ENOENT'});
+        return {};
+    });
+    const scopes = agentProjectScopes(manager, {get} as never), changed = vi.fn(), stop = scopes.subscribe(changed);
+    try {
+        await scopes.save('a', {kind: 'selected', projectIds: ['allowed']});
+        const rejected = scopes.save('a', {kind: 'selected', projectIds: ['missing']});
+        const decision = scopes.assert('a', 'missing');
+        await expect(rejected).rejects.toMatchObject({code: 'ENOENT'});
+        await expect(decision).rejects.toMatchObject({code: 'AGENT_PROJECT_SCOPE_DENIED'});
+        expect(changed).toHaveBeenCalledOnce();
+        await scopes.save('a', {kind: 'all'});
+        await scopes.assert('a', 'another');
+        expect(changed).toHaveBeenCalledTimes(2);
+    } finally {stop(); await manager.dispose();}
+});
