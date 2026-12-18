@@ -111,3 +111,22 @@ export function mountSwarmPanel(host:PageHost,el:HTMLElement,boardId:string,item
     button.onclick=()=>void refresh();
     if(linked)void refresh();
 }
+
+export async function mountLinkedSwarm(host:PageHost,el:HTMLElement,scope:SwarmTaskScope,signal:AbortSignal){
+    const port=host.backend.blackboard;
+    if(!port?.swarmTask)throw Error('SWARM_UNAVAILABLE');
+    const body=document.createElement('div'),button=document.createElement('button');
+    button.type='button';button.textContent=t('room.chain.refresh');el.append(button,body);
+    async function refresh(){
+        if(signal.aborted||button.disabled)return;
+        button.disabled=true;
+        try{
+            const row=await port!.swarmTask!(scope);
+            if(!signal.aborted)project(host,body,row,refresh);
+        }catch{body.textContent=t('handoff.unavailable');}
+        finally{button.disabled=false;}
+    }
+    button.onclick=()=>void refresh();
+    await refresh();
+    return async()=>{el.replaceChildren();};
+}

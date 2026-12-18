@@ -33,10 +33,11 @@ async function targets(client:KanbanClient) {
     return boards.filter(board=>writable(board,actor));
 }
 
-export async function target(client:KanbanClient,id?:string) {
+export async function target(client:KanbanClient,id?:string,remote?:boolean) {
     const board=id?(await client.boardHeader?.(id)??(await client.catalog(id)).find(b=>b.id===id)):(await targets(client))[0];
     requireValue(board&&writable(board,await client.currentPrincipal()),'HANDOFF_BOARD_UNAUTHORIZED');
-    return {boardId:board.id,boardTitle:board.title,boardNumber:board.number,boardRevision:board.revision};
+    const startBlocker=remote===false?'project' as const:remote&&(!client.runRecord||!board.automation?.enabled)?'automation' as const:undefined;
+    return {boardId:board.id,boardTitle:board.title,boardNumber:board.number,boardRevision:board.revision,...(startBlocker?{startBlocker}:{})};
 }
 
 function material(ds:SuperadminBlackboardDataset,input:HandoffSelection){
@@ -74,7 +75,7 @@ async function session(host:HandoffHost,scope:BoardScope,id:string) {
     if(id===propose)requireValue(mount?.access!=='ro'&&(folder.project.source?.kind!=='remote'||mount?.access==='rw'),'HANDOFF_PROJECT_READ_ONLY');
     const state=await host.store.read(scope.sessionId,scope.branch);
     requireValue(state,'HANDOFF_BOARD_REQUIRED');
-    return {state,projectId};
+    return {state,projectId,remote:folder.project.source?.kind==='remote'};
 }
 
 async function suggestion(host:HandoffHost,projectId:string,input:HandoffSelection){
@@ -85,7 +86,7 @@ async function suggestion(host:HandoffHost,projectId:string,input:HandoffSelecti
 }
 
 async function prepare(host:HandoffHost,input:HandoffSelection,origin:'human'|'agent'){
-    const {state,projectId}=await session(host,input,propose);
+    const {state,projectId,remote}=await session(host,input,propose);
     if(origin==='agent')await host.authorize(input.sessionId,'session_blackboard_read');
     const requestId=proposalDigest([host.actor,input.sessionId,input.branch,origin,input.operationId]);
     requireValue(!state.linked?.some(link=>link.requestId===requestId),'HANDOFF_ALREADY_LINKED');
@@ -105,7 +106,7 @@ async function prepare(host:HandoffHost,input:HandoffSelection,origin:'human'|'a
     requireValue(['decision','task'].includes(targetKind),'HANDOFF_KIND_INVALID');
     const deliveryMode=targetKind==='decision'?input.deliveryMode??'source':undefined;
     requireValue(!deliveryMode||['source','build','release'].includes(deliveryMode),'HANDOFF_MODE_INVALID');
-    const [board,suggestedPlaybook]=await Promise.all([target(host.client,input.boardId),suggestion(host,projectId,input)]);
+    const [board,suggestedPlaybook]=await Promise.all([target(host.client,input.boardId,targetKind==='decision'?remote:undefined),suggestion(host,projectId,input)]);
     const proposal=gate.freeze({...board,suggestedPlaybook,origin,projectId,source,deliveryMode,title,content,acceptance,targetKind},host.actor,requestId);
     await host.writable(input.sessionId);
     await host.store.save(state,proposal);
@@ -156,9 +157,13 @@ export async function commit(host:HandoffHost,p:HandoffProposal){
 }
 
 async function respond(host:HandoffHost,input:HandoffResponse){
-    const {state,projectId}=await session(host,input,propose);
+    const {state,projectId,remote}=await session(host,input,propose);
     const done=state.linked?.find(l=>l.requestId===input.requestId&&l.digest===input.digest);
-    if(done)return done;
+    if(done){
+        requireValue((done.intent??'confirm')===input.action,'HANDOFF_CHANGED');
+        if(done.failureCode)throw new KanbanError(done.failureCode);
+        return done;
+    }
     const p=state.handoff;
     requireValue(p&&p.requestId===input.requestId&&p.actor===host.actor&&p.digest===input.digest,'HANDOFF_CHANGED');
     await host.writable(input.sessionId);
@@ -167,36 +172,59 @@ async function respond(host:HandoffHost,input:HandoffResponse){
         await host.store.save(state);
         return;
     }
-    requireValue(input.action==='confirm'&&projectId===p.projectId,'HANDOFF_UNAUTHORIZED');
+    const intent=input.action==='confirm'?undefined:input.action;
+    requireValue(projectId===p.projectId&&(input.action==='confirm'||p.targetKind==='decision'&&(intent==='record'||intent==='start')),'HANDOFF_UNAUTHORIZED');
+    if(intent==='start')requireValue(!p.startBlocker&&remote,'HANDOFF_START_UNAVAILABLE');
+    const marker=intent?p.requestId+'-'+intent:p.requestId;
     const board=await target(host.client,p.boardId);
-    if(state.committing)requireValue(state.committing===p.requestId,'HANDOFF_CHANGED');
+    if(state.committing)requireValue(state.committing===marker,'HANDOFF_CHANGED');
     if(!state.committing){
         gate.check(p,host.actor,input.digest);
         requireValue(state.revision===p.source.revision+1&&board.boardRevision===p.boardRevision,'HANDOFF_CHANGED');
-        await host.store.save(state,p,undefined,p.requestId);
+        await host.store.save(state,p,undefined,marker);
     }
-    return finish(host,p);
+    return finish(host,p,marker,intent);
 }
 
-async function finish(host:HandoffHost,p:HandoffProposal) {
-    const {id,branch}=p.source;
-    try{
-        const link=await commit(host,p);
-        const state=await host.store.read(id,branch);
-        if(state?.committing===p.requestId)await host.store.save(state,undefined,link);
-        return link;
-    }catch(error){
-        const state=await host.store.read(id,branch);
-        if(state?.committing===p.requestId){
-            const link=linkFor(p),row=await status(host.client,link);
-            if(row.status!=='unavailable'){
-                await host.store.save(state,undefined,link);
-                return link;
-            }
-            if(error instanceof KanbanError)await host.store.save(state,p);
-        }
-        throw error;
+async function advance(host:HandoffHost,p:HandoffProposal,link:HandoffLink){
+    const {client}=host,{boardId,id,intent}=link;
+    const [record,board]=await Promise.all([client.record(boardId,id),target(client,boardId)]);
+    requireValue(record.externalRefs?.some(ref=>ref.system==='nestos-handoff'&&ref.revision===p.digest),'HANDOFF_CHANGED');
+    if(record.status==='draft'){
+        requireValue(record.revision===1,'HANDOFF_CHANGED');
+        await trace('review',id,()=>client.execute(boardId,{operationId:id+'-review',expectedRevision:board.boardRevision,
+            command:{type:'review-record',recordId:id,accept:true}}));
+    }else requireValue(record.status==='confirmed'&&record.revision===2,'HANDOFF_CHANGED');
+    if(intent==='start'){
+        requireValue(client.runRecord,'HANDOFF_RUN_UNAVAILABLE');
+        await trace('start',id,()=>client.runRecord!(boardId,{operationId:id+'-start',recordId:id,expectedRevision:2,placement:'current-board'}));
     }
+}
+
+async function finish(host:HandoffHost,p:HandoffProposal,marker:string,intent:HandoffLink['intent']) {
+    const {id,branch}=p.source;
+    const link:HandoffLink={...linkFor(p),...(intent?{intent}:{})};
+    try{
+        await commit(host,p);
+    }catch(error){
+        const row=await status(host.client,link);
+        if(row.status==='unavailable'){
+            const state=await host.store.read(id,branch);
+            if(state?.committing===marker&&error instanceof KanbanError)await host.store.save(state,p);
+            throw error;
+        }
+    }
+    try{
+        if(intent)await advance(host,p,link);
+    }catch(error){
+        const code=(error as {code?:string}).code;
+        link.failureCode=code&&/^[A-Z][A-Z0-9_]{0,64}$/.test(code)?code:'HANDOFF_ADVANCE_FAILED';
+        throw error;
+    }finally{
+        const state=await host.store.read(id,branch);
+        if(state?.committing===marker)await host.store.save(state,undefined,link);
+    }
+    return link;
 }
 
 export async function status(client:KanbanClient,link:HandoffLink):Promise<HandoffStatus>{

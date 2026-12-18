@@ -10,17 +10,20 @@ export interface HandoffSource {
     projectId:string;snapshotId:string;revision:number;selected:string[];sha256:string;
 }
 export interface HandoffProposal {
+    startBlocker?:'project'|'automation';
     suggestedPlaybook?:{id:string;title:string};
     requestId:string;digest:string;expiresAt:number;actor:string;origin:'agent'|'human'|'swarm';
     projectId:string;boardId:string;boardTitle:string;boardNumber?:number;boardRevision:number;
     deliveryMode?:'source'|'build'|'release';source:HandoffSource;title:string;content:string;acceptance:string;targetKind:'decision'|'task';
 }
 export interface HandoffLink {
+    intent?:'record'|'start';
+    failureCode?:string;
     sourceDigest:string;
     requestId:string;boardId:string;targetKind:'decision'|'task';id:string;digest:string;boardNumber?:number;
 }
 export interface HandoffStatus extends HandoffLink {number?:number;reference?:string;status:string;title?:string;blocked?:string}
-export interface HandoffResponse extends BoardScope {requestId:string;digest:string;action:'confirm'|'dismiss'}
+export interface HandoffResponse extends BoardScope {requestId:string;digest:string;action:'confirm'|'dismiss'|'record'|'start'}
 export interface SwarmHandoff {
     projectId:string;runId:string;branchId:string;snapshotId:string;invocationId:string;confirmDigest:string;
     boardId:string;operationId:string;

@@ -1,8 +1,8 @@
 import {sessionDirectoryStorage} from "@nestos/llm-session";
-import {afterEach,expect,it} from 'vitest';
+import {afterEach,expect,it,vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
 import {createApplicationRuntime} from '../src/runtime/create-application-runtime';
-import {saveSessionBlackboardDataset} from '../src/session/blackboard';
+import {handoffStore,saveSessionBlackboardDataset} from '../src/session/blackboard';
 import {snapshotMaterial} from '../src/rooms/workflow-kanban-handoff';
 import {ProposalConfirmationService} from '../src/kanban/proposal-confirmation';
 
@@ -21,7 +21,7 @@ async function fixture(){
         id:'plan',title:'Plan',markdown,kind:'document',view:'document',complete:true,items:[],createdAt:Date.now(),toolId:'session_blackboard_publish'});
     const {revision}=await publish('- [ ] A\n- [ ] B');
     const input={sessionId,branch,boardId,operationId:'op',datasetId:'plan',revision,selectedTaskIndices:[1]};
-    return {client,api,input,publish,projects:runtime.projects,revoke:()=>{writable=false;}};
+    return {runtime,client,api,input,publish,projects:runtime.projects,revoke:()=>{writable=false;}};
 }
 
 it.each(['decision','task'] as const)('creates one manual %s only after approval',async targetKind=>{
@@ -100,4 +100,51 @@ it('rejects read-only members before saving a proposal',async()=>{
     await client.create({id:'limited',title:'Restricted',scope:{kind:'system'},
         members:[{kind:'human',id:'admin',responsibility:'Check',roles:['reviewer']}]});
     await expect(api.proposeHandoff({...input,boardId:'limited'})).rejects.toMatchObject({code:'HANDOFF_BOARD_UNAUTHORIZED'});
+});
+
+it('records a specification without starting it or allowing replay escalation',async()=>{
+    const {api,input}=await fixture();
+    const p=await api.proposeHandoff({...input,targetKind:'decision'});
+    const req={...input,action:'record' as const,requestId:p.requestId,digest:p.digest};
+    const link=await api.respondHandoff(req);
+    expect(await api.respondHandoff(req)).toEqual(link);
+    expect(await api.linkedStatus(input)).toMatchObject([{status:'confirmed'}]);
+    await expect(api.respondHandoff({...req,action:'start'})).rejects.toMatchObject({code:'HANDOFF_CHANGED'});
+});
+
+it('blocks automatic execution before writing when a local session has no project binding',async()=>{
+    const {api,input}=await fixture();
+    const p=await api.proposeHandoff(input);
+    expect(p.startBlocker).toBe('project');
+    await expect(api.respondHandoff({...input,requestId:p.requestId,digest:p.digest,action:'start'}))
+        .rejects.toMatchObject({code:'HANDOFF_START_UNAVAILABLE'});
+    expect(await api.linkedStatus(input)).toEqual([]);
+});
+
+it.each([false,true])('persists the approved run outcome and never launches twice (failure %s)',async fail=>{
+    const {runtime,client,input}=await fixture();
+    const {sessionGate}=await import('../src/kanban/handoff-proposal');
+    const remote={project:{id:'remote',source:{kind:'remote'}}};
+    const realGet=runtime.projects.get.bind(runtime.projects);
+    vi.spyOn(runtime.projects,'get').mockImplementation(async id=>id==='remote'?remote as never:realGet(id));
+    const board=await client.read(input.boardId);
+    const runRecord=vi.fn(async()=>{
+        if(fail)throw Object.assign(Error('paused'),{code:'AUTOMATION_PAUSED'});
+        return {state:'running'};
+    });
+    const host={actor:'admin',repository:runtime.sessionRepository,store:handoffStore(runtime.kernel.kernel),
+        projects:{personal:async()=>remote,get:async()=>remote,remoteMounts:{list:()=>[{at:'/',access:'rw'}]}},
+        writable:async()=>{},authorize:async()=>{},client:{...client,runRecord,boardHeader:async()=>({
+            ...board,revision:(await client.read(input.boardId)).revision,automation:{enabled:true}})}};
+    const api=sessionGate(host as never);
+    const p=await api.proposeHandoff(input);
+    expect(runRecord).not.toHaveBeenCalled();
+    const request={...input,requestId:p.requestId,digest:p.digest,action:'start' as const};
+    for(let i=0;i<2;i++){
+        if(fail)await expect(api.respondHandoff(request)).rejects.toMatchObject({code:'AUTOMATION_PAUSED'});
+        else expect(await api.respondHandoff(request)).toMatchObject({intent:'start'});
+    }
+    expect(runRecord).toHaveBeenCalledTimes(1);
+    expect(runRecord).toHaveBeenCalledWith(input.boardId,expect.objectContaining({expectedRevision:2,operationId:'handoff-'+p.requestId+'-start'}));
+    expect((await client.record(input.boardId,'handoff-'+p.requestId)).status).toBe('confirmed');
 });

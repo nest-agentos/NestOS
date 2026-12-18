@@ -26,7 +26,7 @@ export function handoffTools(get:()=>ReturnType<typeof sessionHandoffs>,sessions
             const [boards,playbooks]=await Promise.all([get().handoffTargets(),get().templates(ctx.sessionId)]);
             return JSON.stringify({boards:boards.slice(0,30),playbooks:playbooks.slice(0,30)});
         }),
-        tool(propose,'Propose tracking an aligned blackboard selection across sessions or worktrees. Only an explicit UI confirmation creates a manual draft or backlog task.',async(args,ctx)=>{
+        tool(propose,'Propose tracking an aligned blackboard selection across sessions or worktrees. Only the human confirmation card can save, approve or start work.',async(args,ctx)=>{
             const {sessionId,taskId,effectId}=ctx;
             const {requestId}=await get().suggest({...args as unknown as HandoffSelection,...await scope(sessionId),
                 operationId:proposalDigest([sessionId,taskId,effectId])});

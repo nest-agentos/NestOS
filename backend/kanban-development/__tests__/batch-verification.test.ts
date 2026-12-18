@@ -37,6 +37,8 @@ it('checks new pending work on the hourly background cadence',async()=>{
     try{
         await f.batch.scan();
         await f.batch.register(work('one'));await f.batch.scan();
+        expect(await f.batch.verificationPending('board')).toBe(1);
+        expect(await f.batch.verificationPending('unrelated')).toBe(0);
         expect((await f.batch.capabilities.batchVerification('board')).projectTasks[0].pending).toBe(1);
         clock.mockReturnValue(start+60*60_000-1);await f.batch.scan();
         expect(f.target).not.toHaveBeenCalled();

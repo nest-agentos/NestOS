@@ -412,7 +412,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             return startPage(await createPage({
                 services, backend, initialRead, initialResource, own, workspaceName: wsConfig.workspaceName,
                 sharedEvents: Boolean(applicationEvents), initialCalendar: initialRead ? options.initialCalendar : undefined,
-                sidebar: sidebarEl, editor: editorEl, windows: windowBinding, prepareChatSubmission: options.ui.prepareChatSubmission,
+                sidebar: sidebarEl, editor: editorEl, windows: windowBinding, createChatFactory, prepareChatSubmission: options.ui.prepareChatSubmission,
                 navigate: handleNavigationRequest, selected: path => selectionHistory(elementId, path, 'push'),
             }));
         }

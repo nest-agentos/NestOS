@@ -13,8 +13,8 @@ it('uses catalog names in the project cell with primary first, no duplicate pref
  const original=JSON.stringify(record),root=document.createElement('div');
  root.innerHTML=recordsView(kanbanPresentation,{revision:1,total:1,items:[record]},'decision',false,board,false,{resources});
  const cell=root.querySelector('tbody td:nth-child(2)')!;
- expect(cell.textContent).toBe('项目 A <安全>、项目 B');expect(cell.textContent).not.toContain(primary);expect(cell.textContent).not.toContain(t('kanban.primaryProject'));
- expect(cell.querySelector('span')?.getAttribute('title')).toBe(primary);expect(cell.querySelector('安全')).toBeNull();expect(JSON.stringify(record)).toBe(original);
+ expect(cell.querySelector('small')?.title).toBe('项目 A <安全> · 项目 B');expect(cell.textContent).toBe('项目 A <安全> +1');expect(cell.textContent).not.toContain(primary);expect(cell.textContent).not.toContain(t('kanban.primaryProject'));
+ expect(cell.querySelector('span')?.getAttribute('data-project-id')).toBe(primary);expect(cell.querySelector('安全')).toBeNull();expect(JSON.stringify(record)).toBe(original);
 });
 it('shows names in decision details using the same project catalog',()=>{
  const root=document.createElement('div');root.innerHTML=recordDetail(kanbanPresentation,record,board,[],false,resources);
@@ -26,19 +26,19 @@ it('distinguishes unavailable project names from missing or inaccessible referen
  expect(root.querySelector('tbody td:nth-child(2)')?.textContent).toContain(t('kanban.projectNamesUnavailable'));
  root.innerHTML=recordsView(kanbanPresentation,{revision:1,total:1,items:[record]},'decision',false,board,false,{resources:[resources[0]]});
  const cell=root.querySelector('tbody td:nth-child(2)')!;
- expect(cell.textContent).toBe(t('kanban.projectReferenceUnavailable')+'、项目 B');expect(cell.textContent).not.toContain(primary);
+ expect(cell.textContent).toBe(t('kanban.projectReferenceUnavailable')+' +1');expect(cell.textContent).not.toContain(primary);
 });
 it('uses updated catalog labels on rerender after renaming a project',()=>{
  const root=document.createElement('div'),updated=resources.map(row=>row.reference.id===primary?{...row,label:'项目新名称'}:row);
  root.innerHTML=recordsView(kanbanPresentation,{revision:1,total:1,items:[record]},'decision',false,board,false,{resources:updated});
- expect(root.querySelector('tbody td:nth-child(2)')?.textContent).toBe('项目新名称、项目 B');
+ expect(root.querySelector('tbody td:nth-child(2)')?.textContent).toBe('项目新名称 +1');
 });
 
 it('also puts the explicit primary project first in an unconfirmed draft with reversed resource order',()=>{
  const draft={id:'draft',boardId:'board',state:'draft',createdAt:1,resourceId:'/native/draft',primaryResource:ref(primary),resources:[ref(secondary),ref(primary)]};
  const page={revision:1,total:1,items:[],decisionRows:[{kind:'conversation',value:draft}]} as any;
  const root=document.createElement('div');root.innerHTML=recordsView(kanbanPresentation,page,'decision',false,board,false,{resources});
- expect(root.querySelector('tbody td:nth-child(2)')?.textContent).toBe('项目 A <安全>、项目 B');
+ expect(root.querySelector('tbody td:nth-child(2)')?.textContent).toBe('项目 A <安全> +1');
 });
 
 it('resolves project names in task details as well as decision details',async()=>{

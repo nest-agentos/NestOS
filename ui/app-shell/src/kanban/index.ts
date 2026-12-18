@@ -6,6 +6,7 @@ import {createWorkspaceModule} from '../workspaces/module';
 import type {PageHost} from '../workspaces/page-entry';
 import {kanbanReferenceLink, sessionUrl} from './links';
 import {sessionInteractionDialog} from './session-interactions';
+import {roomChainPath} from '@nestos/app-contracts';
 import {openTaskDiscussion} from './task-discussion';
 import {KanbanWindowWorkbench, type KanbanWorkspaceOptions} from './windows';
 
@@ -31,6 +32,11 @@ export function createPage(host: PageHost) {
         initialDecision: initial?.request.decision ? {...initial.request.decision, ...initial.decision} : prepared,
         initialTask: initial?.request.task && initial.task ? {...initial.request.task, ...initial.task} : undefined,
         service: services.kanban, sidebar, editor, windows, initialResource, selected, sessionUrl,
+        openGroupDiscussion:backend.roomWorkflows?async()=>{
+            const project=await services.projects.personal();
+            await openChat(roomChainPath(project.project.id));
+        }:undefined,
+        mountGoalTool:async (...args)=>(await import('./goal-tools')).mountGoalTool(host,...args),
         mountTaskPanel:(el,id,item)=>mountSwarmPanel(host,el,id,item),
         referenceLink: kanbanReferenceLink(services.projects),
         openVerificationSession: async (title, inputText) => {

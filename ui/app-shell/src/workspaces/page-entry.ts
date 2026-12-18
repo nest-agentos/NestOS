@@ -12,6 +12,7 @@ export interface PageHost extends Pick<AppOptions, 'backend' | 'services' | 'ini
     workspaceName: string;
     initialResource?: string;
     sharedEvents?: boolean;
+    createChatFactory?():import('@nestos/llm-ui-adapter/contracts').ChatEditorFactory;
     prepareChatSubmission?: AppUI['prepareChatSubmission'];
     own(cleanup: Cleanup): void;
     selected(path: string): void;

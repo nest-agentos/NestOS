@@ -1,0 +1,10 @@
+.goal-chat {height:clamp(420px,64vh,960px);position:relative;display:flex;flex-direction:column;overflow:hidden}
+.goal-artifacts {overflow:auto;max-height:68vh}
+.goal-artifacts pre {white-space:pre;overflow:auto}
+.goal-artifacts table {width:100%;border-collapse:collapse;font:13px/1.55 monospace}
+.goal-artifacts td {white-space:pre;vertical-align:top;padding:0 6px}
+.goal-artifacts .number {user-select:none;opacity:.65;text-align:right;width:3em}
+.goal-artifacts .added {background:rgba(33,165,87,.17)}
+.goal-artifacts .removed {background:rgba(223,67,67,.17)}
+.goal-artifacts nav {position:sticky;top:0;display:flex;flex-wrap:wrap;gap:6px;background:Canvas;color:CanvasText;z-index:1}
+.goal-artifacts select,[data-goal-tool] select {max-width:100%}

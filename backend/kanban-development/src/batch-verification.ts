@@ -67,6 +67,7 @@ export function createBatchVerification(options:Options) {
             waiveBatchVerification:(board:string,request:KanbanVerificationWaiverRequest)=>coordinator.waive(board,request),
             configureBatchVerification:(board:string,id:string,automaticRepair:boolean,timeoutSeconds?:number)=>coordinator.control(board,id,automaticRepair,timeoutSeconds),
         },
+        verificationPending:(board:string)=>coordinator.pendingCount(board),
         projectRecords:(board:string,page:KanbanRecordPage)=>projectRecords(options.journal,board,page),
         projectManagementTask:(board:string,item:string,task:KanbanTaskProjection)=>coordinator.projectTask(board,item,task),
     };
@@ -82,6 +83,11 @@ class VerificationCoordinator {
 
     private get journal(){return this.options.journal;}
     private get stopped(){return this.lifecycle.signal.aborted;}
+
+    async pendingCount(board:string):Promise<number>{
+        const index=await this.readIndex(board);
+        return index.entries.length?(await this.activeEntries(board,index)).length:0;
+    }
 
     async read(board:string,before?:string,batchId?:string) {
         const [definition,actor]=await Promise.all([(this.options.service.boardHeader?.(board)??this.options.service.read(board)),this.options.service.currentPrincipal()]);

@@ -231,7 +231,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
             if(action==='new'&&ds){
                 const selection=ds.view==='document'?{selectedTaskIndices:[...mdTasksFor(ds)]}:{itemIds:selectedEntries().map(e=>e.item.id)};
                 await proposeSelection(port,{...scope,...selection,datasetId:ds.id,revision:snapshot.boardRevision??snapshot.revision},ds.title);
-            }else if(p&&(action==='confirm'||action==='dismiss')){
+            }else if(p&&(action==='confirm'||action==='dismiss'||action==='record'||action==='start')){
                 await port.respondHandoff!({...scope,requestId:p.requestId,digest:p.digest,action});
             }
         }finally{busy=false;render();}

@@ -56,9 +56,15 @@ function stateLabel(code:string){
 
 export function handoffPanel(state:SuperadminBlackboardSnapshot|undefined,links:HandoffStatus[]){
     const p=state?.handoff;
-    const badges=links.map(l=>`<a href="${esc(workspaceHash('kanban','/board/'+encodeURIComponent(l.boardId)+'/'+(l.targetKind==='task'?'':'@record/')+encodeURIComponent(l.id)))}" title="${esc(l.title??l.id)}">${esc(l.reference??'…')} · ${esc(stateLabel(l.status))} ${esc(l.blocked??'')}</a>`).join('');
+    const badges=links.map(l=>`<a href="${esc(workspaceHash('kanban','/board/'+encodeURIComponent(l.boardId)+'/'+(l.targetKind==='task'?'':'@record/')+encodeURIComponent(l.id)))}" title="${esc([l.reference,l.title??l.id].filter(Boolean).join(' · '))}">${esc(l.targetKind==='decision'&&l.number?'#'+l.number:l.reference??'…')} · ${esc(stateLabel(l.status))} ${esc(l.blocked??(l.status==='confirmed'||l.status==='draft'?l.failureCode:'')??'')}</a>`).join('');
     if(!p&&!state?.linked?.length)return '';
-    const buttons=`<button type="button" data-handoff="confirm">${t('handoff.confirm')}</button>
+    const decision=p?.targetKind==='decision';
+    const choice=(action:'start'|'record'|'confirm',label:string)=>{
+        const marker=action==='confirm'?p?.requestId:p?.requestId+'-'+action;
+        return state?.committing&&state.committing!==marker?'':`<button type="button" data-handoff="${action}">${esc(label)}</button>`;
+    };
+    const buttons=`${decision?(p.startBlocker?`<p>${t(p.startBlocker==='project'?'kanban.goals.project':'kanban.goals.automation')}</p>`:choice('start',t('kanban.goals.start')))+choice('record',t('kanban.goals.record')):''}
+        ${choice('confirm',t(decision?'kanban.goals.draft':'handoff.confirm'))}
         <button type="button" data-handoff="adjust" ${state?.committing?"disabled":""}>${t('handoff.adjust')}</button>
         <button type="button" data-handoff="dismiss" ${state?.committing?"disabled":""}>${t('handoff.dismiss')}</button>`;
     return `<section class="bb-handoff">${badges}${p?review(p)+buttons:''}</section>`;
