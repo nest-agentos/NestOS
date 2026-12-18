@@ -60,6 +60,14 @@ export class MCPManager {
         return this._activeMCPConns.get(serverId);
     }
 
+    async readCatalog<T>(server: MCPServer, connection: MCPServerConnection, read: () => Promise<T>): Promise<T> {
+        const current = () => this.getActiveConn(server.id) === connection && this._mcpServers.includes(server) && connection.isConnected();
+        if (!current()) throw new Error('MCP_CONNECTION_CHANGED');
+        const result = await read();
+        if (!current()) throw new Error('MCP_CONNECTION_CHANGED');
+        return result;
+    }
+
     // ─── Mutations ─────────────────────────────────────────────────────────
 
     saveMCPServer(server: MCPServer, systemFS?: IFileSystem): Promise<void> {
@@ -77,6 +85,7 @@ export class MCPManager {
         const fingerprint = this.connectionFingerprint(server);
         if (this.fingerprints.has(server.id) && this.fingerprints.get(server.id) !== fingerprint) await this.closeServer(server.id);
         await this.writeMCPToDisk(server, systemFS);
+        this._activeMCPConns.get(server.id)?.invalidateCatalog();
         this.revisions.set(server.id, (this.revisions.get(server.id) ?? 0) + 1);
         const idx = this._mcpServers.findIndex(s => s.id === server.id);
         if (idx >= 0) { this._mcpServers[idx] = server; } else { this._mcpServers.push(server); }
@@ -153,7 +162,7 @@ export class MCPManager {
             const target = server.transport === 'stdio' ? server.command : server.endpoint;
             if (!target?.trim()) return false;
             if (force) await this.closeServer(id);
-            const discovery = await this.discoverServer(timeoutMs === undefined ? server : {...server, timeout: timeoutMs, timeoutUnit: 'ms'});
+            const discovery = await this.discoverServer(timeoutMs === undefined ? server : {...server, timeout: timeoutMs, timeoutUnit: 'ms'}, !force);
             const verified = { ...server, ...discovery };
             await this.options.beforeSave?.(verified, server);
             this.discoveries.set(id, { identity: mcpConnectionIdentity(server), value: discovery });
@@ -197,13 +206,13 @@ export class MCPManager {
             catch (error) { await this.closeServer(server.id, true); throw error; }
         });
     }
-    private async discoverServer(server: MCPServer): Promise<MCPDiscovery> {
+    private async discoverServer(server: MCPServer, profileOnly = false): Promise<MCPDiscovery> {
         await this.connectServer(server);
         const connection = this._activeMCPConns.get(server.id)!;
         const started = Date.now(), operationId = randomUUID();
         this.diagnostic(server.id, 'discover', operationId, started, 'started');
         try {
-            const discovered = await this.extensions.discover({server,discovery:await connection.discover(),
+            const discovered = await this.extensions.discover({server,discovery:await connection.discover(profileOnly),
                 callTool:(name,args) => connection.callTool(name,args)});
             this.states.set(server.id, 'connected');
             this.diagnostic(server.id, 'discover', operationId, started, 'success'); return discovered;

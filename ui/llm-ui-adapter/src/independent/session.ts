@@ -1,3 +1,4 @@
+import {contextUsageParts} from './context-usage';
 import {flowNodeDocument} from './flow-node-document';
 import {messageOutputs, outputRenderer} from './message-outputs';
 import {SessionExecution} from './session-execution';
@@ -693,7 +694,7 @@ function projectNode(node?: ExecutionNode): MessagePart[] {
     if (!node) return [];
     if (node.data.metaInfo?.flowInteraction || node.children?.some(child => child.data.metaInfo?.flowInteraction))
         return [...(node.children ?? []).flatMap(projectNode),
-            ...(node.data.thought ? [{id: `${node.id}-thought`, kind: 'reasoning' as const, text: node.data.thought}] : []), flowNodeDocument(node)];
+            ...(node.data.thought ? [{id: `${node.id}-thought`, kind: 'reasoning' as const, text: node.data.thought}] : []), flowNodeDocument(node), ...contextUsageParts(node)];
     const parts: MessagePart[] = [];
     if(node.executorType==='tool' && (node.data.toolCall?.name??node.name)==='session_batch') {
         const report=batchPart(node.data.output,{startTime:node.startTime,endTime:node.endTime,name:node.data.toolCall?.args?.name});
@@ -711,7 +712,7 @@ function projectNode(node?: ExecutionNode): MessagePart[] {
             parts.push({id: `${node.id}-error`, kind: 'markdown', text});
         }
     }
-    return [...parts, ...(node.children ?? []).flatMap(projectNode)];
+    return [...parts, ...(node.children ?? []).flatMap(projectNode), ...contextUsageParts(node)];
 }
 
 function assertIndependentReceipt(receipt: IndependentCallReceipt, caller: string): void {

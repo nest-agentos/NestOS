@@ -117,6 +117,10 @@ it('projects only authorized capabilities and rejects further use after revocati
     const list = await rpc(token, 'resources/list');
     expect(list.body).toContain('sessions');
     expect(list.body).not.toContain('/mail');
+    const templates = (await rpc(token, 'resources/templates/list')).json().result.resourceTemplates;
+    expect(templates.map((t:{uriTemplate:string})=>t.uriTemplate)).toEqual([
+        'nestos:///sessions/{id}/metadata.json','nestos:///sessions/{id}/status.json']);
+    expect((await rpc(token, 'tools/list')).body).not.toContain('/mail');
     const root = await rpc(token, 'tools/call', {name: 'fs_list', arguments: {path: '/sessions'}});
     expect(root.body).toContain(sessionId);
     expect(root.body).not.toContain('Private supervisor title');

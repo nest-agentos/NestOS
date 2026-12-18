@@ -1,4 +1,4 @@
-import {invokeResource,resourceOperationKey,resourceRoots,resourceTools,type ResourceContext} from '@nestos/app-core';
+import {invokeResource,resourceOperationKey,resourceRoots,resourceTemplates,resourceTools,type ResourceContext} from '@nestos/app-core';
 import {disclosed} from './mcp-disclosure';
 import {randomUUID} from 'node:crypto';
 import type {AuditEvent,AuditPort} from '../logging/audit-log';
@@ -130,7 +130,7 @@ function describe(host:Request,call:Call) {
             context.require('tools.use','fs_list');
             return {resources:resourceRoots(context).map(name=>({name,uri:'nestos://'+name,mimeType:'application/json'}))};
         }
-        case 'resources/templates/list': return {resourceTemplates:[]};
+        case 'resources/templates/list': return {resourceTemplates:resourceTemplates(context)};
     }
 }
 

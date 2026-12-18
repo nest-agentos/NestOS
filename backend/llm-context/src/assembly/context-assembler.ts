@@ -193,7 +193,10 @@ export class ContextAssembler implements IContextAssembler {
             if (block.kind === 'round') {
                 messages.push(...block.messages);
             } else if (block.kind === 'system') {
-                messages.push({ role: block.source === 'runtime' ? 'user' : 'system', content: block.content });
+                const source = block.source === 'session-skill' ? 'skill' : block.source;
+                const tagged = source === 'skill' || source === 'skill-index' || source === 'project';
+                messages.push({ role: source === 'runtime' ? 'user' : 'system', content: block.content,
+                    ...(tagged && {tags: ['context-' + source]}) });
             } else if (block.kind === 'summary' || block.kind === 'artifact') {
                 const artifact = await this.requireArtifact(block.artifactId);
                 const label = block.kind === 'summary' ? 'Conversation summary' : block.label;

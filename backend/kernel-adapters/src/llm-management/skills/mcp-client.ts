@@ -1,3 +1,4 @@
+import {CatalogReader, type CatalogQuery} from './mcp-catalog';
 import { mcpAuthenticatedFetch } from './mcp-auth';
 // @file: kernel-adapters/llm-management/skills/mcp-client.ts
 //
@@ -186,6 +187,41 @@ export class MCPClient {
 // ─── MCPServerConnection ──────────────────────────────────────────────────────
 
 export class MCPServerConnection {
+    private readonly catalog = new CatalogReader();
+    private profile?: {until: number; result: Promise<MCPDiscovery>};
+
+    invalidateCatalog(): void {
+        this.catalog.clear();
+        this.profile = undefined;
+    }
+
+    async catalogPage(query: CatalogQuery) {
+        const client = this.client;
+        if (!client) throw new Error('MCP not connected');
+        const capability = query.kind === 'prompts' ? 'prompts' : 'resources';
+        if (!client.getServerCapabilities()?.[capability]) throw new Error('MCP_CAPABILITY_UNAVAILABLE');
+        return this.catalog.read(client, query, this.config.timeout ?? 30000);
+    }
+
+    /** Share tool enumeration only within this live connection and its advertised lifetime. */
+    async toolProfile(): Promise<MCPDiscovery> {
+        const client = this.client;
+        if (!client) throw new Error('MCP not connected');
+        if (this.profile && this.profile.until > Date.now()) return this.profile.result;
+        const capabilities = client.getServerCapabilities();
+        const result = capabilities?.tools ? client.listTools({}, {cacheMode: 'refresh', timeout: this.config.timeout ?? 30000}) : Promise.resolve({tools: []});
+        const entry = {until: Infinity, result: result.then(page => {
+            const ttl = 'ttlMs' in page && typeof page.ttlMs === 'number' ? page.ttlMs : 5000;
+            entry.until = Date.now() + Math.min(5000, ttl);
+            return {tools: page.tools.map(({name, description, inputSchema}) => ({name, description, inputSchema})),
+                resources: [], prompts: [], capabilities: {tools: !!capabilities?.tools,
+                    resources: !!capabilities?.resources, prompts: !!capabilities?.prompts}};
+        })};
+        this.profile = entry;
+        entry.result.catch(() => { if (this.profile === entry) this.profile = undefined; });
+        return entry.result;
+    }
+
     private client: import('@modelcontextprotocol/client').Client | undefined;
     private connecting: Promise<void> | undefined;
     private closing = false;
@@ -199,7 +235,10 @@ export class MCPServerConnection {
 
     private async open(): Promise<void> {
         const { Client } = await import('@modelcontextprotocol/client');
+        this.invalidateCatalog();
+        const changed = {autoRefresh: false, debounceMs: 0, onChanged: () => this.invalidateCatalog()};
         const client = new Client(this.options.clientInfo ?? { name: 'mcp-client', version: '1.0.0' }, {
+            listChanged: {tools: changed, resources: changed, prompts: changed},
             inputRequired: { autoFulfill: false },
             versionNegotiation: { mode: 'auto', probe: {timeoutMs:this.config.timeout ?? 30000,maxRetries:0} },
         });
@@ -240,6 +279,7 @@ export class MCPServerConnection {
     async disconnect(): Promise<void> {
         await this.connecting;
         const client = this.client;
+        this.invalidateCatalog();
         this.closing = true;
         try { await client?.close(); if (this.client === client) this.client = undefined; }
         finally { this.closing = false; }
@@ -259,9 +299,11 @@ export class MCPServerConnection {
         } while (cursor);
         return tools;
     }
-    async discover(): Promise<MCPDiscovery> {
+    async discover(profileOnly = false): Promise<MCPDiscovery> {
         if (!this.client) throw new Error('MCP not connected');
         const capabilities = this.client.getServerCapabilities();
+        if (profileOnly) return {protocolVersion: this.client.getNegotiatedProtocolVersion(),
+            metadata: this.client.getDiscoverResult()?._meta, ...await this.toolProfile()};
         const tools = capabilities?.tools ? await this.listTools() : [];
         const resources = capabilities?.resources ? await this.listPages('resources', async cursor => {
             const page = await this.client!.listResources({ cursor }, { timeout: this.config.timeout ?? 30000 });

@@ -52,6 +52,7 @@ export class ContextLlmEffect implements EffectAdapter<SnapshotRequest, ChatComp
         const snapshot = await (await this.resolve(context)).request(request.cursor);
         context.abortSignal.throwIfAborted();
         return this.llm.execute({ connectionSnapshot: request.connectionSnapshot, resourceHandleId: request.resourceHandleId, connectionId: request.connectionId,
+            window: snapshot.explanation,
             request: snapshot.request as unknown as LlmChatEffectRequest['request'] }, context);
     }
     async cancel(_request: SnapshotRequest, context: EffectExecutionContext) {

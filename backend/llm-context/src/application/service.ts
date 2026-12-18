@@ -59,6 +59,7 @@ async function buildSnapshot(ports: ContextServicePorts, input: ContextPrepareIn
         throw new ContextError('CONTEXT_REQUIRED_INPUT_TOO_LARGE', 'Selected context exceeds the input budget');
     selection.explanation.inputTokens = budget.inputTokens;
     selection.explanation.estimated = budget.estimated;
+    selection.explanation.remainingTokens = budget.maxInputTokens - budget.inputTokens;
     if (projection.refs.length) selection.explanation.externalizedToolOutputs = projection.refs.length;
     const refs = [...(previous?.toolOutputRefs ?? []), ...projection.refs];
     return { schema: 1, contextId: input.contextId, revision: (previous?.revision ?? 0) + 1,

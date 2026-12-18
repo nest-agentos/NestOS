@@ -1,3 +1,4 @@
+import {resourceSlice} from './mcp-resource-slice';
 import type { MCPDiscovery } from '@nestos/tools/mcp-contracts';
 import { mcpToolId } from '@nestos/tools/mcp-contracts';
 export { mcpToolId } from '@nestos/tools/mcp-contracts';
@@ -11,6 +12,20 @@ const decode = (value: string) => decodeURIComponent(value.replace(/_([0-9A-F]{2
 
 export const mcpResourceToolId = (server: string) => `mcp_resource__${encode(server)}`;
 export const mcpPromptToolId = (server: string) => `mcp_prompt__${encode(server)}`;
+
+const DEFAULT_CATALOG_PAGE = 20;
+const MAX_CATALOG_PAGE = 50;
+
+
+function parseCapability(id: string) {
+    const [kind, encoded, tool] = id.split('__');
+    const server = decode(encoded);
+    const name = kind === 'mcp' && tool ? decode(tool) : undefined;
+    const canonical = kind === 'mcp_resource' ? mcpResourceToolId(server)
+        : kind === 'mcp_prompt' ? mcpPromptToolId(server) : name && mcpToolId(server, name);
+    if (!server || canonical !== id) throw new Error('Invalid MCP capability ID');
+    return {id, server, name};
+}
 
 /** MCP device sessions never escape into Flow definitions or model arguments. */
 export class MCPToolAdapter {
@@ -42,52 +57,68 @@ export class MCPToolAdapter {
     }
 
     async resolveProfiles(profiles: string[]): Promise<string[]> {
-        const ids: string[] = [];
-        for (const server of new Set(profiles)) {
-            const catalog = await this.discover(server);
-            ids.push(...catalog.tools.map(tool => mcpToolId(server, tool.name)));
-            if (catalog.capabilities?.resources) ids.push(mcpResourceToolId(server));
-            if (catalog.capabilities?.prompts) ids.push(mcpPromptToolId(server));
-        }
-        return ids;
+        const catalogs = await Promise.all([...new Set(profiles)].map(async server => ({ server, catalog: await this.discover(server) })));
+        return catalogs.flatMap(({ server, catalog }) => [
+            ...catalog.tools.map(tool => mcpToolId(server, tool.name)),
+            ...(catalog.capabilities?.resources ? [mcpResourceToolId(server)] : []),
+            ...(catalog.capabilities?.prompts ? [mcpPromptToolId(server)] : []),
+        ]);
     }
 
     private discover(server: string): Promise<MCPDiscovery> {
-        return this.session(server, device => this.driver.ioctl!(device, LLM_IOCTL.MCP_DISCOVER)) as Promise<MCPDiscovery>;
+        return this.session(server, device => this.driver.ioctl!(device, LLM_IOCTL.MCP_DISCOVER, 'tool-profile')) as Promise<MCPDiscovery>;
     }
 
-    private async prepareContent(service: IToolService, id: string): Promise<void> {
+    private prepareContent(service: IToolService, id: string, catalog: MCPDiscovery): void {
         const [kind, encoded] = id.split('__'); const server = decode(encoded);
         const resource = kind === 'mcp_resource';
         if ((resource ? mcpResourceToolId(server) : mcpPromptToolId(server)) !== id) throw new Error(`Invalid MCP capability ID: ${id}`);
-        const catalog = await this.discover(server);
         if (!(resource ? catalog.capabilities?.resources : catalog.capabilities?.prompts)) throw new Error(`MCP capability unavailable: ${id}`);
-        const description = (resource ? 'Read an MCP resource by URI from this authorized server. Available resources: ' : 'Get an MCP prompt with arguments from this authorized server. Available prompts: ')
-            + JSON.stringify(resource ? catalog.resources : catalog.prompts).slice(0, 16000);
-        const parameters = resource ? { type: 'object', properties: { uri: { type: 'string' } }, required: ['uri'], additionalProperties: false }
-            : { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object', additionalProperties: { type: 'string' } } }, required: ['name'], additionalProperties: false };
+        const description = resource
+            ? 'List resources or templates (templates=true) by offset/limit. Read a selected URI with uri. Continue with byteOffset and expectedDigest from the prior digest.'
+            : 'List prompts by offset/limit. Supply name and args to retrieve one prompt.';
+        const paging = { offset: { type: 'integer', minimum: 0 }, limit: { type: 'integer', minimum: 1, maximum: MAX_CATALOG_PAGE } };
+        const parameters = resource ? { type: 'object', properties: { uri: { type: 'string', minLength: 1 }, templates: {type: 'boolean'}, expectedDigest: {type: 'string', pattern: '^[a-f0-9]{64}$'}, byteOffset: {type: 'integer', minimum: 0}, ...paging }, additionalProperties: false }
+            : { type: 'object', properties: { name: { type: 'string' }, args: { type: 'object', additionalProperties: { type: 'string' } }, ...paging }, additionalProperties: false };
         service.registerTool({ id, name: id, description, type: 'mcp', outputEncoding: 'json', sideEffect: 'external', timeoutMs: 30000, enabled: true },
             { type: 'function', function: { name: id, description, parameters } }, async (args, context) => {
                 context.signal?.throwIfAborted();
-                const result = await this.session(server, device => this.driver.ioctl!(device,
-                    resource ? LLM_IOCTL.MCP_READ_RESOURCE : LLM_IOCTL.MCP_GET_PROMPT, { ...args, signal: context.signal }));
-                return JSON.stringify(result);
+                return this.content(server, resource, args, context.signal);
             });
     }
 
+    private async content(server: string, resource: boolean, args: Record<string, unknown>, signal?: AbortSignal) {
+        if (args[resource ? 'uri' : 'name'] === undefined) {
+            const kind = resource ? args.templates ? 'templates' : 'resources' : 'prompts';
+            const {offset = 0, limit = DEFAULT_CATALOG_PAGE} = args;
+            const page = await this.session(server, device => this.driver.ioctl!(device,
+                LLM_IOCTL.MCP_CATALOG_PAGE, {kind, offset, limit, signal}));
+            return JSON.stringify(page);
+        }
+        const command = resource ? LLM_IOCTL.MCP_READ_RESOURCE : LLM_IOCTL.MCP_GET_PROMPT;
+        const result = await this.session(server, device => this.driver.ioctl!(device, command,
+            resource ? {uri: args.uri, signal} : {name: args.name, args: args.args, signal}));
+        return resource ? resourceSlice(result, Number(args.byteOffset ?? 0), args.expectedDigest as string | undefined) : JSON.stringify(result);
+    }
+
     async prepare(service: IToolService, ids: string[]): Promise<void> {
-        for (const id of ids) {
-            if (id.startsWith('mcp_resource__') || id.startsWith('mcp_prompt__')) { await this.prepareContent(service, id); continue; }
-            if (!id.startsWith('mcp__')) continue;
-            const parts = id.split('__');
-            if (parts.length !== 3) throw new Error(`Invalid MCP tool ID: ${id}`);
-            const server = decode(parts[1]); const name = decode(parts[2]);
-            if (mcpToolId(server, name) !== id) throw new Error(`Noncanonical MCP tool ID: ${id}`);
-            const definitions = await this.session(server, device => this.driver.ioctl!(device, LLM_IOCTL.MCP_LIST_TOOLS)) as ToolDefinition[];
-            const definition = definitions.find(tool => (tool.function?.name ?? tool.name) === name);
-            if (!definition) throw new Error(`MCP tool not found: ${id}`);
-            const named = definition.function ? { ...definition, function: { ...definition.function, name: id } } : { ...definition, name: id };
-            service.registerTool({ id, name: id, description: String(definition.function?.description ?? definition.description ?? ''),
+        const selected = ids.filter(id => /^mcp(?:_resource|_prompt)?__/.test(id)).map(parseCapability);
+        const servers = new Set(selected.map(item => item.server));
+        const catalogs = new Map(await Promise.all([...servers].map(async server => {
+            const catalog = await this.discover(server);
+            const tools = new Map(catalog.tools.map(tool => [tool.name, tool]));
+            return [server, {catalog, tools}] as const;
+        })));
+        for (const {id, server, name} of selected) {
+            const {catalog, tools} = catalogs.get(server)!;
+            if (!name) {
+                this.prepareContent(service, id, catalog);
+                continue;
+            }
+            const tool = tools.get(name);
+            if (!tool) throw new Error(`MCP tool not found: ${id}`);
+            const named: ToolDefinition = {type: 'function', function: {name: id, description: tool.description, parameters: tool.inputSchema}};
+            service.registerTool({ id, name: id, description: tool.description ?? '',
                 type: 'mcp', outputEncoding: 'json', sideEffect: 'external', timeoutMs: 30000, enabled: true }, named,
             (args, context) => this.call(server, name, args, context));
         }

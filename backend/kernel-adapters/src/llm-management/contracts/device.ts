@@ -43,6 +43,7 @@ export const LLM_IOCTL = {
     MCP_LIST_TOOLS:   'list-tools',
     /** arg: { tool: string; args: Record<string,any>; timeout?: number } → any */
     MCP_CALL_TOOL:    'call-tool',
+    MCP_CATALOG_PAGE: 'mcp-catalog-page',
     MCP_DISCOVER:     'mcp-discover',
     MCP_READ_RESOURCE: 'mcp-read-resource',
     MCP_GET_PROMPT:    'mcp-get-prompt',

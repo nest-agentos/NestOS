@@ -66,6 +66,8 @@
 | Flow 文件输入与图片 | [文件引用与输入标准](design/resource-references.md)、[图片处理与资产引用](design/flow-image-processing.md) |
 | 扩展与迁移 | [外部功能扩展](design/function-extensions.md)、[NestOS 命名与迁移](nestos-rename.md) |
 
+包级历史实现说明（按需阅读）：[app-core](packages/app-core-notes.md)、[llm-session](packages/llm-session-notes.md)、[app-shell](packages/app-shell-notes.md)、[llm-ui-adapter](packages/llm-ui-adapter-notes.md)、[kernel-adapters](packages/kernel-adapters-notes.md)、[llm-flow](packages/llm-flow-notes.md)、[tools](packages/tools-notes.md)、[node-host](packages/node-host-notes.md)、[http-app](packages/http-app-notes.md)、[app-transport](packages/app-transport-notes.md)。
+
 其他专题保留在 [design/](design/)，分别标明实现、设计目标与验证边界。[feat/](feat/README.md) 只保留当前协议仍引用的历史背景。
 
 ## 维护约定

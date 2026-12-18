@@ -77,6 +77,9 @@ it('limits discovery, rejects forged identities, unsafe paths and other principa
     await expect(call({...ctx,userId:'other'},'fs_list',{path:'/'})).rejects.toThrow();
     const minimal={...ctx,scopes:['session.read']};
     expect(resourceTools(minimal).map(t=>t.name)).not.toContain('fs_delete');
+    const catalog=resourceTools({...minimal,scopes:['session.read','session.archive.propose']});
+    expect(JSON.stringify(catalog)).not.toMatch(/mail|swarms|sender|subject|batchId/);
+    expect(catalog.find(t=>t.name==='fs_archive')?.description).toContain('/sessions/{id}');
     for(const path of ['/mail','/../mail','/sessions/%2e%2e','/sessions//foo','/sessions/other/status.json','/etc'])
         await expect(call(minimal,'fs_list',{path})).rejects.toThrow();
     await expect(call(ctx,'fs_list',{path:'/',userId:'admin'})).rejects.toThrow();

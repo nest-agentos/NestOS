@@ -36,3 +36,24 @@ it('exposes only authorized server capabilities, validates arguments and forward
         expect(close).toHaveBeenCalled();
     } finally { await tools.dispose(); }
 });
+
+it('loads catalog pages lazily and reopens the device even after recent discovery', async () => {
+    const open = vi.fn(async () => 's');
+    const ioctl = vi.fn(async (_context, command, args) => {
+        if (command === LLM_IOCTL.MCP_DISCOVER) return {tools: [], capabilities: {resources: true}};
+        if (command === LLM_IOCTL.MCP_CATALOG_PAGE) return {items: [{uri: 'test://r'}], offset: args.offset};
+        throw new Error('unexpected command');
+    });
+    const adapter = new MCPToolAdapter({open, close: async () => {}, ioctl} as never);
+    const service = new ToolDeviceDriver([]); await service.init();
+    try {
+        const [toolId] = await adapter.resolveProfiles(['srv']);
+        await adapter.prepare(service, [toolId]);
+        expect(ioctl.mock.calls.every(call => call[2] === 'tool-profile')).toBe(true);
+        const page = await service.invoke({toolId, args: {offset: 100, limit: 50}});
+        expect(JSON.parse(page.output as string)).toEqual({items: [{uri:'test://r'}], offset:100});
+        expect(ioctl.mock.calls.at(-1)?.[2]).toMatchObject({offset:100,limit:50,kind:'resources'});
+        open.mockRejectedValueOnce(new Error('MCP_CONNECTION_CHANGED'));
+        expect((await service.invoke({toolId, args:{}})).success).toBe(false);
+    } finally { await service.dispose(); }
+});

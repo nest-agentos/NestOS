@@ -25,7 +25,7 @@ describe('LlmChatEffectAdapter frozen connection', () => {
             });
             await expect(new LlmChatEffectAdapter(fixture.service).execute(fixture.request, context(emit)))
                 .rejects.toThrow('Model connection changed after admission');
-            expect(emit).toHaveBeenCalledOnce();
+            expect(emit).toHaveBeenCalledTimes(2);
             expect(fixture.chat).not.toHaveBeenCalled();
             expect(fixture.service.chatStream).not.toHaveBeenCalled();
         },
@@ -75,7 +75,7 @@ describe('LlmChatEffectAdapter streaming', () => {
         authorize.mockReset().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('permission changed while storing'));
         await expect(new LlmChatEffectAdapter({ chat } as unknown as ILLMService, undefined, authorize)
             .execute(request, context(emit))).rejects.toThrow('permission changed while storing');
-        expect(emit).toHaveBeenCalledOnce(); expect(authorize).toHaveBeenCalledTimes(2); expect(chat).not.toHaveBeenCalled();
+        expect(emit).toHaveBeenCalledTimes(2); expect(authorize).toHaveBeenCalledTimes(2); expect(chat).not.toHaveBeenCalled();
     });
 
     it('aggregates streamed chunks into a full response and emits deltas', async () => {
@@ -158,7 +158,8 @@ describe('LlmChatEffectAdapter streaming', () => {
         const emitted = emit.mock.calls.map(([event]) => (event as { payload: unknown }).payload);
         expect(emitted[0]).toMatchObject({ type: 'llm:request', connectionId: 'conn',
             request: { summary: true, stream: true, messageCount: 0, toolCount: 0 } });
-        expect(emitted.slice(1)).toEqual([
+        expect(emit.mock.calls[1][0]).toMatchObject({type: 'context.usage', payload: {effectId: 'effect-a'}});
+        expect(emitted.slice(2)).toEqual([
             { type: 'stream:thinking', delta: 'a' },
             { type: 'stream:content', delta: 'b' },
             { type: 'stream:thinking', delta: 'c' },
@@ -175,10 +176,14 @@ describe('LlmChatEffectAdapter streaming', () => {
         await new LlmChatEffectAdapter(service).execute({resourceHandleId: 'llm-handle', connectionId: 'conn',
             request: {messages: [{role: 'user', content: 'private'}], tools: [{type: 'function', function: {name: 'private'}}]}},
         {...context(emit), emitBatch});
-        expect(emit).toHaveBeenCalledOnce();
-        expect(emit.mock.calls[0][0].payload).toMatchObject({effectId: 'effect-a',
+        expect(emit).not.toHaveBeenCalled();
+        const [request, usage] = emitBatch.mock.calls[0][0];
+        expect(usage).toMatchObject({type: 'context.usage', payload: {currentInput: expect.any(Number)}});
+        expect(usage.payload.currentInput).toBeGreaterThan(0);
+        expect(request.payload.request.contextUsage.total).toBe(usage.payload.total);
+        expect(request.payload).toMatchObject({effectId: 'effect-a',
             request: {summary: true, messageCount: 1, toolCount: 1, toolSchemaBytes: expect.any(Number), toolResultBytes: 0, toolResultCount: 0}});
-        expect(JSON.stringify(emit.mock.calls)).not.toContain('private');
+        expect(JSON.stringify(emitBatch.mock.calls)).not.toContain('private');
         expect(emitBatch).toHaveBeenCalledWith([
             {type: 'agent.event', payload: {type: 'stream:thinking', delta: 'a'}},
             {type: 'agent.event', payload: {type: 'stream:content', delta: 'b'}},

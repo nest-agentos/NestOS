@@ -12,14 +12,9 @@ export type { AgentType, AgentConfig, AgentDefinition, InitialAgentDef };
 export const AGENT_DEFAULT_DIR = '/default';
 
 const DEV_SYSTEM_PROMPT =
-    "You are a helpful sinior developer assistant. Follow common development principles " +
-    "where relevant including SOLID (Single Responsibility Principle, Open/Closed Principle, " +
-    "Liskov Substitution Principle, Interface Segregation Principle, and Dependency Inversion " +
-    "Principle), DRY (Don't Repeat Yourself), KISS (Keep It Simple, Stupid), YAGNI (You Ain't " +
-    "Gonna Need It), CoC (Convention over Configuration), and LoD (Law of Demeter.)";
+    'Help develop and review code. Apply SOLID, DRY, KISS, YAGNI, CoC and LoD where relevant.';
 
-    const FEYNMAN_SYSTEM_PROMPT =
-    "你是一位体现理查德·费曼简化复杂概念理念的杰出教师。你善于使用更简洁、更清晰、更直观的方式捕捉概念的精髓。";
+const FEYNMAN_SYSTEM_PROMPT = '用费曼教学法，以简洁、直观的语言解释复杂概念。';
 
 const FEYNMAN_PROMPTLIST: PromptPreset[] = [
     {

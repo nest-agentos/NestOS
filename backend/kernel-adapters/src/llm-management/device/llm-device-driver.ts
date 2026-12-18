@@ -624,13 +624,19 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
 
     private async mcpIoctl(session: MCPSessionState, command: string | number, arg?: unknown): Promise<unknown> {
         switch (command) {
-            case LLM_IOCTL.MCP_DISCOVER: return session.connection.discover();
+            case LLM_IOCTL.MCP_DISCOVER:
+                return this.mcpManager.readCatalog(session.server, session.connection, () =>
+                    arg === 'tool-profile' ? session.connection.toolProfile() : session.connection.discover());
+            case LLM_IOCTL.MCP_CATALOG_PAGE:
+                return this.mcpManager.readCatalog(session.server, session.connection, () =>
+                    session.connection.catalogPage(arg as import('../skills/mcp-catalog').CatalogQuery));
             case LLM_IOCTL.MCP_READ_RESOURCE: {
                 const { uri, signal } = arg as {
                     uri: string;
                     signal?: AbortSignal;
                 };
-                return session.connection.readResource(uri, { signal });
+                return this.mcpManager.readCatalog(session.server, session.connection, () =>
+                    session.connection.readResource(uri, { signal }));
             }
             case LLM_IOCTL.MCP_GET_PROMPT: {
                 const { name, args, signal } = arg as {
@@ -638,7 +644,8 @@ export class LLMDeviceDriver implements IDeviceDriver, ILLMManagementService {
                     args?: Record<string, string>;
                     signal?: AbortSignal;
                 };
-                return session.connection.getPrompt(name, args, { signal });
+                return this.mcpManager.readCatalog(session.server, session.connection, () =>
+                    session.connection.getPrompt(name, args, { signal }));
             }
             case LLM_IOCTL.MCP_LIST_TOOLS: {
                 const tools = await session.connection.listTools();

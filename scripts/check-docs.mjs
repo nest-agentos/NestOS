@@ -40,7 +40,7 @@ function collectDocs() {
     for (const name of readdirSync(join(ROOT, 'doc'))) {
         if (name.endsWith('.md') && statSync(join(ROOT, 'doc', name)).isFile()) docs.push(`doc/${name}`);
     }
-    for (const folder of ['doc/design', 'doc/review']) {
+    for (const folder of ['doc/design', 'doc/review', 'doc/packages']) {
         for (const name of readdirSync(join(ROOT, folder))) {
             if (name.endsWith('.md')) docs.push(`${folder}/${name}`);
         }

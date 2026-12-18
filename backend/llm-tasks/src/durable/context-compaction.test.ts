@@ -256,7 +256,7 @@ describe('durable context compaction', () => {
             if (effect?.type !== 'effect') throw new Error('LLM effect missing');
             const request = effect.effect.request as unknown as { request: { messages: ChatMessage[] } };
             expect(request.request.messages.filter(message => message.role === 'system')).toEqual([
-                { role: 'system', content: 'Skill review — critical rules:\nKeep access checks.' },
+                { role: 'system', tags: ['context-skill-policy'], content: 'Skill review — critical rules:\nKeep access checks.' },
             ]);
             new ProviderMessageAdapter().validate(request.request.messages);
         }

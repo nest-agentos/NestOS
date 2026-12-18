@@ -113,6 +113,8 @@ export interface FlowInteraction {
 }
 
 export interface RoundResult {
+    /** Last dispatch only. Excluded from model history and token billing. */
+    contextUsage?: import('@nestos/llm-context').ContextUsage;
     /** Display projection only; never appended to model history. */
     flowInteractions?: FlowInteraction[];
     assistantBlocks: Array<{

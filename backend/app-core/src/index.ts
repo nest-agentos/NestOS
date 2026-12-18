@@ -174,6 +174,6 @@ export {projectWorkflowInputs} from '@nestos/llm-swarm';
 
 export {criticalBlockerActions} from '@nestos/llm-swarm';
 export {checkResourceSession, checkResourceGrant, invokeResource} from './resource-gateway/gateway';
-export {resourceTools, rootList as resourceRoots} from './resource-gateway/catalog';
+export {resourceTools, resourceTemplates, rootList as resourceRoots} from './resource-gateway/catalog';
 export {operationKey as resourceOperationKey} from './resource-gateway/state';
 export type {ResourceContext, ResourceDelegation} from './resource-gateway/contracts';

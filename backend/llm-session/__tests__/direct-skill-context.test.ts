@@ -68,10 +68,10 @@ it.each([{withMemory:false,limit:3},{withMemory:true,limit:3},{withMemory:false,
             tools: [{ toolId: 'inspect', definition: { name: 'inspect' }, external: true }] }]);
         expect((tasks[0].input as any).messages).toEqual([
             { role: 'system', content: 'Agent identity' },
-            { role: 'system', content: 'Project rules from AGENT.md' },
-            { role: 'system', content: 'Loaded skill rules' },
-            ...(withMemory ? [{ role: 'system', content: 'Available skill metadata' }] : []),
-            { role: 'system', content: 'Review changes.\n\nSkill review — critical rules:\nPreserve access checks.' },
+            { role: 'system', tags: ['context-project'], content: 'Project rules from AGENT.md' },
+            { role: 'system', tags: ['context-skill'], content: 'Loaded skill rules' },
+            ...(withMemory ? [{ role: 'system', tags: ['context-skill-index'], content: 'Available skill metadata' }] : []),
+            { role: 'system', tags: ['context-skill'], content: 'Review changes.\n\nSkill review — critical rules:\nPreserve access checks.' },
             ...(withMemory ? [{ role: 'user', tags: ['context-reference'], content: 'Memory (agent-memory/entry):\nRemember project constraints.' }] : []),
             { role: 'user', content: 'Please review' },
         ]);

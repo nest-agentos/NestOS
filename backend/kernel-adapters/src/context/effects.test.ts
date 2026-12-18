@@ -1,3 +1,4 @@
+import {LlmChatEffectAdapter} from '../effects/llm-chat-effect';
 import { describe, expect, it, vi } from 'vitest';
 import { createContextContentStore, createContextService } from '@nestos/llm-context';
 import type { EffectExecutionContext } from '@nestos/durable-kernel';
@@ -107,4 +108,18 @@ describe('durable context effects', () => {
         f.blobs.set(ref.id, 'tampered content');
         await expect(effect.execute({...request, args: {ref}}, context)).rejects.toThrow('missing or corrupt');
     });
+});
+
+it('counts the prepared v2 window and skill policies at dispatch', async () => {
+    const {service, context} = fixture();
+    const prepared = await service.prepare({contextId:'t',operationId:'p',request:{stream:false},
+        messages:[{role:'system',content:'policy'}, {role:'system',content:'private',tags:['context-skill-policy']},
+            {role:'user',content:'objective'}]});
+    const emit = vi.fn();
+    const llm = new LlmChatEffectAdapter({chat: async () => ({choices:[]})} as never);
+    const effect = new ContextLlmEffect(async () => service, llm);
+    await effect.execute({cursor:prepared.cursor, resourceHandleId:'llm', connectionId:'c'}, {...context,emit});
+    const usage = emit.mock.calls.find(([event]) => event.type === 'context.usage')![0].payload;
+    for (const key of ['systemPrompt','skills','currentInput','remainingTokens']) expect(usage[key]).toBeGreaterThan(0);
+    expect(JSON.stringify(usage)).not.toContain('private');
 });

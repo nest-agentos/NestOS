@@ -7,6 +7,7 @@ export * from './window/compact-messages';
 export { sha256Hex as contextDigest } from './content/digest';
 export { sha256Bytes, sha256Hex, sha256HexSync, type DigestInput } from './content/digest';
 export type * from './domain/durable';
+export { measureContextUsage, type ContextUsage } from './window/usage';
 export { createContextEngine, ContextError, estimateRequestTokens, measureContext } from './window/engine';
 export { createContextContentStore, contextKey, type ImmutableContentPort } from './content/store';
 export { createContextService } from './application/service';

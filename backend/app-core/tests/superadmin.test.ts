@@ -704,6 +704,8 @@ describe('SuperadminService core workflows & security boundaries', () => {
         const unsubscribe = f.service.onChange(changes);
         const policy = await f.service.conversationContext(draft.sessionId);
         expect(policy?.hostInstructions).toContain('read that session once');
+        expect(policy?.hostInstructions).not.toContain('superadmin_propose_swarm');
+        expect(policy?.hostInstructions).not.toContain('NebulaAI');
         expect(policy?.managedToolIds).toContain('superadmin_list_resources');
         expect(policy?.managedToolIds).not.toContain('superadmin_propose_action');
 

@@ -9,15 +9,31 @@ it('runs the host bridge through SDK latest protocol discovery, capability disco
     const child = spawn(process.execPath, [fileURLToPath(new URL('./fixtures/mcp-capabilities.mjs', import.meta.url))], { stdio: ['pipe', 'pipe', 'pipe'] });
     let stderr = ''; child.stderr.on('data', chunk => { stderr += chunk; });
     child.stdin.on('error', () => {});
+    const methods: string[] = [];
     const lines: string[] = []; const input = createInterface({ input: child.stdout }); input.on('line', line => lines.push(line));
     const closed = new Promise<void>(resolve => child.on('close', () => resolve()));
     const stop = vi.fn(async () => { child.kill(); await closed; });
-    const stdioTransport = createMCPStdioTransportFactory({ start: async () => 'native', send: (_id, line) => new Promise<void>((resolve, reject) => { child.stdin.write(line + '\n', error => error ? reject(error) : resolve()); }),
+    const stdioTransport = createMCPStdioTransportFactory({ start: async () => 'native', send: (_id, line) => new Promise<void>((resolve, reject) => { methods.push(JSON.parse(line).method); child.stdin.write(line + '\n', error => error ? reject(error) : resolve()); }),
         poll: async () => ({ lines: lines.splice(0), exited: child.exitCode !== null, ...(child.exitCode !== null ? { error: stderr } : {}) }), stop });
     vi.stubGlobal('window', {});
     const client = new MCPServerConnection({ name: 'test', transport: 'stdio', command: 'node' }, { stdioTransport });
     try {
-        await client.connect(); const catalog = await client.discover();
+        await client.connect();
+        const [startup] = await Promise.all([client.discover(true), client.toolProfile()]);
+        expect(startup.capabilities?.resources).toBe(true);
+        expect(methods.filter(method => method === 'tools/list')).toHaveLength(1);
+        await client.toolProfile();
+        expect(methods.filter(method => method === 'tools/list')).toHaveLength(2);
+        expect(methods).not.toContain('resources/list');
+        expect(methods).not.toContain('prompts/list');
+        const page = {kind:'resources' as const, offset:0, limit:20};
+        expect(await client.catalogPage(page)).toMatchObject({nextOffset:1,items:[{uri:'test://first'}]});
+        expect(methods.filter(method => method === 'resources/list')).toHaveLength(1);
+        expect(await client.catalogPage({...page,offset:1})).toMatchObject({total:2,items:[{uri:'test://second'}]});
+        expect(methods.filter(method => method === 'resources/list')).toHaveLength(2);
+        expect(await client.catalogPage({...page,kind:'templates'})).toMatchObject({items:[{uriTemplate:'test://logs/{id}'}]});
+        expect(methods).not.toContain('resources/read');
+        const catalog = await client.discover();
         expect(catalog).toMatchObject({ protocolVersion: '2026-07-28', capabilities: { tools: true, resources: true, prompts: true },
             resources: [{ uri: 'test://first' }, { uri: 'test://second' }], prompts: [{ name: 'review' }] });
         expect(await client.readResource('test://first')).toMatchObject({ contents: [{ text: 'RESOURCE_CONTENT' }] });

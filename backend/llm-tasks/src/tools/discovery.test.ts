@@ -102,3 +102,11 @@ it('preserves case for explicit selection and keeps a requested group above the 
     expect(estimateRequestTokens({tools: projected(next)})).toBeGreaterThan(3200);
     expect(estimateRequestTokens({tools: projected(next)})).toBeLessThanOrEqual(8192);
 });
+
+it('defers even small MCP schemas above ten authorized tools', () => {
+    const names = Array.from({length:11}, (_, i) => 'mcp__srv__t'+i);
+    const initial = start({tools:names.map(name => definition(name)),allowedToolIds:names,externalToolIds:names});
+    expect(projected(initial).map(t => t.function?.name)).toEqual(['ToolSearch']);
+    const loaded = reply(initial,'ToolSearch',{query:'select:'+names[2]});
+    expect(projected(loaded).map(t => t.function?.name)).toEqual(['ToolSearch',names[2]]);
+});

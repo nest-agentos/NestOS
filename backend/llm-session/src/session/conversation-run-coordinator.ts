@@ -35,6 +35,7 @@ export interface ConversationExecution extends ConversationContextInput {
     task: ExecutionTask;
     state: SessionState;
     rootNodeId: string;
+    contextUsage?: RoundResult['contextUsage'];
     finalize(): Promise<void>;
 }
 
@@ -304,6 +305,15 @@ export class ConversationRunCoordinator {
         const sessionId = execution.task.sessionId;
         const rootNodeId = execution.rootNodeId;
 
+        if (event.type === 'llm:request' && event.request && 'summary' in event.request && 'contextUsage' in event.request) {
+            const usage = event.request.contextUsage as RoundResult['contextUsage'];
+            if (usage && Number.isSafeInteger(usage.total)) {
+                execution.contextUsage = usage;
+                const metaInfo = {contextUsage: usage};
+                execution.state.updateNodeMeta(rootNodeId, metaInfo);
+                this.options.eventBus.emitSession(sessionId, {type: 'message:updated', payload: {messageId: rootNodeId, metaInfo}});
+            }
+        }
         this.forwardStreamEvent(event, execution, streamedOutput);
         if (this.forwardCitationEvent(event, sessionId, rootNodeId)) return;
         this.forwardToolEvent(event, execution, toolCalls);
@@ -396,7 +406,8 @@ export class ConversationRunCoordinator {
         await execution.log.setAssistantInRound(execution.roundId, {
             assistantMessages: [output.message],
             ...(execution.config.type === 'flow' ? {} : {agentId: execution.config.id}),
-            result: { ...roundResult(output, toolCalls), ...(streamedOutput.history ? { flowInteractions: streamedOutput.history.interactions } : {}) },
+            result: { ...roundResult(output, toolCalls), ...(execution.contextUsage && {contextUsage: execution.contextUsage}),
+                ...(streamedOutput.history ? { flowInteractions: streamedOutput.history.interactions } : {}) },
         });
         projectOutput(this.options.eventBus, execution, output, streamedOutput.output);
     }

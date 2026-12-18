@@ -65,7 +65,7 @@ it('assembles real scoped history and host rules without creating a Round, Task,
     const prepared = await prepareDirectConversationRun(input(), configured), serialized = JSON.parse(JSON.stringify(prepared));
     expect(prepared.context).toMatchObject({branchRef: 'main', branchHead: 'selected', agent: {id: 'reviewer', version: '1'}});
     const messages = (prepared.definition.task.input as {messages: unknown[]}).messages;
-    expect(messages).toEqual([{role: 'system', content: 'Agent rules'}, {role: 'system', content: 'Project rules'},
+    expect(messages).toEqual([{role: 'system', content: 'Agent rules'}, {role: 'system', tags: ['context-project'], content: 'Project rules'},
         {role: 'user', content: 'Selected question'}, {role: 'assistant', content: 'Reply Selected question'}, {role: 'user', content: 'Current request'}]);
     expect(prepared.context.digest).toBe(sha256HexSync(JSON.stringify(messages)));
     expect(serialized.definition).toEqual(JSON.parse(JSON.stringify(prepared.definition)));

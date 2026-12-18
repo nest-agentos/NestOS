@@ -441,6 +441,7 @@ function assistantProjection(
     if (assistantMsg) {
         return {
             content: typeof assistantMsg.content === 'string' ? assistantMsg.content : JSON.stringify(assistantMsg.content),
+            ...(round.result?.contextUsage && {contextUsage: round.result.contextUsage}),
             thinking: (assistantMsg as { thinking?: string }).thinking,
             status,
             persistedNodeId: roundId,

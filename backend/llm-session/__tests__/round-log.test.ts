@@ -7,6 +7,7 @@
 //   - Children reverse index + fold caching + soft-delete filtering
 //   - Event emission: round:appended, round:updated, round:deleted
 
+import {measureContextUsage} from '@nestos/llm-context';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { ISessionRepository, FSNode } from '../src/persistence/types';
 import type { RoundManifest, PersistedRound, RoundProjection } from '../src/persistence/round-types';
@@ -698,6 +699,18 @@ describe('RoundLog', () => {
 // ── Tool invocation projection ─────────────────────────────────────────────
 
 describe('roundToProjection (tool calls)', () => {
+    it('restores the last request counters without copying them into history', () => {
+        const contextUsage = measureContextUsage({messages:[{role:'user',content:'Q1'}]});
+        const round = makeRound({messages:[...makeUserPayload('Q1'),...makeAssistantPayload('A1')],
+            result:{contextUsage,assistantBlocks:[{type:'text',content:'A1'}],usage:{total_tokens:10}}});
+        const state = new SessionState('session');
+        state.loadFromProjection(roundToProjection(JSON.parse(JSON.stringify(round)), 'r1'));
+        const assistant = state.getSessions().find(group => group.role === 'assistant');
+        expect(assistant?.executionRoot?.data.metaInfo?.contextUsage).toEqual(contextUsage);
+        expect(assistant?.content).toBe('A1');
+        expect(JSON.stringify(round.output)).not.toContain('contextUsage');
+    });
+
     it('projects persisted tool_use blocks and tool results', () => {
         const round = makeRound({
             messages: [...makeUserPayload('Q1'), ...makeAssistantPayload('A1')],

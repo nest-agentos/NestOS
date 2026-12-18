@@ -25,7 +25,7 @@ export function nativeWorkPlanning(options:NativeWorkspaceOptions,prepare:NonNul
         const workspace=await journal.get<Workspace>('development-workspace:'+input.id);
         requireValue(workspace,'SESSION_CHANNEL_WORKSPACE_REQUIRED');
         await watch(input.id,workspace.projectId);
-        return {target:prepared.target,contextRef:{scopeId:input.id,section:'planning-input'},instruction:'Current stage: active planning. Read `decision.md` via `session_context` and execute its main instructions and references. Lifecycle sections such as postload apply only when explicitly requested in a later lifecycle call. Finish through the planning report protocol.'};
+        return {target:prepared.target,contextRef:{scopeId:input.id,section:'planning-input'},instruction:'Planning only. Read `decision.md` via `session_context`, follow its references and report the plan. Skip postload until explicitly requested.'};
     };
     async function watch(id:string,projectId:string) {
         await watches.ensure(id,async()=>{

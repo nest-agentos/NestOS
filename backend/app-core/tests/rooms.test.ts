@@ -8,7 +8,7 @@ import {RoomStore} from '../src/rooms/store';
 import {RoomExecution} from '../src/rooms/execution';
 import {roomExecutionSession} from '../src/rooms/execution-session';
 import {roomSummaries} from '../src/rooms/summaries';
-import {discussionTranscript, modelSpeech, readReply, roomContext, roomSynthesisContext} from '../src/rooms/rules';
+import {discussionTranscript, modelSpeech, readReply, roomContext, roomSynthesisContext, turnPrompt} from '../src/rooms/rules';
 import {Kernel} from '@nestos/durable-kernel';
 import {SessionDirectoryStorageResolver} from '@nestos/llm-session';
 import {DurableChatProgram} from '@nestos/llm-tasks';
@@ -374,6 +374,16 @@ it('executes explicit multi-mention model members concurrently and publishes in 
         expect(result.usedTokens).toBe(100);
         expect(chat).toHaveBeenCalledTimes(2);
     } finally {releaseAlpha(); await close();}
+});
+
+it('does not invite a moderator to end a turn-limit-only discussion', () => {
+    const chair = {...members[0], role: 'moderator' as const};
+    const room = {settings: {...settings, members: [chair, members[1]], speakingMode: 'moderator',
+        conclusionPolicy: 'turn-limit-only'}, messages: [], artifacts: []} as RoomView;
+    const {system} = turnPrompt(room, chair);
+    expect(system).toContain('next: "@alias"');
+    expect(system).toContain('Do not use done: true.');
+    expect(system.match(/done: true/g)).toHaveLength(1);
 });
 
 it('enforces moderator routing and ignores legacy member limits on stored rooms', async () => {

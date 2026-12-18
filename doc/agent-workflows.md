@@ -1,6 +1,6 @@
 # 开发与验收规则
 
-根目录 [AGENTS.md](../AGENTS.md) 负责按任务指引到相应章节。这里保留实现、运行和验收的详细约束。
+通用约定见 [AGENTS.md](../AGENTS.md)。按任务查阅下列章节。
 
 ## 命令索引
 
@@ -14,8 +14,7 @@
 | 临时进程 | `pnpm temp:run --scope <operation-id> -- <command>` | 在同一有界作用域运行预览与验收。查阅[临时验收进程](#临时验收进程) |
 
 ## 开发原则
-SOLID / DRY / KISS / YAGNI / CoC / LoD — 函数≤30行，圈复杂度≤10
-- avoid unneccesary secondary labels and descriptions. let the layout do the explain.
+
 - 浏览器可达代码使用内部 ID 工具：应用层使用 `@nestos/common.randomUUID()`，独立包使用包内兼容工具；Session 内部沿用 `ulid`。禁止直接调用 `crypto.randomUUID()`（包括可选调用，它仍可能抛错）。`pnpm uuid:check` 已加入架构检查；Node 专用 `node:crypto` 不受此限制。
 
 - 非通用业务通过独立的外部 Tool 包与 Flow 定义接入；新增核心代码只提供通用机制，不内置具体业务的字段、提示词、模板、打包实现或按工具名分支。
@@ -119,12 +118,13 @@ pnpm --filter @nestos/<pkg> typecheck
 
 ## UI 约定
 
+- 优先用布局表达层级，避免重复标签与说明。
 - 问题处理与操作界面应就近展示具体诊断、可执行的手工操作和相关会话链接，让用户可以手工处理，也可以与 LLM 一起处理。会话入口不能埋在长摘要或无关详情中；优先使用真实绑定及可点击链接，不用内部 ID 代替名称，不因渲染或读取而创建会话；尚无可用会话时展示具体原因及已有恢复操作。
 - 手工处理与用户、LLM 在会话中的协作处理复用同一执行与回执链路，保留稳定 operationId、来源与目标版本、授权范围及确认要求。会话报告完成后由宿主核验实际结果再更新任务状态；聊天文本不能直接标记成功或触发资源清理。合并、发布、验收与清理分别展示各自结果和下一步入口。
 - **技术栈**: 原生 DOM + 模板字符串 + `addEventListener` 委托绑定
-- **CSS**: BEM 命名 (`llm-input__xxx`), 变量在 `llm-ui-adapter/src/styles/variables.css`
+- **CSS**: BEM 命名 (`llm-input__xxx`), 变量在 `ui/llm-ui-adapter/src/styles/variables.css`
 - **图标**: 从 `@nestos/common` import (`ENTITY_ICONS`, `ACTION_ICONS` 等), 禁止硬编码 emoji
-- **i18n**: `t('domain.section.item')`, key 在 `common/src/i18n/zh-CN.ts` 先加 → `en.ts` 同步
+- **i18n**: `t('domain.section.item')`, key 在 `shared/common/src/i18n/zh-CN.ts` 先加 → `en.ts` 同步
 
 ## UUID 与稳定身份
 
@@ -142,6 +142,12 @@ LLMProvider (云厂商) → LLMConnection (tier→model) → AgentDefinition (sy
 - Provider 实现: `https://github.com/nest-agentos/driver-llm/blob/main/src/providers/`
 - 联网搜索: `resolveWebSearchStrategy` → `WebSearchMode`（详见 [联网搜索](web-search.md)）
 - 详见 [架构设计](architecture.md)
+
+### 模型提示词来源
+
+- [Session](../backend/llm-session/src/session/conversation-context.ts) 仅在直接 Agent 模式前置[默认执行策略](../backend/app-core/src/resources/agents/direct-agent.json)。Chat 仍可带 Agent 配置、宿主指令、项目和技能上下文。
+- [Swarm](../backend/app-core/src/rooms/rules.ts) 每轮组合成员职责、房间规则和发言协议。管理会话的演示参数随[蜂群工具](../backend/app-core/src/superadmin/tools.ts)提供。
+- [Kanban](../backend/app-core/src/presets/kanban-development.ts) 按阶段引导读取冻结的[开发模板](../backend/kanban-development/src/prompts/development.json)。[默认配置升级](../backend/app-core/src/presets/kanban-global-configuration.ts)保留用户改写，重试沿用已冻结内容。
 
 ## 项目身份约定
 

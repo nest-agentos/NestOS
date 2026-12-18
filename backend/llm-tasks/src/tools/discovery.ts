@@ -11,6 +11,7 @@ export interface Discovery {
 }
 
 const MAX_SCHEMA_BYTES = 8192;
+const isMcp = (tool: ToolDefinition) => /^mcp(?:_resource|_prompt)?__/.test(nameOf(tool));
 const KEEP_EXCHANGES = 3;
 const nameOf = (tool: ToolDefinition) => tool.function?.name ?? tool.name ?? '';
 const cost = (tools: ToolDefinition[]) => estimateRequestTokens({ tools });
@@ -69,7 +70,7 @@ function prioritized(state: State, tools: ToolDefinition[]) {
     const requested = recent.map(item => byName.get(item.name)!);
     for (const item of recent) byName.delete(item.name);
     const external = new Set(state.input.externalToolIds);
-    const common = [...byName.values()].filter(tool => !external.has(nameOf(tool))).slice(0, 6);
+    const common = [...byName.values()].filter(tool => !isMcp(tool) && !external.has(nameOf(tool))).slice(0, 6);
     return {recent, requested, common};
 }
 
@@ -106,7 +107,7 @@ function fits(tools: ToolDefinition[], limit: number) {
 export function projectTools(state: State, definitions: ToolDefinition[]) {
     if (!state.discovery || !state.input.allowedToolIds || !state.capabilities?.toolHandleId) return definitions;
     const tools = catalog(state, definitions);
-    if (fits(tools, budget(state)) || tools.every(tool => pinned(state, tool))) {
+    if ((tools.filter(isMcp).length <= 10 && fits(tools, budget(state))) || tools.every(tool => pinned(state, tool))) {
         state.discovery = {recent: [], visible: []};
         return tools;
     }

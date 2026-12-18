@@ -9,6 +9,7 @@ createInterface({ input: process.stdin }).on('line', line => {
     switch (request.method) {
         case 'server/discover': result = { supportedVersions: ['2026-07-28'], capabilities: { tools: {}, resources: {}, prompts: {} }, _meta: { 'io.modelcontextprotocol/serverInfo': { name: 'capabilities', version: '2' } } }; break;
         case 'tools/list': result = { tools: [{ name: 'lookup', inputSchema: { type: 'object' } }] }; break;
+        case 'resources/templates/list': result = {resourceTemplates: [{name: 'Log', uriTemplate: 'test://logs/{id}'}]}; break;
         case 'resources/list': result = { resources: [{ name: request.params.cursor ? 'Second' : 'First', uri: request.params.cursor ? 'test://second' : 'test://first' }], ...(!request.params.cursor ? { nextCursor: 'next' } : {}) }; break;
         case 'prompts/list': result = { prompts: [{ name: 'review', arguments: [{ name: 'subject', required: true }] }] }; break;
         case 'resources/read': result = { contents: [{ uri: request.params.uri, text: 'RESOURCE_CONTENT' }] }; break;

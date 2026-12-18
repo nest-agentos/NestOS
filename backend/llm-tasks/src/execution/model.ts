@@ -13,9 +13,12 @@ export function requestModel<O>(state: State, tools?: ToolDefinition[], chat = f
         message: `Agent exchange budget exhausted (${state.exchanges}/${limit}); increase maxExchanges for tool follow-ups or output repair`,
         code: 'BUDGET_EXHAUSTED' } } };
     state.exchanges++;
+    const before = state.messages.length;
     if (!state.context) state.messages = compactMessages(state.messages, state.input.contextCompaction);
     const id = chat && state.exchanges === 1 ? undefined : 'llm-exchange-' + state.exchanges;
     const action = llmEffect(state.input, withSkills(state), state.capabilities!.llmHandleId, tools, id);
+    if (!state.context && before > state.messages.length)
+        Object.assign(action.effect.request, {removedMessages: before - state.messages.length});
     state.modelEffectId = action.effect.id;
     state.phase = 'llm';
     if (state.context) return prepare(state, action.effect);
@@ -29,7 +32,7 @@ function withSkills(state: State): ChatMessage[] {
     for (const skill of state.skillContexts) {
         if (!skill.compactInstructions.trim()) continue;
         messages.push({ role: 'system', content: `Skill ${skill.skillId} — critical rules:\n${skill.compactInstructions}`,
-            ...(state.context && { tags: ['context-skill-policy'] }) });
+            tags: ['context-skill-policy'] });
     }
     return messages.concat(state.messages);
 }

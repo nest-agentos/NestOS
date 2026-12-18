@@ -20,7 +20,7 @@ const batchRef = {batchId,sourceOperationId:operationId};
 const analysis = ['analysis.run'], deletion = Object.values(actionScope);
 const archiving = ['mail.archive.propose','session.archive.propose','swarm.archive.propose'];
 const proposals = [...deletion,...archiving];
-const archivePaths = 'Use /mail/collections/{collectionId}, /sessions/{id} or /swarms/{id}.json. Requires human confirmation.';
+const archiveTargets = ['/mail/collections/{collectionId}','/sessions/{id}','/swarms/{id}.json'];
 const tools = [
     tool('fs_list','List authorized projections. Start at /. List /mail only for requested account discovery. On /sessions and /swarms use view for active, archived or all.',page,['path']),
     tool('fs_stat','Inspect projected metadata.',{path},['path']),
@@ -41,8 +41,8 @@ const tools = [
     tool('operation_status','Use exactly one of batchId, sourceOperationId (original session_batch or proposal operationId), or requestId for a proposal.',
         {...batchRef,requestId},[],[...analysis,...proposals]),
     tool('operation_cancel','Stop an active analysis by batchId or original sourceOperationId.',batchRef,[],analysis),
-    tool('fs_archive','Propose archiving. '+archivePaths,{path,operationId},['path','operationId'],archiving),
-    tool('fs_restore','Propose restoring an archived item. '+archivePaths,{path,operationId},['path','operationId'],archiving),
+    tool('fs_archive','Propose archiving.',{path,operationId},['path','operationId'],archiving),
+    tool('fs_restore','Propose restoring.',{path,operationId},['path','operationId'],archiving),
     tool('fs_delete','Request human confirmation. gmail_trash moves to Trash. local_delete permanently removes local mail.',
         {operationId,collectionId,action:{type:'string',enum:Object.keys(actionScope)}},
         ['operationId','collectionId','action'],deletion),
@@ -54,13 +54,60 @@ function visible(context:ResourceContext, entry:typeof tools[number]) {
     if (entry.scopes===analysis && !context.scopes.some(s=>s==='mail.read'||s==='files.read')) return false;
     try {context.require('tools.use',entry.name); return true;} catch {return false;}
 }
+type Definition = Omit<typeof tools[number], 'scopes'>;
+function projected(definition:Definition, description:string, properties=definition.inputSchema.properties) {
+    return {...definition,description,inputSchema:{...definition.inputSchema,properties}};
+}
+function specialize(context:ResourceContext, definition:Definition) {
+    const has = (scope:string) => context.scopes.includes(scope);
+    switch (definition.name) {
+        case 'fs_list':
+            return projected(definition,'List authorized roots at /. Available: '+rootList(context).join(', ')+'.');
+        case 'fs_query':
+            return has('mail.list') ? definition : projected(definition,'Query a projected directory.',{...page,operationId});
+        case 'fs_read':
+            return has('mail.read') && context.disclosure!=='metadata' ? definition : projected(definition,'Read a projected resource.');
+        case 'collection_create':
+            if (!has('mail.list')) return projected(definition,'Freeze files under /files.',{operationId,path,limit:page.limit});
+            return has('files.read') ? definition : projected(definition,'Freeze a filtered /mail selection.');
+        default: return operationDefinition(definition,has);
+    }
+}
+function operationDefinition(definition:Definition, has:(scope:string)=>boolean) {
+    const {name,inputSchema}=definition;
+    if (name==='operation_status') {
+        const properties = {sourceOperationId:operationId,...(has('analysis.run') && {batchId}),...(proposals.some(has) && {requestId})};
+        return projected(definition,'Use exactly one identifier. sourceOperationId is the original operationId.',properties);
+    }
+    if (name==='fs_archive' || name==='fs_restore') {
+        const paths = archiveTargets.filter((_,i)=>has(archiving[i]));
+        return projected(definition,definition.description+' Use '+paths.join(' or ')+'. Requires human confirmation.');
+    }
+    if (name!=='fs_delete') return definition;
+    const {properties}=inputSchema;
+    const allowed=properties.action.enum!.filter(action=>has(actionScope[action]));
+    return projected(definition,definition.description,{...properties,action:{...properties.action,enum:allowed}});
+}
 export function resourceTools(context:ResourceContext) {
-    return tools.filter(entry=>visible(context,entry)).map(({scopes,...definition})=>{
-        if (definition.name!=='fs_delete') return definition;
-        const inputSchema=definition.inputSchema, properties=inputSchema.properties;
-        const allowed=properties.action.enum!.filter(action=>context.scopes.includes(actionScope[action]));
-        return {...definition,inputSchema:{...inputSchema,properties:{...properties,action:{...properties.action,enum:allowed}}}};
-    });
+    return tools.filter(entry=>visible(context,entry)).map(({scopes,...definition})=>specialize(context,definition));
+}
+
+export function resourceTemplates(context:ResourceContext) {
+    if (!tools.some(entry=>entry.name==='fs_read' && visible(context,entry))) return [];
+    const has = (scope:string) => context.scopes.includes(scope);
+    const content = context.disclosure!=='metadata';
+    const paths:string[] = [];
+    if (has('session.read') || has('session.catalog.read')) paths.push('/sessions/{id}/metadata.json');
+    if (has('session.read')) paths.push('/sessions/{id}/status.json');
+    if (has('swarm.read')) paths.push('/swarms/{id}.json');
+    if (has('kanban.read')) paths.push('/kanban/{id}.json');
+    if (has('calendar.read')) paths.push('/calendar/{+path}');
+    if (content) appendContentPaths(paths,has);
+    return paths.map(name=>({name,uriTemplate:'nestos://'+name,mimeType:'application/json'}));
+}
+function appendContentPaths(paths:string[], has:(scope:string)=>boolean) {
+    if (has('files.read')) paths.push('/files/{+path}');
+    if (has('mail.list') && has('mail.read')) paths.push('/mail/collections/{collectionId}/{index}/body');
 }
 function valid(field:Field, value:unknown) {
     if (field.type==='integer') return typeof value==='number' && Number.isSafeInteger(value)

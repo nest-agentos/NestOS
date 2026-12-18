@@ -7,7 +7,7 @@ import { resolveModelProtocol } from '@nestos/driver-llm/contracts';
 import { silentAdapterLog } from '../ports/diagnostics';
 import type { LlmCommunicationEvent } from '@nestos/driver-llm/contracts';
 import type { AssistantMessage, ChatCompletionChunk, ChatCompletionParams, ChatCompletionResponse, Citation, FinishReason, TokenUsage } from '@nestos/driver-llm/contracts';
-import { estimateRequestTokens, type ToolCall } from '@nestos/llm-context';
+import { measureContextUsage, type ContextUsage, type ToolCall, type WindowExplanation } from '@nestos/llm-context';
 import type { ILLMService } from '@nestos/driver-llm/contracts';
 import type { EffectAdapter, EffectExecutionContext, EffectReconcileResult } from '@nestos/durable-kernel';
 import { resolveCapability, type CapabilitySource } from '../ports/capabilities';
@@ -21,17 +21,38 @@ export interface LlmChatEffectRequest {
     resourceHandleId: string;
     connectionId: string;
     request: Omit<ChatCompletionParams, 'signal'>;
+    removedMessages?: number;
+    window?: WindowExplanation;
     recovery?: 'retry' | 'indeterminate';
 }
 
-function toolMetrics({messages, tools}: LlmChatEffectRequest['request']) {
+function toolMetrics({messages, tools}: LlmChatEffectRequest['request'], usage: ContextUsage) {
     const results = messages.filter(message => message.role === 'tool');
     return {
         toolCount: tools?.length ?? 0,
-        toolSchemaBytes: tools?.length ? estimateRequestTokens({tools}) : 0,
+        toolSchemaBytes: tools?.length ? usage.toolDefinitions + '{"tools":}'.length : 0,
         toolResultCount: results.length,
-        toolResultBytes: results.length ? estimateRequestTokens({messages: results}) : 0,
+        toolResultBytes: results.length ? usage.toolResults + results.length - 1 + '{"messages":[]}'.length : 0,
     };
+}
+
+async function emitRequest(source: LlmChatEffectRequest, assembled: ChatCompletionParams,
+    context: EffectExecutionContext, emit: StreamEmitter) {
+    const {model, stream, messages} = assembled;
+    const {removedMessages = source.removedMessages ?? 0, externalizedToolOutputs, remainingTokens, estimated} = source.window ?? {};
+    const contextUsage = {...measureContextUsage(assembled), removedMessages,
+        ...(externalizedToolOutputs !== undefined && {externalizedToolOutputs}),
+        ...(remainingTokens !== undefined && {remainingTokens, estimated})};
+    const request = {summary: true as const, model, stream: stream !== false, messageCount: messages.length,
+        ...toolMetrics(assembled, contextUsage), contextUsage};
+    const payload = {type: 'llm:request' as const, effectId: context.effectId, connectionId: source.connectionId, request};
+    const exchange = Number(/^llm-exchange-(\d+)$/.exec(context.effectId)?.[1] ?? 1);
+    const usage = {type: 'context.usage', payload: {exchange, effectId: context.effectId, ...contextUsage}};
+    if (context.emitBatch) await context.emitBatch([{type: 'agent.event', payload}, usage]);
+    else {
+        await emit(payload);
+        await context.emit?.(usage);
+    }
 }
 
 export class LlmChatEffectAdapter implements EffectAdapter<LlmChatEffectRequest, ChatCompletionResponse> {
@@ -75,15 +96,12 @@ export class LlmChatEffectAdapter implements EffectAdapter<LlmChatEffectRequest,
         try {
             await this.authorize?.(request, context);
             await assertFrozenConnection(service, request);
-            const {model, stream, messages} = request.request;
-            await emit({ type: 'llm:request', effectId: context.effectId, connectionId: request.connectionId,
-                request: {summary: true, model, stream: stream !== false, messageCount: messages.length, ...toolMetrics(request.request)} });
+            const assembled = await materializeAssetMessages(request.request, context, this.readAsset);
+            await emitRequest(request, assembled, context, emit);
             await this.authorize?.(request, context);
             await assertFrozenConnection(service, request);
             context.abortSignal.throwIfAborted();
-            const params: ChatCompletionParams = bindModelRequest({
-                ...await materializeAssetMessages(request.request, context, this.readAsset), signal: controller.signal,
-            }, context.taskId, context.effectId, context.sessionId);
+            const params = bindModelRequest({...assembled, signal: controller.signal}, context.taskId, context.effectId, context.sessionId);
             const response = request.request.stream === false
                 ? await completeChat(service, request.connectionId, params, emit)
                 : await streamChat(service, request.connectionId, params, emit);

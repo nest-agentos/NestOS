@@ -43,3 +43,14 @@ describe('ChatProjection', () => {
         expect(projection.getSnapshot().revision).toBe(firstRevision + 1);
     });
 });
+
+import {contextUsageParts} from './context-usage';
+it('projects only the latest numeric usage, excluding request bodies and legacy snapshots', () => {
+    const project = (metaInfo: unknown) => contextUsageParts({id:'root', data:{metaInfo}} as never);
+    const contextUsage = {total:3100,skills:70,private:'not-for-display'};
+    expect(project({requests:[{request:{messages:[]}}]})).toEqual([]);
+    const direct = project({contextUsage});
+    expect(direct).toEqual(project({requests:[{request:{contextUsage:{total:100}}},{request:{contextUsage}}]}));
+    expect(JSON.stringify(direct)).not.toContain('not-for-display');
+    expect(direct[0]).toMatchObject({data:{total:3100,skills:70}});
+});

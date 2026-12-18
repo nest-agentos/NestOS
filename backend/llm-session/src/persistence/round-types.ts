@@ -105,6 +105,7 @@ export interface RoundProjection {
     };
 
     assistantMessage?: {
+        contextUsage?: import('@nestos/llm-context').ContextUsage;
         content: string;
         thinking?: string;
         status: import('../core/types').NodeStatus;

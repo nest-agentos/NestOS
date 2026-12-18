@@ -32,7 +32,9 @@
 
 可信代理或受控程序向 `https://<host>/api/mcp` 发送 JSON-RPC POST，使用签发时的证书、`Authorization: Bearer <token>` 和 `Content-Type: application/json`。先发送 `initialize`，再发送 `notifications/initialized`。支持版本 `2025-11-25`、`2025-06-18` 和 `2025-03-26`。后续请求可带协商的 `MCP-Protocol-Version`。请求返回 JSON，通知返回 202。当前为私有认证的无状态 HTTP 入口，未提供 OAuth 授权服务器、GET 事件流或公网服务发现。单次请求最多 32 KiB，响应最多 1 MiB，调用信号在 10 分钟后过期。
 
-`tools/list` 返回当前可见工具和参数，`resources/list` 返回逻辑根。用 `tools/call` 调用 `fs_list`、`fs_stat`、`fs_query` 或 `fs_read`。`resources/read` 使用同一权限检查，例如 `nestos:///sessions`。请求中不能附加用户 ID 或替换当前会话。路径拒绝上级目录、空段、反斜线和百分号编码。
+`tools/list` 返回当前可见工具和参数，`resources/list` 返回逻辑根。
+
+`resources/templates/list` 只列出当前授权允许的可读路径模板，如 `nestos:///sessions/{id}/metadata.json`。展开模板后仍按实际会话、路径与披露级别校验。目录只包含有限的根、模板与工具，业务列表通过工具的 offset 和 limit 翻页。用 `tools/call` 调用 `fs_list`、`fs_stat`、`fs_query` 或 `fs_read`。`resources/read` 使用同一权限检查，例如 `nestos:///sessions`。请求中不能附加用户 ID 或替换当前会话。路径拒绝上级目录、空段、反斜线和百分号编码。
 
 | 范围 | 外部可见内容 |
 | --- | --- |

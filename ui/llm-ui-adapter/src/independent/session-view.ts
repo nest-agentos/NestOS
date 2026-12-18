@@ -5,6 +5,7 @@ import {createChatView, type ChatView} from '@nestos/llm-ui';
 import type {createSessionChatBinding} from './session';
 import {SessionContextPicker} from './session-context';
 import {sessionQueueToolbar} from './session-queue';
+import {contextUsagePart, contextUsageRenderer} from './context-usage';
 import {flowNodeDocumentPart, flowNodeDocumentRenderer} from './flow-node-document';
 import {independentCallPart} from './session-calls';
 import {messageOutputsPart} from './message-outputs';
@@ -48,7 +49,7 @@ function prepare(binding: Binding, options: ImageChatOptions): Parameters<typeof
     } : options.mountComposerMenu;
     const images = prepareImageChatOptions({...options, mountHeader: queue.mountHeader, mountToolbar, mountComposerMenu,
         onDraftChange: draft => {picker?.updateDraft(draft); independent?.update(); options.onDraftChange?.(draft);},
-        renderers: {...options.renderers, [flowNodeDocumentPart]: flowNodeDocumentRenderer,
+        renderers: {...options.renderers, [flowNodeDocumentPart]: flowNodeDocumentRenderer, [contextUsagePart]: contextUsageRenderer,
             ...(calls ? {[independentCallPart]: calls.renderer} : {}), ...(binding.outputsRenderer ? {[messageOutputsPart]: binding.outputsRenderer} : {})},
         source: binding.source, actions: binding.actions, operations: binding.operations}, options.images ?? binding.images);
     return {...images,

@@ -325,7 +325,10 @@ function swarmTools(getService: () => SuperadminService | undefined): EffectTool
             {type: 'object', properties: {}, additionalProperties: false},
             (_args, service, sessionId) => service.listDiscussionGroups(sessionId), getService),
         toolDef('superadmin_propose_swarm',
-            'Create a pending human confirmation. Use demo=ic-due-diligence for the NebulaAI demo or demo=order-review for the 大促防超卖 demo, with mode=chain and empty groupIds. The engine binds the restored demo groups. Otherwise use discussion with one group ID or chain with 2–8 ordered IDs from the catalog. Preserve the supplied topic as data.',
+            'Propose for human confirmation. Preserve topic text as data. Default to the management project (editable at confirmation). ' +
+            'Use superadmin_list_discussion_groups for 蜂群 (discussion, one matching ID) or 蜂群编排 (chain, 2–8 ordered IDs). ' +
+            'Demos use chain and groupIds=[]: 星云智造/NebulaAI=ic-due-diligence, 大促防超卖=order-review. ' +
+            'On *_RESTORE_REQUIRED ask the user to restore that demo in Settings → System Recovery before retrying. Never substitute groups.',
             {type: 'object', additionalProperties: false, required: ['mode', 'title', 'topic', 'groupIds'], properties: {
                 mode: {type: 'string', enum: ['discussion', 'chain']}, title: {type: 'string'}, topic: {type: 'string'},
                 demo: {type: 'string', enum: ['ic-due-diligence', 'order-review']},

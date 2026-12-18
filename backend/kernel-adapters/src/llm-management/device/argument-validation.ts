@@ -93,6 +93,10 @@ const validators: Record<string, (value: unknown) => boolean> = {
     [LLM_IOCTL.CHAT]: isChatRequest,
     [LLM_IOCTL.CHAT_SYNC]: isChatRequest,
     [LLM_IOCTL.SET_SYSTEM_PROMPT]: value => optional(value, text),
+    [LLM_IOCTL.MCP_CATALOG_PAGE]: value => isRecord(value) && enumValue(value.kind, ['resources','prompts','templates'])
+        && Number.isSafeInteger(value.offset) && Number(value.offset) >= 0
+        && Number.isSafeInteger(value.limit) && Number(value.limit) >= 1 && Number(value.limit) <= 50
+        && optional(value.signal, isAbortSignal),
     [LLM_IOCTL.MCP_READ_RESOURCE]: value => isRecord(value) && identifier(value.uri) && optional(value.signal, isAbortSignal),
     [LLM_IOCTL.MCP_GET_PROMPT]: value => isRecord(value) && identifier(value.name)
         && optional(value.args, stringMap) && optional(value.signal, isAbortSignal),

@@ -608,7 +608,10 @@ export class SessionState {
                         output: p.assistantMessage.content,
                         thought: p.assistantMessage.thinking ?? '',
                         error: p.assistantMessage.error,
-                        metaInfo: p.target?.kind === 'flow' ? {target: {...p.target}} : p.agentId ? {agentId: p.agentId} : undefined,
+                        metaInfo: {
+                            ...(p.target?.kind === 'flow' ? {target: {...p.target}} : p.agentId && {agentId: p.agentId}),
+                            ...(p.assistantMessage.contextUsage && {contextUsage: p.assistantMessage.contextUsage}),
+                        },
                     },
                     children: [...buildToolChildren(p), ...buildFlowChildren(p)],
                 },

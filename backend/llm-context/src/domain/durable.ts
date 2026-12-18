@@ -31,6 +31,7 @@ export interface WindowExplanation {
     inputTokens: number;
     estimated: boolean;
     removedMessages: number;
+    remainingTokens?: number;
     externalizedToolOutputs?: number;
     summarizedToolOutputs?: number;
 }
