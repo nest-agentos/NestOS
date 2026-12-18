@@ -3,6 +3,7 @@ import {createVFS,MemoryBackend} from '@nestos/vfs-core';
 import {jobKey,KanbanAutomationJournal} from '@nestos/kanban/integration';
 import type {KanbanRecordPage,KanbanRequest,KanbanService,KanbanTaskProjection} from '@nestos/kanban/contracts';
 import {authorizeBatchRepair,batchRepairIdentity,createSoftwareBatchVerification,settleBatchRepair,type BatchVerificationWork,type ReviewJob} from '@nestos/kanban-development';
+import {publishVerification,rebuildVerification,viewKey} from '../src/verification-view';
 import {createBatchVerification} from '../src/batch-verification';
 
 const dispose:Array<()=>Promise<void>>=[];
@@ -17,7 +18,9 @@ const records=(...ids:string[])=>({revision:1,total:ids.length,items:ids.map(id=
 
 async function fixture(attemptTimeoutMs?:number,cadence?:'production'){
     const {manager}=await createVFS({rootBackend:new MemoryBackend()});dispose.push(()=>manager.dispose());
-    const journal=new KanbanAutomationJournal(await manager.openFileSystem('/'));await journal.open();
+    const journal=new KanbanAutomationJournal(await manager.openFileSystem('/'),{projection:{
+        version:'check/1',rebuild:rebuildVerification,publish:publishVerification,update:async()=>{}
+    }});await journal.open();
     const execute=vi.fn(async(_board:string,_request:KanbanRequest)=>({revision:1}));
     const service={read:vi.fn(async()=>({revision:1,members:[{kind:'human',id:'owner',roles:['coordinator']}]})),
         currentPrincipal:async()=>({kind:'human',id:'owner'}),execute} as unknown as KanbanService;
@@ -465,6 +468,7 @@ it('escalates an unavailable repair session without retrying the original notifi
 it('reads committed display rows without loading execution instructions and frozen work',async()=>{
     const f=await fixture();
     await f.batch.register({...work('one'),instructions:'PRIVATE_TEST_BODY'});
+    expect(await f.journal.get(viewKey('board'))).toMatchObject({pending:[{recordId:'one'}]});
     const reads=vi.spyOn(f.journal,'getMany');
     const before=await f.batch.capabilities.batchVerification('board');
     expect(before.entries).toHaveLength(1);

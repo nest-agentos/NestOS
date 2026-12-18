@@ -12,7 +12,7 @@ export function ensureProjectTask(projectId:string,createdAt:number){
     return {key:taskKey(projectId),change:(previous:unknown)=>previous??{id:taskIdentity(projectId),projectId,createdAt}};
 }
 
-export async function projectVerificationTasks(journal:KanbanAutomationJournal,projects:string[],
+export async function projectVerificationTasks(journal:Pick<KanbanAutomationJournal,'getMany'>,projects:string[],
     pending:KanbanBatchVerificationEntry[],checks:Record<string,number>,paused:boolean,names?:ReadonlyMap<string,string>):Promise<KanbanProjectVerificationTask[]>{
     const active=groupProjectVerification(pending);
     const tasks=await journal.getMany<SavedTask>(projects.map(taskKey));

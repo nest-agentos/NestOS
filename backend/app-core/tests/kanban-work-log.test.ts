@@ -81,7 +81,7 @@ it('retries projection after a transactional persistence failure without repeati
     const f = await fixture(); await f.create('once');
     const seq = f.fs.meta.seq!, transaction = seq.transaction!.bind(seq);
     const broken = new KanbanWorkLog({driver: f.fs.driver, meta: {seq: {
-        getEntry: seq.getEntry.bind(seq), transaction: async run => transaction(async tx => run(new Proxy(tx, {get(target, key) {
+        getEntry: seq.getEntry.bind(seq), getEntries:seq.getEntries.bind(seq), transaction: async run => transaction(async tx => run(new Proxy(tx, {get(target, key) {
             if (key === 'setEntry') return async (path: string, key: string, value: string) => {await target.setEntry(path, key, value); if (key.startsWith('checkpoint/')) throw Object.assign(new Error('PRIVATE_STORAGE_BODY'), {code: 'EIO'});};
             const value = Reflect.get(target, key); return typeof value === 'function' ? value.bind(target) : value;
         }}))),

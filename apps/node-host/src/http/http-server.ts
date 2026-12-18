@@ -1,3 +1,4 @@
+import {APPBUS_KANBAN_DECISION_QUERY} from '@nestos/app-transport/http';
 import {profileSeqReads} from '../logging/seq-profile';
 import {CELLS_MANAGEMENT_ENDPOINT, HOST_AUDIT_ENDPOINT} from '@nestos/app-contracts';
 import {ConnectionDiagnostics,connectionId,countConnectionRequest} from '../logging/connection-diagnostics';
@@ -171,7 +172,7 @@ async function serve(request: IncomingMessage, response: ServerResponse, options
         if (!options.multiUser && authenticatesStartup(pathname, request.method))
             response.setHeader('X-NestOS-Authenticated-User', userId ?? 'admin');
         const run=()=>traceAuthenticatedUser(userId??'admin',()=>options.application!.handle(request,response,authorize,userId));
-        if(pathname==='/api/application'&&userId==='admin'&&request.headers['x-nestos-seq-profile']==='1')await profileSeqReads(run);
+        if((pathname==='/api/application'||pathname===APPBUS_KANBAN_DECISION_QUERY)&&userId==='admin'&&request.headers['x-nestos-seq-profile']==='1')await profileSeqReads(run);
         else await run();
         return;
     }

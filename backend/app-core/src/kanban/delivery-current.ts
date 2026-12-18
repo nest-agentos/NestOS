@@ -1,6 +1,6 @@
 import type {ISeqFileTransaction} from '@nestos/vfs-core';
 import {deliveryKey,deliveryStatus,reviewCleanupKey,type AutomaticDeliveryState} from '@nestos/kanban/integration';
-import {aggregateFinalization,cleanupReviewStatus,developmentDeliveryPolicy} from '@nestos/kanban-development';
+import {publishVerification,rebuildVerification,aggregateFinalization,cleanupReviewStatus,developmentDeliveryPolicy} from '@nestos/kanban-development';
 import type {ManagementContribution,ManagementScope} from '../presets/kanban-management-scope-catalog';
 
 const list='management-operation-scopes:',scope='management-operation-scope:',integrated='management-integrated:';
@@ -60,8 +60,10 @@ async function refresh(tx:Tx,path:string,target:Target,raw:string){
 
 // Only domain writes and the one-time migration maintain this read model.
 export const deliveryProjection={
-    version:'management-current/1',
+    version:'management-current/1+verification/1',
+    publish:publishVerification,
     async rebuild(tx:Tx,path:string){
+        await rebuildVerification(tx,path);
         const rows:Array<[Target,string]>=[];
         await tx.walkEntries(path,entry=>{
             const target=targetOf(entry.key,undefined);

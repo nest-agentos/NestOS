@@ -58,3 +58,15 @@ export function entrySummaries(journal:KanbanAutomationJournal,ids:string[]){
 export function batchSummaries(journal:KanbanAutomationJournal,ids:string[]){
     return summaries<KanbanVerificationBatch>(journal,ids.map(id=>'verification-batch:'+id),row=>publicBatch(row));
 }
+
+export const terminal=new Set(['passed','waived','superseded']);
+export function latestWork<T extends EntrySummary>(rows:T[]):T[]{
+    const byProject=new Map<string,T>();
+    for(const row of rows){
+        const id=JSON.stringify([row.recordId,row.taskBoardId,row.itemId,row.projectId]);
+        const previous=byProject.get(id);
+        if(!previous||previous.recordRevision<row.recordRevision
+            ||previous.recordRevision===row.recordRevision&&previous.mergedAt<row.mergedAt)byProject.set(id,row);
+    }
+    return [...byProject.values()];
+}

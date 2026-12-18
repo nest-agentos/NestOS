@@ -1,4 +1,5 @@
-import {writeVerification,publicEntry,publicBatch,entrySummaries,batchSummaries,type EntrySummary} from './verification-reads';
+import {viewKey,readVerificationWindow,type VerificationView} from './verification-view';
+import {terminal,latestWork,writeVerification,publicEntry,publicBatch,entrySummaries,batchSummaries,type EntrySummary} from './verification-reads';
 import {sha256HexSync, t} from '@nestos/common';
 import type {RuntimeServiceProject,RuntimeVerificationRequest,RuntimeVerificationResult} from '@nestos/app-contracts/services';
 import type {KanbanBatchVerificationEntry,KanbanBoard,KanbanPrincipal,KanbanRecordPage,KanbanService,KanbanTaskProjection,KanbanVerificationBatch,KanbanVerificationBatchItem,KanbanVerificationCaseResult,KanbanVerificationStatus,KanbanVerificationWaiver,KanbanVerificationWaiverRequest} from '@nestos/kanban/contracts';
@@ -14,7 +15,7 @@ export interface BatchVerificationWork extends KanbanBatchVerificationEntry {
 }
 interface BatchVerificationTarget {serviceId:string;version:string;sourceCommit:string;project:RuntimeServiceProject}
 interface FrozenBatch extends KanbanVerificationBatch {work:BatchVerificationWork[];project:RuntimeServiceProject}
-interface BoardIndex {entryGeneration?:number;nextVerificationAt?:number|null;followUpNeeded?:boolean;open?:string;history:string[];entries:string[];comments?:string[];autoRepair?:boolean;timeoutSeconds?:number;projects?:string[];projectChecks?:Record<string,number>}
+export interface BoardIndex {entryGeneration?:number;nextVerificationAt?:number|null;followUpNeeded?:boolean;open?:string;history:string[];entries:string[];comments?:string[];autoRepair?:boolean;timeoutSeconds?:number;projects?:string[];projectChecks?:Record<string,number>}
 interface Options {
     service:KanbanService; journal:KanbanAutomationJournal; wake():void;
     target(work:BatchVerificationWork):Promise<BatchVerificationTarget|undefined>;
@@ -42,7 +43,6 @@ const empty=():BoardIndex=>({entries:[],history:[]});
 function invalidateSelection(index:BoardIndex):BoardIndex {
     return {...index,nextVerificationAt:undefined,followUpNeeded:undefined,entryGeneration:(index.entryGeneration??0)+1};
 }
-const terminal=new Set(['passed','waived','superseded']);
 const waivable=new Set(['manual','failed','retry']);
 const batchRepairLimit=5;
 const defaultVerificationTimeoutSeconds=180;
@@ -86,12 +86,20 @@ class VerificationCoordinator {
     private get stopped(){return this.lifecycle.signal.aborted;}
 
     async pendingCount(board:string):Promise<number>{
+        const view=await this.journal.get<VerificationView>(viewKey(board));
+        if(view)return view.pending.length;
         const index=await this.readIndex(board);
         return index.entries.length?(await this.activeEntries(board,index,true)).length:0;
     }
 
     async read(board:string,before?:string,batchId?:string) {
         const [definition,actor]=await Promise.all([(this.options.service.boardHeader?.(board)??this.options.service.read(board)),this.options.service.currentPrincipal()]);
+        const view=await this.journal.get<VerificationView>(viewKey(board));
+        if(view){
+            const names=view.projects.length?await this.readProjectNames(board,view.projects):undefined;
+            return readVerificationWindow(this.journal,view,board,before,batchId,names,!!(definition.lifecycle||definition.executionControl?.paused),
+                !definition.lifecycle&&coordinatorAllowed(definition,actor),defaultVerificationTimeoutSeconds);
+        }
         const index=await this.readIndex(board),start=before?index.history.indexOf(before)+1:0;
         requireValue(!before||start>0,'CURSOR_STALE');
         const ids=index.history.slice(start,start+20);
@@ -783,17 +791,6 @@ async function projectRecords(journal:KanbanAutomationJournal,board:string,page:
         const progress={...row.progress,verification,sourceDelivered:true,runtimeVerified:work.every(item=>item.state==='passed')};
         return {...row,progress:state?{...progress,state,reason:state==='needs-action'?'BATCH_VERIFICATION_NEEDS_ACTION':'BATCH_VERIFICATION_PENDING'}:progress};
     })};
-}
-
-function latestWork<T extends EntrySummary>(rows:T[]):T[]{
-    const byProject=new Map<string,T>();
-    for(const row of rows){
-        const id=JSON.stringify([row.recordId,row.taskBoardId,row.itemId,row.projectId]);
-        const previous=byProject.get(id);
-        if(!previous||previous.recordRevision<row.recordRevision
-            ||previous.recordRevision===row.recordRevision&&previous.mergedAt<row.mergedAt)byProject.set(id,row);
-    }
-    return [...byProject.values()];
 }
 
 function verificationStatus(rows:EntrySummary[]):KanbanVerificationStatus[] {
