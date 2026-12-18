@@ -158,7 +158,7 @@ it('reads the history and queue without replacing a running owner or projecting 
     await vi.waitFor(async () => expect((await runtime())?.value).toMatchObject({status: 'running'}));
     const before = await runtime();
     vi.spyOn(kernel, 'openSession').mockResolvedValueOnce(handle);
-    const reads = vi.spyOn(handle, 'getShared'), batch = vi.spyOn(handle, 'getSharedMany' as const), writes = vi.spyOn(handle, 'setShared');
+    const reads = vi.spyOn(handle, 'getShared'), batch = vi.spyOn(handle, 'getSharedMany'), writes = vi.spyOn(handle, 'setShared');
     const bound = await reader.bindSession(sessionId, {createMissing: false});
     expect(bound).toMatchObject({boundBranch: 'main', isRunning: true, instructionQueue: {paused: true, revision: 1}});
     expect(reader.isGeneratingLocally()).toBe(false);
@@ -218,7 +218,7 @@ it('times each bind stage and classifies failures without logging the queue cont
     const phasesMs = {open: expect.any(Number), history: expect.any(Number), projection: expect.any(Number), instructions: expect.any(Number)};
     expect(logger.debug).toHaveBeenCalledWith('session.bind', expect.objectContaining({sessionId, phasesMs, outcome: 'success'}));
     const handle = await kernel.openSession(sessionId);
-    await handle.setShared('conversation/instructions', {secret: 'do-not-log'}, {expectedVersion: null});
+    await handle.setShared('conversation/instructions', {testValue: 'do-not-log'}, {expectedVersion: null});
     await expect(sessionManager.bindSession(sessionId)).rejects.toMatchObject({code: 'QUEUE_STORAGE_INVALID'});
     expect(logger.debug).toHaveBeenCalledWith('session.bind', expect.objectContaining({
         sessionId, phasesMs, outcome: 'failure', code: 'QUEUE_STORAGE_INVALID', stage: 'instructions',

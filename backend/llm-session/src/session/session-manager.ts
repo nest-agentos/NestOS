@@ -237,7 +237,8 @@ export class SessionManager implements ISession, SessionQuery {
 
     async bindSession(sessionId: string, options?: { createMissing?: boolean }): Promise<SessionSnapshot> {
         this.unbindSession();
-        const version = this.bindingVersion, started = Date.now(), phasesMs: Record<string, number> = {};
+        const version = this.bindingVersion, writer = options?.createMissing !== false;
+        const started = Date.now(), phasesMs: Record<string, number> = {};
         const fields = {operation: 'session.bind', operationId: ulid(), sessionId, phasesMs};
         let stage = 'open', phaseStart = started;
         const advance = (next: string) => {
@@ -246,11 +247,11 @@ export class SessionManager implements ISession, SessionQuery {
             phasesMs[stage] = now - phaseStart; phaseStart = now; stage = next;
         };
         try {
-            const handle = await this.openBinding(sessionId, options?.createMissing !== false, version);
+            const handle = await this.openBinding(sessionId, writer, version);
             advance('history');
             await this.registry.attachSession(sessionId);
             advance('projection');
-            const boundBranch = await this.bindDurableProjection(handle, options?.createMissing !== false);
+            const boundBranch = await this.bindDurableProjection(handle, writer);
             advance('instructions');
             await this.instructions.restore(sessionId, handle);
             advance('ready');
