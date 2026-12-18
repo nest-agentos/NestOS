@@ -25,7 +25,7 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
     private repeatTimer?: ReturnType<typeof setTimeout>;
     private closed = false;
 
-    record(input: Input): DiagnosticEvent {
+    record(input: Input, persistence: 'default' | 'batch' = 'default'): DiagnosticEvent {
         const event = clean({...input, ...diagnosticContext(), id: randomUUID(), operationId: input.operationId ?? randomUUID(), timestamp: Date.now()});
         const aggregated = this.tracker.add(this.events, event, (entry, removed) => this.change(entry,removed));
         this.trim();
@@ -33,7 +33,7 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
         log[event.level](event.operation, data);
         if (event.result === 'failure') console.warn('[ApplicationDiagnostic]', data);
         this.notify();
-        this.schedule(event.result === 'success' && aggregated !== event);
+        this.schedule(persistence === 'batch' || (event.result === 'success' && aggregated !== event));
         return structuredClone(aggregated);
     }
     async query(query: DiagnosticQuery = {}): Promise<DiagnosticPage> {
@@ -87,10 +87,10 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
         this.endSource({}, 'restarted'); await this.flush(); this.closed = true; this.listeners.clear();
     }
     async flush(): Promise<void> { do {this.schedule(); await this.pending;} while (this.pending); }
-    private schedule(repeatedSuccess = false): void {
+    private schedule(batched = false): void {
         if (this.closed || !this.store || this.persistence !== 'ready') return;
-        // A fixed window covers only repeat counters. New events and flush never wait for it.
-        if (repeatedSuccess && !this.dirty) {
+        // Only explicit telemetry batches and repeat counters share this fixed deadline.
+        if (batched && !this.dirty) {
             this.repeatTimer ??= setTimeout(() => this.schedule(), repeatWriteWindowMs);
             return;
         }

@@ -193,3 +193,24 @@ it.each(['failure', 'flush', 'dispose'])('persists pending successes immediately
         expect(writes).toHaveBeenCalledOnce();
     } finally {stop(); vi.useRealTimers();}
 });
+
+it('coalesces distinct read diagnostics at one fixed deadline and flushes on disposal', async () => {
+    const fs = await fixture(), journal = await open(fs);
+    const writes = vi.fn(), stop = fs.on('seq:committed', writes);
+    vi.useFakeTimers({toFake: ['Date', 'setTimeout', 'clearTimeout']});
+    try {
+        journal.record(input(1), 'batch');
+        await vi.advanceTimersByTimeAsync(150);
+        journal.record(input(2), 'batch');
+        expect((await journal.query()).events).toHaveLength(2);
+        await vi.advanceTimersByTimeAsync(99);
+        expect(writes).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(writes).toHaveBeenCalledOnce();
+        journal.record(input(3), 'batch');
+        await journal.dispose();
+        expect((await persisted(fs)).events).toHaveLength(3);
+        await vi.advanceTimersByTimeAsync(250);
+        expect(writes).toHaveBeenCalledTimes(2);
+    } finally {stop(); vi.useRealTimers();}
+});

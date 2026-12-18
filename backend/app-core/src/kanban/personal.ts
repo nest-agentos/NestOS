@@ -35,10 +35,20 @@ import {KanbanExamples} from '../presets/kanban-examples';
 import {createLocalKanbanSessionSource} from './session-source';
 import {planningSessionReader} from './planning-sessions';
 import {relatedKanbanSessions} from './related-sessions';
+const readStages=new Set(['board.header','catalog','query','records','recurrence.history.page','item.context','coordination.facts','decision.records',
+    'record.progress.storage','record.items.storage','record.progress.groups','board.watermark']);
+function persistence(event:{stage:string;result:string;code?:string}):'default'|'batch'{
+    // A missing project is also exposed on the conversation row. Keep its diagnostic in the read batch.
+    if(event.stage==='decision.conversation.link'&&event.code==='ENOENT')return 'batch';
+    if(event.result!=='success')return 'default';
+    const read=readStages.has(event.stage)||event.stage.endsWith('.read')||event.stage.startsWith('decision.snapshot');
+    return read?'batch':'default';
+}
+
 /** The authenticated runtime owns this user store; project boards require their own binding. */
 export async function createPersonalKanban(fs: IFileSystem, events: UserEventService, diagnostics: DiagnosticJournal, sessions?: Pick<import('@nestos/llm-session/contracts').ISessionRepository, 'listSummaries'|'getManifest'>, activity?:import('@nestos/llm-session').SessionActivityReader, automationOptions?: PersonalKanbanAutomationOptions, lifecycleOptions?: {listReadContext?:Parameters<typeof assembleKanbanRuntime>[0]['listReadContext'];deferInitialScan?: boolean;onCommitted?:(id:string)=>Promise<void>}) {
     const store=await openPersonalKanbanStore(fs);await new KanbanExamples(store).seed();
-    const journal=new KanbanAutomationJournal(fs,{...kanbanJournalOptions,diagnostic:event=>diagnostics.record({...event,module:'application',operation:'kanban.operation',level:event.result==='failure'?'warn':'info'})});
+    const journal=new KanbanAutomationJournal(fs,{...kanbanJournalOptions,diagnostic:event=>diagnostics.record({...event,module:'application',operation:'kanban.operation',level:event.result==='failure'?'warn':'info'},persistence(event))});
     let client:KanbanClient;
     const assertRestartIdle=restartBarrier(()=>client,automationOptions?.verifyNativeRestartIdle);
     let operations:ReturnType<typeof import('@nestos/kanban-development').createItemOperations>|undefined;
@@ -154,6 +164,6 @@ function personalOptions({store, journal, events, diagnostics, sessions, activit
         },
         notifications: {sourceId: 'personal:user-store', journal: events.journal},
         log: event => {diagnostics.record({...event, module: 'application', operation: 'kanban.operation',
-            level: event.result === 'failure' ? 'warn' : 'info'});},
+            level: event.result === 'failure' ? 'warn' : 'info'},persistence(event));},
     } satisfies Omit<import('./module').NestOSKanbanOptions, 'actor'>;
 }
