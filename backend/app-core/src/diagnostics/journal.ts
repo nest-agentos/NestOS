@@ -26,7 +26,7 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
     record(input: Input): DiagnosticEvent {
         const event = clean({...input, ...diagnosticContext(), id: randomUUID(), operationId: input.operationId ?? randomUUID(), timestamp: Date.now()});
         const aggregated = this.tracker.add(this.events, event, (entry, removed) => this.change(entry,removed));
-        this.trim(); this.dirty = true;
+        this.markDirty();
         const data = {...aggregated};
         log[event.level](event.operation, data);
         if (event.result === 'failure') console.warn('[ApplicationDiagnostic]', data);
@@ -49,25 +49,34 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
     }
     onChange(listener: () => void): () => void { this.listeners.add(listener); return () => {this.listeners.delete(listener);}; }
     async attach(fs: IFileSystem): Promise<void> {
+        const started = Date.now();
         this.store = new DiagnosticStore(fs);
         try {
             const saved = await this.store.load(), pending = this.events;
             this.events = []; this.tracker = new DiagnosticSeriesTracker();
-            this.entryLengths.clear();this.serializedLength=0;
+            this.entryLengths.clear(); this.serializedLength = 0;
+            this.changes.clear();
+            this.persistence = 'ready'; this.persistenceError = undefined;
             const old = new DiagnosticSeriesTracker();
-            for (const event of saved) old.add(this.events, event, (entry, removed) => {if (removed) this.changes.set(entry.id, null);});
+            for (const event of saved) {
+                this.changes.set(event.id, null);
+                old.add(this.events, event, () => {});
+            }
             for (const event of this.events) {
                 event.series ??= initial(event);
                 if (event.series.endedAt === undefined) {event.series.endedAt = event.series.lastAt; event.series.ending = 'restarted';}
                 this.change(event);
             }
             for (const event of pending) this.tracker.add(this.events, event, (entry, removed) => this.change(entry,removed));
-            this.trim(); this.persistence = 'ready'; this.dirty = true; this.schedule();
-        } catch (error) {this.persistence = 'unavailable'; this.storageFailure(error, 'load');}
+            const count = this.events.length;
+            this.markDirty(); this.schedule();
+            log.info('diagnostics.persist', {operationId: randomUUID(), stage: 'load', result: 'success', durationMs: Date.now() - started,
+                readCount: saved.length, count: this.events.length, evicted: count - this.events.length});
+        } catch (error) {this.persistence = 'unavailable'; this.storageFailure(error, 'load', started);}
     }
     endSource(match: Partial<Pick<DiagnosticEvent, 'projectId' | 'connectionId' | 'mountId' | 'profileId' | 'sessionId'>>, ending: 'changed' | 'recovered' | 'restarted' = 'changed'): void {
         this.tracker.close(this.events, match, Date.now(), ending, event => this.change(event));
-        this.dirty = true; this.notify(); this.schedule();
+        this.markDirty(); this.notify(); this.schedule();
     }
     async dispose(): Promise<void> {
         if (this.closed) return;
@@ -80,9 +89,9 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
             while (this.dirty) {
                 this.dirty = false;
                 const changes = this.changes; this.changes = new Map();
-                const snapshot = this.events.slice();
+                const snapshot = this.events.slice(), started = Date.now();
                 try {await this.store!.save(snapshot, changes);}
-                catch (error) {this.persistence = 'unavailable'; this.storageFailure(error, 'write'); break;}
+                catch (error) {this.persistence = 'unavailable'; this.storageFailure(error, 'write', started); break;}
             }
         }).finally(() => {this.pending = undefined; if (this.dirty) this.schedule();});
     }
@@ -93,16 +102,19 @@ export class DiagnosticJournal implements ApplicationDiagnostics {
         else this.entryLengths.set(entry.id,raw.length);
         if(this.persistence!=='unavailable')this.changes.set(entry.id,raw);
     }
-    private trim(): void {
+    private markDirty(): void {
+        this.dirty = true;
         while (this.events.length > maxEntries || (this.serializedLength+Math.max(0,this.events.length-1)+2)*2 > maxBytes) {
             const removed = this.events.shift()!; this.tracker.remove(removed); this.change(removed,true);
         }
     }
     private notify(): void { for (const listener of this.listeners) {try {listener();} catch { /* Observers cannot break an operation. */ }} }
-    private storageFailure(error: unknown, stage: 'load' | 'write'): void {
+    private storageFailure(error: unknown, stage: 'load' | 'write', started: number): void {
         const raw = (error as {code?: unknown})?.code;
         const code = typeof raw === 'string' && /^[A-Z][A-Z0-9_]{0,79}$/.test(raw) ? raw : error instanceof SyntaxError ? 'DIAGNOSTIC_FORMAT_INVALID' : 'DIAGNOSTIC_STORAGE_UNAVAILABLE';
         this.changes.clear();
-        this.persistenceError = {stage, code}; console.warn('[ApplicationDiagnostic]', {operation: 'diagnostics.persist', stage, result: 'failure', code}); this.notify();
+        this.persistenceError = {stage, code};
+        console.warn('[ApplicationDiagnostic]', {operation: 'diagnostics.persist', operationId: randomUUID(), stage, result: 'failure', code, durationMs: Date.now() - started});
+        this.notify();
     }
 }

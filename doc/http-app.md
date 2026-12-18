@@ -628,6 +628,8 @@ release 沿用原 profile 数据；dev 默认使用 `<configDir>/http-dev/data`�
 
 界面“设置 → 系统日志”通过认证应用能力 `ApplicationBackend.diagnostics.query/onChange` 读取当前用户 Runtime 的重要事件。远程项目菜单/项目选择器旁的“项目状态”可在远端离线时打开，设置 → Cells 管理节点连接，项目状态提供连接事件及各项目入口。每个用户的 `/var/log/application-diagnostics.seq` 按独立 entry 和事务索引保存最多 500 组 / 512 KiB 安全元数据，连续相同事件保留起止时间、累计次数和有界关联样本，查询最多 200 组；它是用户系统文件空间中的有界应用事件记录，不是宿主运行日志或审计文件的任意读取接口。初始化或持久化失败会明确标识仅内存状态，查询失败显示错误与重试入口。客户端刷新可重新读取已保存事件，实时可用性需要重新探测；日志不含消息/文件/参数正文、密钥或请求头。多用户 HTTPS 回归覆盖身份隔离，真实 RPC 回归覆盖订阅与释放。
 
+应用日志按事件数组序列化后每个 UTF-16 码元两字节估算容量。新增、合并、来源结束、服务关停和启动恢复都按同一预算滚动淘汰最旧的整组记录，索引和条目的更新、删除在同一事务提交。旧版在关停后补写结束字段造成的轻微超限可以自动恢复。恢复时校验所有条目并把历史模块名 `nestos-node` 转成 `cells`，再按实际保留量清理。条目缺失、身份不符、格式损坏或超出恢复读取范围时仍保留原数据，报告持久化不可用。该机制无需定时扫描，不影响会话正文及宿主审计日志。
+
 默认排查 release 日志：运行日志 `/var/log/nestos/httpd.runtime.log`，审计日志 `/var/log/nestos/httpd.audit.jsonl`。dev 使用同目录的 `httpd.debug.runtime.log` 和 `httpd.debug.audit.jsonl`。目录和文件名不包含版本 ID，切换 release 后继续追加；版本 ID 保留在运行日志的启动记录中。每份 10 MiB，保留当前文件及追加 `.1`、`.2`、`.3` 的轮转文件，文件权限 0600。旧版本目录中的日志不自动迁移或删除。
 
 `[HTTPProcess]` 生命周期记录包含 UTC 时间、PID、角色、版本、operationId 和运行时长；release 的服务与启动器另带 serviceId。`process.start / process.signal / process.fatal / process.exit` 记录进程自身观察，`child.exit` 由父启动器独立记录子进程的退出码、退出信号及是否已请求停止，两类证据通过同一个服务进程 operationId 关联。未捕获异常和默认模式下未处理的 Promise 拒绝记录错误类型、错误码、有限 causeCodes 和源码位置，结构化事件不记录异常消息、业务参数、环境变量或完整进程报告，也不阻止 Node 失败退出。服务入口导入失败单独记录 `server.import`；`launcher.restart / launcher.health` 记录自动重启次数、退避和健康检查结果。服务自身的终结记录同步写入运行日志，避免只依赖启动器管道；多个日志写入者在轮转后重新跟随当前文件。

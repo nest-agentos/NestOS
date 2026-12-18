@@ -1,9 +1,12 @@
-import {FSError, type IFileSystem} from '@nestos/vfs-core';
+import {FSError, type IFileSystem, type ISeqFileReadTransaction} from '@nestos/vfs-core';
 import type {DiagnosticEvent} from '@nestos/app-contracts/services';
 import {clean} from './codec';
 
 const path = '/var/log/application-diagnostics.seq';
 export const maxEntries = 500, maxBytes = 512 * 1024;
+// Older writers could append both fields to every series after their final size check.
+const closeBytes = (JSON.stringify({endedAt: Number.MAX_SAFE_INTEGER, ending: 'restarted'}).length - 1) * 2;
+const maxReadBytes = maxBytes + maxEntries * closeBytes;
 interface Index {version: 2; revision: number; ids: string[]}
 
 /** Each series is a SeqFile entry; its updates and the bounded index commit atomically. */
@@ -15,24 +18,33 @@ export class DiagnosticStore {
     async load(): Promise<DiagnosticEvent[]> {
         if (!this.fs.meta.seq?.transaction) throw new FSError('ECAPABILITY', 'Diagnostic transactions unavailable');
         if (!await this.fs.driver.exists(path)) await this.fs.driver.createFile({parentPath: '/var/log', name: 'application-diagnostics.seq', type: 'seqfile', recursive: true});
-        return this.fs.meta.seq.transaction(async tx => {
-            this.index = await tx.getEntry(path, 'index');
-            if (this.index === null) {
-                const raw = await tx.getEntry(path, 'events'); this.legacy = raw !== null;
-                return raw === null ? [] : parseLegacy(raw);
-            }
-            const index = parseIndex(this.index); this.revision = index.revision;
-            const records = await tx.getEntriesMany(index.ids.map(id => ({fileIdOrPath: path, key: 'event:' + id})));
-            let bytes = 0;
-            return records.map((raw, position) => {
-                if (!raw || (bytes += raw.length * 2) > maxBytes) throw new FSError('EINVAL', 'Invalid diagnostic entries');
-                const event = clean(JSON.parse(raw));
-                if (event.id !== index.ids[position]) throw new FSError('EINVAL', 'Diagnostic identity mismatch');
-                return event;
-            });
+        const seq = this.fs.meta.seq;
+        const read = (tx: ISeqFileReadTransaction) => this.read(tx);
+        return seq.readTransaction ? seq.readTransaction(read, path) : seq.transaction!(read);
+    }
+    private async read(tx: ISeqFileReadTransaction): Promise<DiagnosticEvent[]> {
+        this.index = await tx.getEntry(path, 'index');
+        if (this.index === null) {
+            const raw = await tx.getEntry(path, 'events'); this.legacy = raw !== null;
+            return raw === null ? [] : parseLegacy(raw);
+        }
+        const index = parseIndex(this.index); this.revision = index.revision;
+        const records = await tx.getEntriesMany(index.ids.map(id => ({fileIdOrPath: path, key: 'event:' + id})));
+        let bytes = 0;
+        return records.map((raw, position) => {
+            if (!raw || (bytes += raw.length * 2) > maxReadBytes) throw new FSError('EINVAL', 'Invalid diagnostic entries');
+            const event = decodeStored(JSON.parse(raw));
+            if (event.id !== index.ids[position]) throw new FSError('EINVAL', 'Diagnostic identity mismatch');
+            this.original.set(event.id, raw);
+            return event;
         });
     }
+    private readonly original = new Map<string, string>();
     async save(events: DiagnosticEvent[], changed: Map<string, string | null>): Promise<void> {
+        // Reattaching a closed journal should not rewrite every unchanged row.
+        for (const [id, value] of this.original) if (changed.get(id) === value) changed.delete(id);
+        this.original.clear();
+        if (this.index !== null && !changed.size) return;
         const raw = JSON.stringify({version: 2, revision: this.revision + 1, ids: events.map(event => event.id)} satisfies Index);
         await this.fs.meta.seq!.transaction!(async tx => {
             if (!await tx.compareAndSet(path, 'index', {expected: this.index, value: raw})) throw new FSError('ECONFLICT', 'Diagnostic journal changed');
@@ -53,8 +65,16 @@ function parseIndex(raw: string): Index {
     return value;
 }
 function parseLegacy(raw: string): DiagnosticEvent[] {
-    if (raw.length * 2 > maxBytes) throw new FSError('EINVAL', 'Diagnostic journal too large');
+    if (raw.length * 2 > maxReadBytes) throw new FSError('EINVAL', 'Diagnostic journal too large');
     const value: unknown = JSON.parse(raw);
     if (!Array.isArray(value) || value.length > maxEntries) throw new FSError('EINVAL', 'Invalid legacy diagnostic journal');
-    return value.map(clean);
+    const events = value.map(decodeStored);
+    if (new Set(events.map(event => event.id)).size !== events.length) throw new FSError('EINVAL', 'Duplicate diagnostic identity');
+    return events;
+}
+function decodeStored(value: unknown): DiagnosticEvent {
+    if (value && typeof value === 'object' && 'module' in value && value.module === 'nestos-node') {
+        return clean({...value, module: 'cells'});
+    }
+    return clean(value);
 }
