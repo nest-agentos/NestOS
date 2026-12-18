@@ -32,13 +32,16 @@ it('respects the source branch and loads only a selected artifact',async()=>{
 it('opens an existing remote conversation only and releases both owners on hide',async()=>{
     const {remoteSessionPath}=await import('@nestos/app-contracts');
     const close=vi.fn(),destroy=vi.fn(),factory=vi.fn(async()=>({destroy}));
-    const projectConversation=vi.fn(async()=>({kind:'codex',close}));
-    const host={createChatFactory:()=>factory,services:{projects:{forFolder:async()=>({project:{id:'project'}}),remoteMounts:{projectConversation}}}};
+    const read=vi.fn(),readComposerDraft=vi.fn(async()=>({revision:'v'}));
+    const projectConversation=vi.fn(async()=>({kind:'codex',close,read,readComposerDraft}));
+    const host={createChatFactory:()=>factory,services:{projects:{forFolder:async()=>({path:'/project',project:{id:'project'}}),remoteMounts:{projectConversation}}}};
     const path=remoteSessionPath('/project','profile','existing');
     const record={discussionSessionId:path};
     const controller=new AbortController();
     const release=await mountGoalTool(host as any,document.createElement('div'),'chat',undefined,record as any,controller.signal,'b');
     await vi.waitFor(()=>expect(factory).toHaveBeenCalledTimes(1));
+    expect(factory).toHaveBeenCalledWith(expect.anything(),expect.objectContaining({conversationInitial:{deferredMetadata:true,issues:{},draft:{revision:'v'}}}));
+    expect(read).toHaveBeenCalledOnce();expect(readComposerDraft).toHaveBeenCalledOnce();
     expect(projectConversation.mock.calls[0]?.slice(0,3)).toEqual(['project','profile','existing']);
     controller.abort();await release();
     expect(close).toHaveBeenCalledTimes(1);expect(destroy).toHaveBeenCalledTimes(1);

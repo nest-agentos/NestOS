@@ -35,11 +35,13 @@ function sources(snapshot:KanbanTaskSnapshot|undefined,record:KanbanProjectRecor
 async function load(host:PageHost,slot:HTMLElement,kind:'chat'|'artifacts',source:Source,signal:AbortSignal){
     const operationId=randomUUID(),started=performance.now();
     const context=()=>({operationId,stage:kind,durationMs:Math.round(performance.now()-started)});
+    const indicator=document.createElement('span');
     try{
         signal.throwIfAborted();
-        slot.replaceChildren();
-        if(source.swarm)return await mountLinkedSwarm(host,slot,source.swarm,signal);
-        const dispose=kind==='chat'
+        indicator.setAttribute('role','status');indicator.textContent=t('kanban.loading');
+        slot.before(indicator);
+        signal.addEventListener('abort',()=>indicator.remove(),{once:true});
+        const dispose=source.swarm?await mountLinkedSwarm(host,slot,source.swarm,signal):kind==='chat'
             ?await (await import('./goal-chat')).mountChat(host,slot,source.path,signal,source.branch)
             :await (await import('./goal-artifacts')).mountArtifacts(host,slot,source.path,signal,source.branch);
         log.debug('goal.open',{...context(),result:'success'});
@@ -49,12 +51,13 @@ async function load(host:PageHost,slot:HTMLElement,kind:'chat'|'artifacts',sourc
         const code=(error as {code?:string})?.code;
         log.warn('goal.open',{...context(),result:'failure',code:code&&/^[A-Z_]{1,80}$/.test(code)?code:'GOAL_OPEN_FAILED'});
         slot.textContent=t('kanban.goals.failed');
-    }
+    }finally{indicator.remove();}
 }
 
 export async function mountGoalTool(host:PageHost,el:HTMLElement,kind:'chat'|'artifacts',snapshot:KanbanTaskSnapshot|undefined,
     record:KanbanProjectRecord,signal:AbortSignal,boardId:string){
     signal.throwIfAborted();
+    el.replaceChildren();
     const rows=sources(snapshot,record,boardId);
     if(!rows.length||kind==='chat'&&!host.createChatFactory){
         el.textContent=t('kanban.goals.empty');return async()=>{};
@@ -65,7 +68,14 @@ export async function mountGoalTool(host:PageHost,el:HTMLElement,kind:'chat'|'ar
     if(rows.length>1)el.append(select);
     let controller=new AbortController();
     let pending:ReturnType<typeof load>=Promise.resolve(undefined);
-    const stop=()=>controller.abort();
+    const releases=new Set<Promise<void>>();
+    const stop=()=>{
+        if(controller.signal.aborted)return;
+        controller.abort();
+        const cleanup=pending.then(release=>release?.()).catch(()=>log.warn('goal.close',{stage:kind,result:'failure',code:'GOAL_RELEASE_FAILED'}));
+        releases.add(cleanup);
+        void cleanup.finally(()=>releases.delete(cleanup));
+    };
     const open=()=>{
         stop();
         const slot=document.createElement('div'),source=rows[select.selectedIndex]!;
@@ -73,11 +83,8 @@ export async function mountGoalTool(host:PageHost,el:HTMLElement,kind:'chat'|'ar
         else slot.className='goal-'+kind;
         el.querySelector('div')?.remove();el.append(slot);
         const current=controller=new AbortController();
-        pending=pending.then(async release=>{
-            await release?.();
-            if(!signal.aborted)return load(host,slot,kind,source,current.signal);
-        });
+        pending=load(host,slot,kind,source,current.signal);
     };
     select.onchange=open;signal.addEventListener('abort',stop,{once:true});open();
-    return async()=>{stop();signal.removeEventListener('abort',stop);select.onchange=null;await (await pending)?.();};
+    return async()=>{stop();signal.removeEventListener('abort',stop);select.onchange=null;await Promise.all(releases);};
 }

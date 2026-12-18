@@ -10,13 +10,17 @@ async function remoteChat(host:PageHost,el:HTMLElement,target:Remote,signal:Abor
     const {projects}=host.services,{profileId,nativeSessionId,folder,archived}=target;
     if(!nativeSessionId||!profileId||!projects.remoteMounts)throw Error('REMOTE_SESSION_MISSING');
     const project=await projects.forFolder(folder);
-    if(!project)throw Error('PROJECT_NOT_FOUND');
+    if(!project||project.path!==folder)throw Error('PROJECT_NOT_FOUND');
     signal.throwIfAborted();
     const controls=conversationLifetime(await projects.remoteMounts.projectConversation(project.project.id,
         profileId,nativeSessionId,{signal,timeoutMs:8000},archived));
     try{
         signal.throwIfAborted();
+        const [,draft]=await Promise.all([controls.read({includeUsage:false,
+            ...(profileId==='codex'&&{historyWindow:'compact' as const})}),controls.readComposerDraft?.()]);
+        signal.throwIfAborted();
         const editor=await host.createChatFactory!()(el,{signal,conversation:controls,readOnly:archived,
+            conversationInitial:{deferredMetadata:true,issues:{},draft},
             conversationSource:{kind:controls.kind,label:profileId},
             conversationPath:id=>remoteSessionPath(folder,profileId,id,archived)});
         return async()=>{try{await editor.destroy();}finally{await controls.close();}};
