@@ -4,7 +4,7 @@ import {attachmentMetadata} from '../contracts/chat';
 import {identifyRuntimeAttachments} from './attachment-integrity';
 import type { InstructionQueueEdit, SessionInstruction, SessionInstructionInput, SessionInstructionQueue } from '../contracts/instruction-queue';
 import type { SessionStatus } from '../core/types';
-import type { InstructionQueueStore, StoredInstructionQueue } from '../persistence/instruction-queue-store';
+import type { BoundQueueReader, InstructionQueueStore, StoredInstructionQueue } from '../persistence/instruction-queue-store';
 import { instructionQueueProjection } from '../persistence/instruction-queue-store';
 import type { SessionHost } from '../utils/host-ports';
 import { acceptedInstruction, assertInstructionSize, assertPreparedInstruction, editInstructionQueue, prepareInstruction, instructionDigest, queueError } from './instruction-queue-rules';
@@ -195,8 +195,8 @@ export class SessionInstructionQueues {
         }, 'pause');
     }
 
-    async restore(sessionId: string): Promise<SessionInstructionQueue> {
-        const queue = await this.get(sessionId);
+    async restore(sessionId: string, bound?: BoundQueueReader): Promise<SessionInstructionQueue> {
+        const queue = await this.ports.store.read(sessionId, bound);
         if (queue.revision > 0) this.report(queue);
         if (queue.items.length) { this.tracked.add(sessionId); this.wake(sessionId); }
         return instructionQueueProjection(queue);

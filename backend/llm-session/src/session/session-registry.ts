@@ -147,6 +147,7 @@ export class SessionRegistry {
 
         return {
             sessionId: this._boundSessionId,
+            boundBranch: state && this.loadedBranch(state),
             sessions,
             status,
             isRunning: status === 'running' || status === 'queued',

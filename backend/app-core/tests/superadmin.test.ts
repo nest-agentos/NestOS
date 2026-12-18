@@ -10,6 +10,7 @@ import {
     type SuperadminHostPort,
 } from '../src/superadmin';
 import { superadminInitialTitle } from '../src/superadmin/session-context';
+import {authorizeManagementSessionAccess, protectManagementRepository} from '../src/superadmin/session-access';
 import {SuperadminStore} from '../src/superadmin/store';
 import { UserEventService } from '../src/events/service';
 import type { ProjectFolder, ProjectService } from '../src/projects/project-service';
@@ -283,6 +284,60 @@ async function setupFixture(options: {
 }
 
 describe('SuperadminService core workflows & security boundaries', () => {
+    it('reads a single binding per gate and reuses only the opening manifest', async () => {
+        const {service, repository} = await setupFixture();
+        const {sessionId} = await service.createSessionDraft();
+        const metadata = vi.spyOn(repository, 'getManifest'), binding = vi.spyOn(service.store, 'getSession');
+        const pending = vi.spyOn(repository, 'isSessionDeletionPending'), list = vi.spyOn(service.store, 'listSessions');
+        const summary = vi.spyOn(service, 'openSession');
+        const manifest = await repository.getManifest(sessionId);
+        await authorizeManagementSessionAccess(service, sessionId, manifest);
+        expect(metadata).toHaveBeenCalledOnce();
+        expect(binding).toHaveBeenCalledOnce();
+        await authorizeManagementSessionAccess(service, sessionId);
+        expect(metadata).toHaveBeenCalledTimes(2);
+        expect(binding).toHaveBeenCalledTimes(2);
+        expect(pending).toHaveBeenCalledTimes(2);
+        await expect(protectManagementRepository(repository, service).getManifest(sessionId)).resolves.toEqual(manifest);
+        expect(metadata).toHaveBeenCalledTimes(3);
+        expect(binding).toHaveBeenCalledTimes(3);
+        expect(summary).not.toHaveBeenCalled();
+        expect(list).not.toHaveBeenCalled();
+    });
+
+    it('rejects changed identity, relocation, missing manifest and pending deletion on reauthorization', async () => {
+        const {service, repository} = await setupFixture();
+        const {sessionId} = await service.createSessionDraft();
+        const manifest = await repository.getManifest(sessionId);
+        const check = () => authorizeManagementSessionAccess(service, sessionId);
+        await expect(authorizeManagementSessionAccess(service, sessionId, {...manifest, id: 'other'})).rejects.toMatchObject({code: 'ENOENT'});
+        const read = vi.spyOn(repository, 'getManifest');
+        read.mockResolvedValueOnce({...manifest, folder: '/other/@sessions'});
+        await expect(check()).rejects.toMatchObject({code: 'ENOENT'});
+        read.mockRejectedValueOnce(new FSError('ENOENT', 'Session not found'));
+        await expect(check()).rejects.toMatchObject({code: 'ENOENT'});
+        vi.spyOn(repository, 'isSessionDeletionPending').mockResolvedValueOnce(true);
+        await expect(check()).rejects.toMatchObject({code: 'ENOENT'});
+        const binding = (await service.store.getSession(sessionId))!;
+        vi.spyOn(service.store, 'getSession').mockResolvedValueOnce({...binding, ownerId: 'other'})
+            .mockResolvedValueOnce({...binding, sessionId: 'other'});
+        await expect(check()).rejects.toMatchObject({remoteCode: 'SUPERADMIN_SESSION_REQUIRED'});
+        await expect(check()).rejects.toMatchObject({remoteCode: 'SUPERADMIN_SESSION_REQUIRED'});
+    });
+
+    it('rejects permission revocation during an open and gates later activation before metadata reads', async () => {
+        const {service, repository, setPermissions} = await setupFixture();
+        const {sessionId} = await service.createSessionDraft();
+        const manifest = await repository.getManifest(sessionId), read = vi.spyOn(repository, 'getManifest');
+        vi.spyOn(repository, 'isSessionDeletionPending').mockImplementationOnce(async () => {
+            setPermissions(false, false);
+            return false;
+        });
+        await expect(authorizeManagementSessionAccess(service, sessionId, manifest)).rejects.toMatchObject({code: 'EACCES'});
+        await expect(authorizeManagementSessionAccess(service, sessionId)).rejects.toMatchObject({remoteCode: 'SUPERADMIN_PERMISSION_DENIED'});
+        expect(read).not.toHaveBeenCalled();
+    });
+
     it('queries the operator mail archive with a time window and no body or read-state changes', async () => {
         const f = await setupFixture();
         const session = await f.service.createSessionDraft({title: 'Mail'});

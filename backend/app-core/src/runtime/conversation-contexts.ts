@@ -5,13 +5,14 @@ import type { ICommandBus, SessionSnapshot, SessionViewPort, SessionEventEnvelop
 export interface ConversationClient {
     sessionManager: Pick<SessionViewPort, 'onEvent' | 'onGlobalEvent'> & {
         getSnapshot(): SessionSnapshot;
+        isGeneratingLocally?(): boolean;
         refreshHistory?(sessionId: string, branch: string): Promise<void>;
     };
     commandBus: ICommandBus;
 }
 
 export interface ConversationLease extends ConversationClient { dispose(): Promise<void> }
-interface Entry { pending: Promise<ConversationLease>; users: number; touched: number }
+interface Entry { pending: Promise<ConversationLease>; manager?: ConversationClient['sessionManager']; users: number; touched: number }
 interface ContextOptions {
     idleMs?: number;
     maxIdle?: number;
@@ -41,6 +42,7 @@ export class ConversationContexts {
         try {
             const context = await owned.pending;
             if (this.closed) throw new FSError('EIO', 'Conversation host is closed');
+            owned.manager = context.sessionManager;
             if (reused && context.sessionManager.refreshHistory) {
                 const snap = context.sessionManager.getSnapshot();
                 const branch = snap.view?.manifest.currentBranch;
@@ -70,6 +72,13 @@ export class ConversationContexts {
             });
             return {...context, dispose: async () => {stop(); await context.dispose();}};
         } catch (error) { await context.dispose(); throw error; }
+    }
+    /** A late observer can catch up without acquiring or extending an execution lease. */
+    activeSnapshot(sessionId: string): SessionSnapshot | undefined {
+        const manager = !this.closed && this.contexts.get(sessionId)?.manager;
+        if (!manager || !manager.isGeneratingLocally?.()) return;
+        const snapshot = manager.getSnapshot();
+        if (snapshot.sessionId === sessionId && snapshot.isRunning) return snapshot;
     }
     subscribe(listener: (sessionId: string, event: SessionEventEnvelope, snapshot: SessionSnapshot) => void): () => void {
         this.listeners.add(listener); return () => {this.listeners.delete(listener);};

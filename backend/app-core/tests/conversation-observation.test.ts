@@ -4,6 +4,34 @@ import {openApplicationView} from '../src/host';
 import {textRuntime} from './helpers/text-runtime';
 const cleanup:Array<()=>Promise<void>>=[];
 afterEach(async()=>{for(const close of cleanup.splice(0).reverse())await close();vi.restoreAllMocks();});
+it('joins an active host run with its current text, follows new chunks and observes completion', async () => {
+    const f = await textRuntime(); cleanup.push(f.close);
+    const id = f.input.sessionId;
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    f.fetch.mockImplementationOnce(async () => new Response(new ReadableStream({start(controller){stream = controller;}}),
+        {headers: {'content-type': 'text/event-stream'}}));
+    const send = (content: string) => stream.enqueue(new TextEncoder().encode(
+        `data: ${JSON.stringify({id:'response',choices:[{index:0,delta:{role:'assistant',content},finish_reason:null}]})}\n\n`));
+    const pending = f.view.backend.generateText(f.input);
+    try {
+        await vi.waitFor(() => expect(stream).toBeDefined(), {timeout: 10000});
+        send('Before join');
+        await vi.waitFor(() => expect(JSON.stringify(f.runtime.conversationObservation?.activeSnapshot(id))).toContain('Before join'));
+        const reader = await openApplicationView(f.runtime); cleanup.push(() => reader.close());
+        const session = await reader.backend.openSessionView(id); cleanup.push(() => session.dispose());
+        const manager = reader.services.sessionManager, events = vi.fn();
+        const stop = manager.onEvent(events); cleanup.push(async () => stop());
+        const initial = await session.activate('main');
+        expect(JSON.stringify(initial.snapshot)).toContain('Before join');
+        events.mockClear();
+        send(' and after');
+        await vi.waitFor(() => expect(JSON.stringify(manager.getSnapshot())).toContain('Before join and after'));
+        expect(events).toHaveBeenCalled();
+        stream.enqueue(new TextEncoder().encode('data: {"id":"response","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')); stream.close();
+        expect(await pending).toBe('Before join and after');
+        await vi.waitFor(() => expect(manager.getSnapshot().isRunning).toBe(false));
+    } finally { await f.view.backend.cancelTextGeneration(f.input.operationId); await pending.catch(() => {}); }
+}, 20000);
 it('shows background generation thinking and content in a separately opened Session before completion',async()=>{
  const f=await textRuntime();cleanup.push(f.close);
  const reader=await openApplicationView(f.runtime);cleanup.push(()=>reader.close());

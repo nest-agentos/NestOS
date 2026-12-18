@@ -7,6 +7,7 @@ import {AttachmentProcessor} from './attachment-processor';
 import type { InstructionQueueEdit, SessionInstruction, SessionInstructionInput, SessionInstructionQueue } from '../contracts/instruction-queue';
 import type { TaskInput } from '../core/types';
 import type { InstructionQueueSessions } from '../persistence/instruction-queue-sessions';
+import type { BoundQueueReader } from '../persistence/instruction-queue-store';
 import type { PersistedRound } from '../persistence/round-types';
 import { resolveSessionExecutionMode } from './session-execution-mode';
 import type { SessionInstructionQueues } from './instruction-queue';
@@ -63,7 +64,7 @@ export class SessionInstructions {
     hasPending(): boolean { return this.pending.size > 0 || this.runtime.hasPending(id => !!this.registry.getSessionRuntime(id)); }
     edit(id: string, edit: InstructionQueueEdit) { return this.queues.edit(id, edit); }
     pause(id: string) { return this.queues.pause(id); }
-    restore(id: string) { return this.queues.restore(id); }
+    restore(id: string, bound: BoundQueueReader) { return this.queues.restore(id, bound); }
     dispose(): void { this.closed = true; this.release(); }
     async whenIdle(): Promise<void> {
         while (this.pending.size) await Promise.allSettled([...this.pending]);

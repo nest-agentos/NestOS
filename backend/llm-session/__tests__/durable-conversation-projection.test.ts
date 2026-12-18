@@ -38,6 +38,29 @@ describe('DurableConversationProjection', () => {
         expect(await session.sharedHistory('conversation/manifest')).toHaveLength(2);
     });
 
+    it('keeps idle binding timestamps local and persists real status and unread changes', async () => {
+        const engine = {getManifest: async () => manifest} as unknown as ISessionRepository;
+        const projection = new DurableConversationProjection(engine);
+        const runtime = {sessionId: session.id, status: 'idle' as const, unreadCount: 0, lastActiveTime: 10};
+        const write = vi.spyOn(session, 'setShared');
+        await projection.syncAndReadBranch(session, session.id, runtime, manifest);
+        expect(write).toHaveBeenCalledTimes(2);
+        write.mockClear();
+        for (let now = 11; now < 21; now++) {
+            await projection.syncAndReadBranch(session, session.id, {...runtime, lastActiveTime: now}, manifest);
+        }
+        expect(write).not.toHaveBeenCalled();
+        await projection.syncAndReadBranch(session, session.id, {...runtime, unreadCount: 1, lastActiveTime: 21}, manifest);
+        await projection.syncAndReadBranch(session, session.id, {...runtime, unreadCount: 1, status: 'running', lastActiveTime: 22}, manifest);
+        expect(write).toHaveBeenCalledTimes(2);
+        expect(write.mock.calls.map(([, , options]) => options?.expectedVersion)).toEqual([1, 2]);
+        expect((await session.getShared('conversation/runtime'))?.value).toEqual(
+            {...runtime, status: 'running', unreadCount: 1, lastActiveTime: 22});
+        await projection.sync(session, session.id, {...runtime, unreadCount: 1, status: 'running', lastActiveTime: 23}, manifest);
+        expect(write).toHaveBeenCalledTimes(3);
+        expect((await session.getShared('conversation/runtime'))?.value).toMatchObject({lastActiveTime: 23});
+    });
+
     it('reuses a caller-read manifest instead of reading the Session record again', async () => {
         let reads = 0;
         const engine = { getManifest: async () => { reads++; return manifest; } } as unknown as ISessionRepository;

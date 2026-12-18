@@ -1,6 +1,6 @@
 import {isHarnessConnectionSnapshot} from '../session/harness-binding';
 import {isAttachmentContentIdentity} from '../contracts/chat';
-import type { JsonValue, Kernel } from '@nestos/durable-kernel';
+import type { JsonValue, Kernel, SessionHandle } from '@nestos/durable-kernel';
 import {KernelError, KernelErrorCode} from '@nestos/durable-kernel';
 import type { SessionInstructionQueue } from '../contracts/instruction-queue';
 import { flowRevisionDigest } from '@nestos/llm-flow';
@@ -14,6 +14,7 @@ import {isTargetSelection, isTargetRef, assertSelectedTarget} from '@nestos/llm-
 import {boundFlowIdentity} from '../session/flow-target';
 
 export const INSTRUCTION_QUEUE_KEY = 'conversation/instructions';
+export type BoundQueueReader = Pick<SessionHandle, 'id' | 'getShared'>;
 export interface StoredInstructionQueue extends SessionInstructionQueue {
     accepted?: Array<{ id: string; digest: string }>;
 }
@@ -44,8 +45,9 @@ export async function hasAcceptedSessionInstruction(kernel: Kernel, sessionId: s
 export class InstructionQueueStore {
     constructor(private readonly kernel: Kernel) {}
 
-    async read(sessionId: string): Promise<StoredInstructionQueue> {
-        const session = await this.kernel.inspectSession(sessionId);
+    async read(sessionId: string, bound?: BoundQueueReader): Promise<StoredInstructionQueue> {
+        // During a bind the validated handle already resolves this session's storage.
+        const session = bound?.id === sessionId ? bound : await this.kernel.inspectSession(sessionId);
         const entry = await session.getShared(INSTRUCTION_QUEUE_KEY);
         if (!entry) return { sessionId, revision: 0, paused: false, items: [] };
         const value = entry.value as unknown as StoredInstructionQueue & { schemaVersion?: number };

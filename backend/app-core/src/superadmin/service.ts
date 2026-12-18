@@ -17,7 +17,7 @@ import type {MailDeletion} from '../mail/state';
 import {saveLocalSessionArchive} from '../session/local-archive-yaml';
 import { createModuleLogger, diagnosticContext, formatDefaultFileTitle, randomUUID } from '@nestos/common';
 import type { EffectExecutionContext, Kernel } from '@nestos/durable-kernel';
-import type { FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
+import type { ConversationManifest, FlowDefinitionStore, ISessionRepository, VFSAgentService } from '@nestos/llm-session';
 import {hasAcceptedSessionInstruction} from '@nestos/llm-session';
 import {mapConcurrent} from '../utils/map-concurrent';
 import type { LocalApplicationServices, SessionDeletionAcceptance } from '@nestos/app-contracts/services';
@@ -101,6 +101,7 @@ import type {KanbanActivityQuery} from './kanban-activity';
 
 import { isSuperadminSessionFolder, LEGACY_SUPERADMIN_TITLE, SUPERADMIN_INSTRUCTIONS, SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 import {readSessionHistory, SESSION_HISTORY_LIMIT} from './session-history';
+import {localSessionAccess} from './session-access';
 
 export { SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 
@@ -1160,6 +1161,21 @@ export class SuperadminService implements SuperadminPort {
         return this.authorizer.require({capability: 'view', sessionId, operation: 'superadmin.session.open'});
     }
 
+    /** Authorize a read without projecting a title or rereading the binding verified by the authorizer. */
+    async [localSessionAccess](sessionId: string, manifest?: ConversationManifest): Promise<void> {
+        if (!sessionId) throw new FSError('EINVAL', 'A superadmin session identity is required');
+        const revision = await this.requireSessionView(sessionId);
+        const repository = this.deps.sessionRepository;
+        const [pending, current] = await Promise.all([
+            repository.isSessionDeletionPending?.(sessionId), manifest ?? repository.getManifest(sessionId),
+        ]);
+        if (pending) throw new FSError('ENOENT', 'Superadmin session is pending deletion');
+        if (current.id !== sessionId || !isSuperadminSessionFolder(current.folder))
+            throw new FSError('ENOENT', 'Superadmin session is unavailable');
+        if (revision !== this.hostPort.authorizationRevision())
+            throw new FSError('EACCES', 'Superadmin session authorization changed');
+    }
+
     async openSession(sessionId: string): Promise<SuperadminSessionSummary> {
         await this.requireSessionView(sessionId);
         if (await this.deps.sessionRepository.isSessionDeletionPending?.(sessionId)) throw new FSError('ENOENT', 'Superadmin session is pending deletion');
@@ -1402,7 +1418,7 @@ export class SuperadminService implements SuperadminPort {
 
     private async ownsSession(sessionId: string, actorId: string): Promise<boolean> {
         const binding = await this.store.getSession(sessionId);
-        return Boolean(binding && binding.ownerId === actorId);
+        return binding?.sessionId === sessionId && binding.ownerId === actorId;
     }
 
     private async handlePermissionsChanged(): Promise<void> {

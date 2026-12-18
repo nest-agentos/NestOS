@@ -108,6 +108,20 @@ async function fixture() {
     return { kernel, store, index, ports, queues, submit, logger, setReady: (value: boolean) => { ready = value; } };
 }
 
+it('ignores a reader bound to another session and validates the queue from the matching reader', async () => {
+    const f = await fixture();
+    const getShared = vi.fn(async () => ({value: {sessionId: 'other'}, version: 3}));
+    const inspect = vi.spyOn(f.kernel, 'inspectSession');
+    const foreign = {id: 'other', getShared} as unknown as import('../src/persistence/instruction-queue-store').BoundQueueReader;
+    expect(await f.queues.restore('s', foreign)).toMatchObject({sessionId: 's', revision: 0});
+    expect(getShared).not.toHaveBeenCalled();
+    expect(inspect).toHaveBeenCalledWith('s');
+    await expect(f.queues.restore('s', {...foreign, id: 's'})).rejects.toMatchObject({code: 'QUEUE_STORAGE_INVALID'});
+    expect(getShared).toHaveBeenCalledWith('conversation/instructions');
+    expect(getShared).toHaveBeenCalledOnce();
+    expect(inspect).toHaveBeenCalledOnce();
+});
+
 it('persists edits and dispatches the selected order once, with frozen input and no frontend', async () => {
     const f = await fixture(), mutable = input('a');
     await f.queues.enqueue('s', mutable); mutable.text = 'changed later'; mutable.overrides!.connectionId = 'changed';

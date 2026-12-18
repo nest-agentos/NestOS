@@ -242,7 +242,7 @@ export interface ApplicationRuntime {
     runCatalog: RunCatalog;
     createView(): Promise<import('./conversation-system').OwnedConversationView>;
     openConversation(sessionId: string): Promise<import('./conversation-contexts').ConversationLease>;
-    conversationObservation?: Pick<ConversationContexts, 'subscribe'>;
+    conversationObservation?: Pick<ConversationContexts, 'subscribe' | 'activeSnapshot'>;
     startBackground?(): void;
     prepareSession?(sessionId: string): Promise<boolean>;
     quiesce(): Promise<void>;

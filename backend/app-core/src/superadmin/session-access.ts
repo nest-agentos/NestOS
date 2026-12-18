@@ -6,6 +6,17 @@ import type {SessionLifecycleService} from '@nestos/app-contracts/services';
 import {isSuperadminSessionFolder} from './session-context';
 import {deletionBatchIds, rejectedDeletion, reportDeletionFailure, requestSessionDeletions, type DeletionDiagnosticSink} from '@nestos/llm-session';
 
+/** Only the local host can supply a manifest it just read. This hook is not part of the RPC port. */
+export const localSessionAccess = Symbol('superadmin.session.access');
+type ManagementAccess = SuperadminPort & {
+    [localSessionAccess]?(sessionId: string, manifest?: ConversationManifest): Promise<void>;
+};
+
+export async function authorizeManagementSessionAccess(management: ManagementAccess, sessionId: string, manifest?: ConversationManifest) {
+    if (management[localSessionAccess]) return management[localSessionAccess](sessionId, manifest);
+    await management.openSession(sessionId);
+}
+
 export function isManagementFolder(folder?: string | null): boolean {
     if (typeof folder !== 'string') return false;
     const path = normalizeVirtualPath(folder);
@@ -126,7 +137,8 @@ export async function authorizeManagementSessionRead(repository: ISessionReposit
 }
 
 export async function authorizeManagementManifestRead(management: SuperadminPort | undefined, manifest?: ConversationManifest) {
-    if (manifest && isManagementFolder(manifest.folder)) await management?.openSession(manifest.id);
+    if (management && manifest && isManagementFolder(manifest.folder))
+        await authorizeManagementSessionAccess(management, manifest.id, manifest);
 }
 
 async function guardSession(repository: ISessionRepository, management: SuperadminPort, method: string, args: unknown[]) {

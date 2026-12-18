@@ -20,7 +20,7 @@ export interface FilesRecord {
 
 /** Host-owned namespace configurations. Unconfigured sessions have no file grants. */
 export class SessionFilesService {
-    beforeAcquire?: (sessionId: string) => Promise<void>;
+    beforeAcquire?: (sessionId: string, hasGrants?: boolean) => Promise<void>;
     workspaceComposer?: (id: string, mount: FileSystemMount) => Promise<FileSystemSourceOwner | undefined>;
     workspaceProvider?: (id: string, mount: SessionMountRecord) => Promise<FileSystemSourceOwner | undefined>;
     invalidate(id: string): Promise<void> {
@@ -164,7 +164,6 @@ export class SessionFilesService {
     /** Fixed revision: a change revokes all derived contexts, including tool scopes. */
     acquireFiles(sessionId: string, cwd?: string): Promise<FileSystemContextOwner> {
         return this.serial(sessionId, async () => {
-            await this.beforeAcquire?.(sessionId);
             const { view: source, configuredCwd } = await this.get(sessionId);
             const directory = normalizeVirtualPath(cwd ?? configuredCwd);
             if (directory !== '/' && !await this.isDirectory(source, directory)) throw new FSError('ENOTDIR', 'Working directory is unavailable');
@@ -185,6 +184,7 @@ export class SessionFilesService {
     /** Called inside the Session queue: cwd and grants belong to the same revision. */
     private async get(id: string): Promise<{ view: FileSystemView; configuredCwd: string }> {
         const record = await this.inspect(id);
+        await this.beforeAcquire?.(id, !!record?.mounts.length);
         let view = this.views.get(id);
         if (view && (view.revision !== (record?.revision ?? 0) || record?.state !== 'active' && record !== null)) {
             await this.revokeSessionViews(id);

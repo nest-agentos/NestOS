@@ -47,20 +47,51 @@ it('opens a direct initial target without listing unrelated Sessions or reading 
     expect(workspace.initialSession?.manifest.id).toBe(id);
     expect(all).not.toHaveBeenCalled(); expect(navigation).not.toHaveBeenCalled(); expect(history).not.toHaveBeenCalled();
 });
-it('overlaps execution preparation with project and workspace reads before acquiring files', async () => {
-    const execution = deferred<boolean>(), prepareSession = vi.fn(() => execution.promise);
+it('overlaps authorized file, project and workspace reads without creating an execution context', async () => {
+    const prepareSession = vi.fn(), acquireConversation = vi.fn();
     const project = deferred<undefined>(), workspace = deferred<undefined>();
     const getManifest = vi.fn(async () => ({id: 'target', folder: '/target'}));
     const forFolder = vi.fn(() => project.promise), fixedWorkspace = vi.fn(() => workspace.promise);
     const release = vi.fn(async () => {}), acquireFiles = vi.fn(async () => ({context: {}, release}));
-    const work = openSessionView({prepareSession, sessionRepository: {getManifest}, projects: {forFolder}, directoryMounts: {fixedWorkspace},
+    const work = openSessionView({prepareSession, acquireConversation, sessionRepository: {getManifest}, projects: {forFolder}, directoryMounts: {fixedWorkspace},
         sessionFiles: {acquireFiles}} as unknown as LocalApplicationServices, 'target');
     await vi.waitFor(() => {expect(forFolder).toHaveBeenCalledOnce(); expect(fixedWorkspace).toHaveBeenCalledOnce();});
-    expect(acquireFiles).not.toHaveBeenCalled(); project.resolve(undefined); workspace.resolve(undefined);
-    expect(prepareSession).toHaveBeenCalledOnce();
-    execution.resolve(true);
+    expect(acquireFiles).toHaveBeenCalledOnce(); project.resolve(undefined); workspace.resolve(undefined);
+    expect(prepareSession).not.toHaveBeenCalled();
+    expect(acquireConversation).not.toHaveBeenCalled();
     const view = await work; await view.dispose();
     expect(getManifest).toHaveBeenCalledOnce(); expect(acquireFiles).toHaveBeenCalledOnce(); expect(release).toHaveBeenCalledOnce();
+});
+it('releases authorized files if concurrent project lookup fails', async () => {
+    const release = vi.fn(), denied = new Error('denied');
+    await expect(openSessionView({sessionRepository: {getManifest: async () => ({id: 'target'})},
+        projects: {forFolder: async () => {throw denied;}},
+        sessionFiles: {acquireFiles: async () => ({context: {}, release})},
+    } as unknown as LocalApplicationServices, 'target')).rejects.toBe(denied);
+    expect(release).toHaveBeenCalledOnce();
+});
+it('opens an existing durable session without preparing a writer on each browser refresh', async () => {
+    const {runtime, id} = await fixture();
+    const first = await openApplicationView(runtime); cleanup.push(() => first.close());
+    const initial = await first.backend.openSessionView(id);
+    expect((await initial.activate()).sessionId).toBe(id);
+    await first.close();
+    const writer = vi.spyOn(runtime, 'openConversation'), prepare = vi.spyOn(runtime, 'prepareSession');
+    const client = await openApplicationView(runtime); cleanup.push(() => client.close());
+    const view = await client.backend.openSessionView(id);
+    expect((await view.activate()).manifest.id).toBe(id);
+    expect(writer).not.toHaveBeenCalled(); expect(prepare).not.toHaveBeenCalled();
+});
+it('refuses a pending deletion before both acquisition and later activation of an already durable session', async () => {
+    const {runtime, id} = await fixture(), client = await openApplicationView(runtime);
+    cleanup.push(() => client.close());
+    const view = await client.backend.openSessionView(id);
+    await view.activate();
+    await runtime.sessionRepository.requestSessionDeletion(id, 'delete-before-reactivation');
+    const acquire = vi.spyOn(runtime.sessionFiles, 'acquireFiles');
+    await expect(view.activate()).rejects.toMatchObject({code: 'ENOENT'});
+    await expect(client.backend.openSessionView(id)).rejects.toMatchObject({code: 'ENOENT'});
+    expect(acquire).not.toHaveBeenCalled();
 });
 it('skips a redundant management workspace lookup without bypassing activation authorization', async () => {
     const getManifest = vi.fn(async () => ({id: 'managed', folder: SUPERADMIN_SESSIONS_FOLDER}));
@@ -77,6 +108,21 @@ it('skips a redundant management workspace lookup without bypassing activation a
         expect(openSession).toHaveBeenCalledTimes(2); expect(execute).not.toHaveBeenCalled();
     } finally {await view.dispose();}
     expect(release).toHaveBeenCalledOnce();
+});
+it('does not read project roots for an attachment-only namespace but still enforces move and revocation guards', async () => {
+    const {runtime, id} = await fixture(), files = runtime.sessionFiles;
+    const record = await files.inspect(id);
+    const isolated = await files.configure(id, {mounts: [], cwd: '/'}, record?.revision ?? 0);
+    const catalog = vi.spyOn(runtime.projects, 'list');
+    const moves = vi.spyOn(runtime.projects.sessionMoves, 'ready');
+    const lease = await files.acquireFiles(id);
+    await lease.release();
+    expect(catalog).not.toHaveBeenCalled();
+    expect(moves).toHaveBeenCalledWith(id);
+    moves.mockResolvedValueOnce(false);
+    await expect(files.acquireFiles(id)).rejects.toMatchObject({code: 'EBUSY'});
+    await files.disable(id, isolated.revision);
+    await expect(files.acquireFiles(id)).rejects.toMatchObject({code: 'EACCES'});
 });
 it.each([false, true])('checks session file roots against one full catalog per acquisition (index=%s)', async indexed => {
     const {runtime} = await fixture(), projects = runtime.projects;

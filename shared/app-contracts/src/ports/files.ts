@@ -13,7 +13,8 @@ export interface SessionMountRecord {
 export interface SessionFilesChange {sessionId?: string; sourceId?: string}
 
 export interface SessionFilesService {
-    beforeAcquire?: (sessionId: string) => Promise<void>;
+    /** Only the serialized admission path can establish that a namespace has no user grants. */
+    beforeAcquire?: (sessionId: string, hasGrants?: boolean) => Promise<void>;
     workspaceComposer?: (id: string, mount: FileSystemMount) => Promise<FileSystemSourceOwner | undefined>;
     workspaceProvider?: (id: string, mount: SessionMountRecord) => Promise<FileSystemSourceOwner | undefined>;
     invalidate(id: string): Promise<void>;

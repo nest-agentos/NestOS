@@ -23,14 +23,15 @@ async function fixture(canWriteSession: (sessionId: string) => Promise<boolean>)
     await engine.init();
     cleanup.push(() => engine.dispose());
     const sessionId = await engine.createSession('Session');
+    const logger = {debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn()};
     const managerInstance = new SessionManager(engine, { getAgentConfig: async (id: string) => id === 'memory-agent' ? {
         id, memoryPolicy: { namespaceId: 'agent', readScopes: ['project'], writeScopes: ['project'] },
     } : undefined } as never, {
-        kernel, dagPlugins: {} as never, flowStore: {} as never, canWriteSession,
+        kernel, dagPlugins: {} as never, flowStore: {} as never, canWriteSession, hostPorts: {logger},
     });
     cleanup.push(async () => managerInstance.destroy());
     await managerInstance.bindSession(sessionId);
-    return { engine, sessionId, sessionManager: managerInstance, kernel };
+    return { engine, sessionId, sessionManager: managerInstance, kernel, logger };
 }
 
 describe('Session single-writer gate', () => {
@@ -125,4 +126,102 @@ it('shares the Kernel open during simultaneous binds and never projects a delta 
     }
     expect(read).not.toHaveBeenCalled();
     await events.return?.();
+});
+
+it('restores the latest queue after binding without a second storage lookup', async () => {
+    const {kernel, sessionManager, sessionId} = await fixture(async () => true);
+    const handle = await kernel.openSession(sessionId);
+    const value = {schemaVersion: 1, sessionId, paused: true, items: []};
+    await handle.setShared('conversation/instructions', value, {expectedVersion: null});
+    const inspect = vi.spyOn(kernel, 'inspectSession');
+    const bound = await sessionManager.bindSession(sessionId);
+    expect(bound.instructionQueue).toMatchObject({sessionId, revision: 1, paused: true, items: []});
+    expect(inspect).not.toHaveBeenCalled();
+    await handle.setShared('conversation/instructions', {...value, paused: false}, {expectedVersion: 1});
+    const next = await sessionManager.bindSession(sessionId);
+    expect(next.instructionQueue).toMatchObject({sessionId, revision: 2, paused: false, items: []});
+    expect(inspect).not.toHaveBeenCalled();
+});
+
+it('reads the history and queue without replacing a running owner or projecting reader state', async () => {
+    const {kernel, sessionManager: owner, sessionId, engine} = await fixture(async () => true);
+    const activity = owner['ownedExecutionActivity']!;
+    const reader = new SessionManager(engine, {} as never, {
+        kernel, executionActivity: activity, dagPlugins: {} as never, flowStore: {} as never,
+    });
+    cleanup.push(async () => reader.destroy());
+    const handle = await kernel.openSession(sessionId);
+    await handle.setShared('conversation/instructions', {schemaVersion: 1, sessionId, paused: true, items: []}, {expectedVersion: null});
+    activity.begin(sessionId, () => {});
+    owner['runs']['callbacks'].onStatusChange(sessionId, 'running');
+    const runtime = () => handle.getShared('conversation/runtime');
+    await vi.waitFor(async () => expect((await runtime())?.value).toMatchObject({status: 'running'}));
+    const before = await runtime();
+    vi.spyOn(kernel, 'openSession').mockResolvedValueOnce(handle);
+    const reads = vi.spyOn(handle, 'getShared'), batch = vi.spyOn(handle, 'getSharedMany' as const), writes = vi.spyOn(handle, 'setShared');
+    const bound = await reader.bindSession(sessionId, {createMissing: false});
+    expect(bound).toMatchObject({boundBranch: 'main', isRunning: true, instructionQueue: {paused: true, revision: 1}});
+    expect(reader.isGeneratingLocally()).toBe(false);
+    expect(owner.isGeneratingLocally()).toBe(true);
+    expect(reads.mock.calls).toEqual([['conversation/instructions']]);
+    expect(batch).not.toHaveBeenCalled();
+    expect(writes).not.toHaveBeenCalled();
+    expect(await runtime()).toEqual(before);
+    owner['runs']['callbacks'].onStatusChange(sessionId, 'completed');
+    activity.finish(sessionId);
+    await vi.waitFor(async () => expect((await runtime())?.value).toMatchObject({status: 'completed'}));
+});
+
+it('keeps the loaded branch in snapshots across a switch, refresh and reader rebind without extra manifest reads', async () => {
+    const {sessionManager, sessionId, engine} = await fixture(async () => true);
+    expect(sessionManager.getSnapshot().boundBranch).toBe('main');
+    await engine.updateManifest(sessionId, {branches: {main: null, review: null}});
+    await sessionManager.switchBranch('review');
+    expect(sessionManager.getSnapshot().boundBranch).toBe('review');
+    await sessionManager.refreshHistory(sessionId, 'review');
+    expect(sessionManager.getSnapshot().boundBranch).toBe('review');
+    await vi.waitFor(() => expect(sessionManager['binding']?.running).toBe(false));
+    const read = vi.spyOn(engine, 'getManifest');
+    await engine.updateManifest(sessionId, {currentBranch: 'main'});
+    const rebound = await sessionManager.bindSession(sessionId, {createMissing: false});
+    expect(rebound.boundBranch).toBe('review');
+    expect(sessionManager.getSnapshot().boundBranch).toBe('review');
+    expect(read).not.toHaveBeenCalled();
+    await sessionManager.switchBranch('main');
+    expect(sessionManager.getSnapshot().boundBranch).toBe('main');
+    await vi.waitFor(() => expect(sessionManager['binding']?.running).toBe(false));
+});
+
+it('publishes changes to the manifest independently and preserves a later local execution', async () => {
+    const {kernel, sessionManager, sessionId, engine} = await fixture(async () => true);
+    const handle = await kernel.openSession(sessionId);
+    const runtime = () => handle.getShared('conversation/runtime');
+    const previous = await runtime();
+    await handle.setShared('conversation/runtime', {sessionId, status: 'completed', unreadCount: 2, lastActiveTime: 1},
+        {expectedVersion: previous!.version});
+    const completed = await runtime();
+    await sessionManager.bindSession(sessionId, {createMissing: false});
+    await engine.updateManifest(sessionId, {title: 'Reader edit'});
+    sessionManager['registry'].eventBus.emitSession(sessionId, {type: 'messages:cleared', payload: {}});
+    await vi.waitFor(async () => expect((await handle.getShared('conversation/manifest'))?.value).toMatchObject({title: 'Reader edit'}));
+    expect(await runtime()).toEqual(completed);
+    const callbacks = sessionManager['runs']['callbacks'];
+    callbacks.onStatusChange(sessionId, 'running');
+    expect(sessionManager.isGeneratingLocally()).toBe(true);
+    await vi.waitFor(async () => expect((await runtime())?.value).toMatchObject({status: 'running'}));
+    callbacks.onStatusChange(sessionId, 'completed');
+    await vi.waitFor(async () => expect((await runtime())?.value).toMatchObject({status: 'completed', unreadCount: 0}));
+});
+
+it('times each bind stage and classifies failures without logging the queue contents', async () => {
+    const {kernel, sessionManager, sessionId, logger} = await fixture(async () => true);
+    const phasesMs = {open: expect.any(Number), history: expect.any(Number), projection: expect.any(Number), instructions: expect.any(Number)};
+    expect(logger.debug).toHaveBeenCalledWith('session.bind', expect.objectContaining({sessionId, phasesMs, outcome: 'success'}));
+    const handle = await kernel.openSession(sessionId);
+    await handle.setShared('conversation/instructions', {secret: 'do-not-log'}, {expectedVersion: null});
+    await expect(sessionManager.bindSession(sessionId)).rejects.toMatchObject({code: 'QUEUE_STORAGE_INVALID'});
+    expect(logger.debug).toHaveBeenCalledWith('session.bind', expect.objectContaining({
+        sessionId, phasesMs, outcome: 'failure', code: 'QUEUE_STORAGE_INVALID', stage: 'instructions',
+    }));
+    expect(JSON.stringify(logger.debug.mock.calls)).not.toContain('do-not-log');
 });

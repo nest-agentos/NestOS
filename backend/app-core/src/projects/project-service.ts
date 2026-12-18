@@ -144,10 +144,11 @@ export class ProjectService {
     private configureGuards(): void {
         const { files, directories } = this;
         const acquireGuard = files.beforeAcquire;
-        files.beforeAcquire = async id => {
-            await acquireGuard?.(id);
+        files.beforeAcquire = async (id, hasGrants) => {
+            await acquireGuard?.(id, hasGrants);
             if (!await this.sessionMoves.ready(id)) throw new FSError('EBUSY', 'Session project move requires recovery');
-            await this.checkedSessionProject(id);
+            // Intrinsic attachments never grant access to a project root. Unknown scopes require full validation.
+            if (hasGrants !== false) await this.checkedSessionProject(id);
         };
         directories.workspaceGuard = async id => {
             const project = await this.checkedSessionProject(id);
@@ -193,8 +194,8 @@ export class ProjectService {
     chooseDirectory() { return this.directories.chooseDirectory(); }
     /** When the caller already read the folder catalog, reuse it instead of re-reading. */
     async list(folders?: readonly SessionFolder[]): Promise<ProjectFolder[]> {
-        const navigation = folders ?? await this.repository.listFolders();
-        return (await this.projectRepository.list()).map(project => this.projectFolder(project, navigation))
+        const [navigation, projects] = await Promise.all([folders ?? this.repository.listFolders(), this.projectRepository.list()]);
+        return projects.map(project => this.projectFolder(project, navigation))
             .filter(project => this.remoteMounts?.projectVisible?.(project.project.id) !== false
                 && (project.project.id !== SUPERADMIN_PROJECT_ID || this.canViewManagementProject?.()));
     }

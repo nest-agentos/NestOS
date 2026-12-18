@@ -324,7 +324,7 @@ export type RegenerateTrigger = 'from_assistant' | 'from_user' | 'from_edit';
 
 export interface SessionSnapshot {
     sessionId: string;
-    /** Present on bind replies even when a full view was not loaded. */
+    /** Branch of the loaded history, including snapshots without a full view. */
     boundBranch?: string;
     instructionQueue?: import('../contracts/instruction-queue').SessionInstructionQueue;
     /**
