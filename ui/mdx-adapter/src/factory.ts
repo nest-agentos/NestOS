@@ -1,3 +1,4 @@
+import '@nestos/mdxeditor/style.css';
 import {attachReadingPosition} from './reading-position';
 import {attachTextChapterOutline} from './text-chapters';
 import {mountFileMenu} from './file-menu';
