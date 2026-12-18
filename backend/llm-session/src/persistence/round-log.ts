@@ -18,7 +18,7 @@ import type { RoundLogEvent } from './round-events';
 import { ulid } from './ulid';
 import { RoundGraphService } from './round-graph-service';
 import { ContextProfileStore } from './context-profile-store';
-import { toolCallsFromResult, isFailedRoundStatus, roundStatusToNodeStatus } from './projection';
+import { copyHistoryMessages, toolCallsFromResult, isFailedRoundStatus, roundStatusToNodeStatus } from './projection';
 
 // ─── Fold cache ───────────────────────────────────────────────────────────
 
@@ -406,7 +406,7 @@ export function roundToProjection(round: PersistedRound, roundId: RoundId): Roun
         execution: [...(round.executions ?? [])].reverse().find(execution => execution.role === 'primary'),
         kind,
         userMessage: userMsg ? {
-            messages: structuredClone(userMsgs),
+            messages: copyHistoryMessages(userMsgs),
             content: userMsgs.map(message => typeof message.content === 'string' ? message.content : JSON.stringify(message.content)).join('\n\n---\n\n'),
             files: attachments,
             persistedNodeId: roundId,
@@ -416,7 +416,7 @@ export function roundToProjection(round: PersistedRound, roundId: RoundId): Roun
         completedAt: round.completedAt,
         origin: round.origin,
         agentId: round.agentId,
-        ...(round.target ? {target: structuredClone(round.target)} : {}),
+        ...(round.target ? {target: {...round.target}} : {}),
         ...(round.callInput ? {callInput: structuredClone(round.callInput)} : {}),
         stale: round.stale,
         defaultContextMode: round.defaultContextMode,

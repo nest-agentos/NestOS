@@ -68,7 +68,7 @@ async function fixture() {
         JSON.stringify({ id: round, historyParentIds: parent ? [parent] : [] }));
     await write('r0'); await write('r1', 'r0'); await write('other');
     await repository.updateManifest(id, { rootRoundId: 'r0', currentHead: 'r1', branches: { main: 'r1', other: 'other' } });
-    return { repository, id, write, backend, seq: fs.meta.seq! };
+    return { repository, id, write, backend, fs, seq: fs.meta.seq! };
 }
 
 it('loads branch-owned payloads through indexed and fallback snapshots without changing logical IDs', async () => {
@@ -193,20 +193,119 @@ it('keeps recent summaries current for draft activity without promoting view-onl
     await recent(4000);
 });
 
-it('reads a deep indexed history in bounded batches in a single snapshot', async () => {
-    const {repository, id, backend, seq} = await fixture();
+async function deepHistory(merge = false) {
+    const context = await fixture();
+    const {repository, id, seq} = context;
     const ids = Array.from({length: 1025}, (_, i) => 'r' + i);
     const children: Record<string, string[]> = {}, documents: Record<string, string> = {};
     for (const [i, key] of ids.entries()) {
         if (i) children[ids[i - 1]] = [key];
-        documents['document/round-' + key + '.json'] = JSON.stringify({id: key, historyParentIds: i ? [ids[i - 1]] : []});
+        const historyParentIds = i ? [ids[i - 1]] : [];
+        if (merge && i === 500) {historyParentIds.push('other'); children.other = [key];}
+        documents['document/round-' + key + '.json'] = JSON.stringify({id: key, historyParentIds});
     }
     await seq.setEntries(sessionStorageRoot(id) + '/history.seq', documents);
     await repository.updateManifest(id, {children, currentHead: ids.at(-1)!, branches: {main: ids.at(-1)!}});
+    return {...context, ids};
+}
+
+it('reads a deep indexed history in bounded batches in a single snapshot', async () => {
+    const {repository, id, backend, ids} = await deepHistory();
     const snapshots = observeSnapshots(backend);
     expect((await repository.readHistoryChain(id)).rounds.map(round => round.id)).toEqual(ids);
     expect(snapshots).toHaveLength(1);
     expect(snapshots[0].slice(3).map(call => (call[2] as string[]).length)).toEqual([256, 256, 256, 256, 1]);
+});
+
+it.each([1, 10, 30])('shares one snapshot across %i simultaneous readers and follows the first parent after a merge', async count => {
+    const {repository, id, backend, ids} = await deepHistory(true);
+    const snapshots = observeSnapshots(backend);
+    const views = await Promise.all(Array.from({length: count}, () => repository.loadView(id)));
+    expect(snapshots).toHaveLength(1);
+    const pages = snapshots[0].filter(([method, , keys]) =>
+        method === 'getRecordFields' && Array.isArray(keys) && String(keys[0]).includes('document/'));
+    expect(pages.map(call => (call[2] as string[]).length)).toEqual([256, 256, 13, 256, 244]);
+    expect(pages.flatMap(call => call[2])).toEqual(ids.slice().reverse().map(key => field('document/round-' + key + '.json')));
+    for (const {chain, manifest} of views) {
+        expect(chain.rounds.map(round => round.id)).toEqual(ids);
+        expect(chain.chain).toEqual(ids);
+        expect(chain.rounds[500].historyParentIds).toEqual(['r499', 'other']);
+        expect(manifest.revision).toBe(views[0].manifest.revision);
+    }
+    expect(new Set(views.map(view => view.chain.rounds[500].historyParentIds)).size).toBe(count);
+});
+
+it('resumes at the document parent when the index is missing an edge without rereading the head', async () => {
+    const {repository, id, backend, ids} = await deepHistory();
+    const {children} = await repository.getManifest(id);
+    delete children.r499;
+    children.unrelated = ['other'];
+    children.another = ['other'];
+    await repository.updateManifest(id, {children});
+    const snapshots = observeSnapshots(backend);
+    const result = await repository.readHistoryChain(id);
+    expect(result.rounds.map(round => round.id)).toEqual(ids);
+    expect(snapshots[0].slice(3).map(call => (call[2] as string[]).length)).toEqual([256, 256, 13, 256, 244]);
+});
+
+it('keeps shared reads independent, including a branch override and a missing ancestor', async () => {
+    const {repository, id} = await fixture();
+    const branchMeta = {main: {createdAt: 0, createdFrom: 'edit' as const, forkedFromBranch: 'other', branchRootRoundId: 'r1',
+        roundOverrides: {r1: 'payload'}}};
+    await repository.updateManifest(id, {branchMeta, uiState: {branchDrafts: {main: {inputText: 'draft'}}}});
+    await repository.writeDocument(id, 'round-payload.json', JSON.stringify({id: 'payload', historyParentIds: ['missing'],
+        input: [{role: 'user', content: 'original', tags: ['original']}]}));
+    const [first, second, third] = await Promise.all(Array.from({length: 3}, () => repository.loadView(id)));
+    for (const item of [first, second]) {
+        item.chain.rounds[0].input[0].tags!.push('changed');
+        item.chain.chain.pop();
+        item.manifest.uiState!.branchDrafts!.main.inputText = 'changed';
+        item.settings.temperature = 1;
+    }
+    expect(third.chain).toMatchObject({branch: 'main', chain: ['missing', 'r1'], rounds: [{id: 'r1', input: [{tags: ['original']}]}]});
+    expect(third.manifest.uiState?.branchDrafts?.main.inputText).toBe('draft');
+    expect(third).toEqual(await repository.loadView(id));
+});
+
+it('separates reads across pending document, settings and branch writes even when the manifest revision does not change', async () => {
+    const {repository, id} = await fixture();
+    const [before, , changed, , settings, , switched] = await Promise.all([
+        repository.loadView(id),
+        repository.writeDocument(id, 'round-r1.json', JSON.stringify({id: 'r1', historyParentIds: ['other']})),
+        repository.loadView(id), repository.saveSessionSettings(id, {temperature: 0.37}),
+        repository.loadView(id), repository.updateManifest(id, {currentBranch: 'other', currentHead: 'other'}), repository.loadView(id),
+    ]);
+    expect(before.chain.chain).toEqual(['r0', 'r1']);
+    expect(changed.chain.chain).toEqual(['other', 'r1']);
+    expect(changed.settings.temperature).not.toBe(0.37);
+    expect(settings.settings.temperature).toBe(0.37);
+    expect(settings.manifest.revision).toBe(before.manifest.revision);
+    expect(switched.chain).toMatchObject({branch: 'other', chain: ['other']});
+    expect(switched.manifest.revision).toBeGreaterThan(before.manifest.revision);
+});
+
+it('does not share an active transaction, a rejected transaction or a different repository', async () => {
+    const {repository, id, backend, fs, seq} = await fixture();
+    const snapshots = observeSnapshots(backend);
+    const original = seq.transaction!.bind(seq);
+    let later!: ReturnType<typeof repository.loadView>;
+    vi.spyOn(seq, 'transaction').mockImplementationOnce(work => original(async tx => {
+        const first = await work(tx);
+        later = repository.loadView(id);
+        return first;
+    }));
+    await repository.loadView(id);
+    await later;
+    expect(snapshots).toHaveLength(2);
+    const other = new SessionRepository(fs);
+    cleanup.push(() => other.dispose());
+    await Promise.all([repository.loadView(id), other.loadView(id)]);
+    expect(snapshots).toHaveLength(4);
+    const error = Object.assign(new Error('unavailable'), {code: 'EIO'});
+    vi.spyOn(seq, 'transaction').mockRejectedValueOnce(error);
+    const failed = await Promise.allSettled([repository.loadView(id), repository.loadView(id)]);
+    expect(failed).toEqual(Array(2).fill({status: 'rejected', reason: error}));
+    expect((await repository.loadView(id)).chain.chain).toEqual(['r0', 'r1']);
 });
 
 it('refreshes shared logical rounds when switching between branch-owned assistant results', async () => {

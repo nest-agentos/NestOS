@@ -6,6 +6,14 @@
 import type { Round, RoundResult } from '../contracts';
 import type { ExecutionNode, NodeStatus } from '../core/types';
 import type { RoundProjection, ToolCallProjection } from './round-types';
+import type { ChatMessage } from '@nestos/llm-context';
+
+/** A plain text turn only has immutable strings. Rich messages still require a deep copy. */
+export function copyHistoryMessages(messages: ChatMessage[]): ChatMessage[] {
+    if (messages.length === 1 && Object.values(messages[0]).every(value => typeof value === 'string' || value === undefined))
+        return [{...messages[0]}];
+    return structuredClone(messages);
+}
 
 /**
  * Map a persisted Round status onto the assistant node status.

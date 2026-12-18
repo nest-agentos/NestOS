@@ -6,7 +6,7 @@
 import type { RoundId } from '../contracts';
 import type { RoundProjection } from '../persistence/round-types';
 import type { RoundLogEvent } from '../persistence/round-events';
-import { buildToolChildren, buildFlowChildren } from '../persistence/projection';
+import { buildToolChildren, buildFlowChildren, copyHistoryMessages } from '../persistence/projection';
 import { NodeStatus } from '../core/types';
 import {
     SessionGroup,
@@ -44,10 +44,10 @@ export class SessionState {
 
 
     getSessions(): SessionGroup[] {
-        return [
-            ...this.roundProjectionsToSessionGroups(),
-            ...this.transientGroups,
-        ];
+        const groups: SessionGroup[] = [];
+        for (const round of this.rounds) this.roundProjectionToSessionGroups(round, groups);
+        for (const group of this.transientGroups) groups.push(group);
+        return groups;
     }
 
     getLastSession(): SessionGroup | undefined {
@@ -560,8 +560,7 @@ export class SessionState {
      *   [SessionGroup(role:'user'), SessionGroup(role:'assistant')]
      * so that both bubbles appear in the UI on reload.
      */
-    private roundProjectionToSessionGroups(p: RoundProjection): SessionGroup[] {
-        const groups: SessionGroup[] = [];
+    private roundProjectionToSessionGroups(p: RoundProjection, groups: SessionGroup[] = []): SessionGroup[] {
 
         if (p.userMessage) {
             groups.push({
@@ -572,10 +571,10 @@ export class SessionState {
                 persistedNodeId: p.userMessage.persistedNodeId,
                 role: 'user',
                 content: p.userMessage.content,
-                inputMessages: p.userMessage.messages ? structuredClone(p.userMessage.messages) : undefined,
+                inputMessages: p.userMessage.messages ? copyHistoryMessages(p.userMessage.messages) : undefined,
                 files: p.userMessage.files,
                 ...(p.callInput ? {callInput: structuredClone(p.callInput)} : {}),
-                ...(p.target ? {target: structuredClone(p.target)} : {}),
+                ...(p.target ? {target: {...p.target}} : {}),
                 timestamp: p.createdAt,
                 origin: p.origin as SessionOrigin,
                 historyPolicy: (p.defaultContextMode === 'exclude' ? 'exclude' : 'include') as HistoryPolicy,
@@ -590,7 +589,7 @@ export class SessionState {
                 execution: p.execution,
                 persistedNodeId: p.assistantMessage.persistedNodeId,
                 role: 'assistant',
-                ...(p.target ? {target: structuredClone(p.target)} : {}),
+                ...(p.target ? {target: {...p.target}} : {}),
                 content: p.assistantMessage.content,
                 timestamp: p.createdAt,
                 origin: p.origin as SessionOrigin,
@@ -609,7 +608,7 @@ export class SessionState {
                         output: p.assistantMessage.content,
                         thought: p.assistantMessage.thinking ?? '',
                         error: p.assistantMessage.error,
-                        metaInfo: p.target?.kind === 'flow' ? {target: structuredClone(p.target)} : p.agentId ? {agentId: p.agentId} : undefined,
+                        metaInfo: p.target?.kind === 'flow' ? {target: {...p.target}} : p.agentId ? {agentId: p.agentId} : undefined,
                     },
                     children: [...buildToolChildren(p), ...buildFlowChildren(p)],
                 },
@@ -618,10 +617,6 @@ export class SessionState {
 
         // System / merge rounds with no user or assistant message — return empty (not shown in UI)
         return groups;
-    }
-
-    private roundProjectionsToSessionGroups(): SessionGroup[] {
-        return this.rounds.flatMap(t => this.roundProjectionToSessionGroups(t));
     }
 
     // ================================================================

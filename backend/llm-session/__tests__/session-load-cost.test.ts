@@ -1,7 +1,31 @@
 import { expect, it, vi } from 'vitest';
 import { SessionRegistry } from '../src/session/session-registry';
 import { BranchService } from '../src/session/branch-service';
+import { SessionState } from '../src/session/session-state';
+import { roundToProjection } from '../src/persistence/round-log';
+import type { PersistedRound } from '../src/persistence/round-types';
 import type { ISessionRepository } from '../src/persistence/types';
+
+it.each([false, true])('isolates projected input and target without deep cloning plain text (rich=%s)', rich => {
+    const target = {kind: 'agent' as const, id: 'agent', version: '1', digest: 'digest'};
+    const record: PersistedRound = {id: 'round', sessionId: 'session', historyParentIds: [], executions: [], origin: 'user',
+        target, status: 'completed', createdAt: 10, input: [{role: 'user', content: 'question', ...(rich ? {tags: ['tag']} : {})}],
+        output: [{role: 'assistant', content: 'answer'}]};
+    const state = new SessionState('session');
+    const copy = vi.spyOn(globalThis, 'structuredClone');
+    try {
+        state.loadFromProjection(roundToProjection(record, record.id));
+        const [user, assistant] = state.getSessions();
+        user.target!.id = 'edited';
+        user.inputMessages![0].content = 'changed';
+        user.inputMessages![0].tags?.push('private');
+        expect(assistant.target).toEqual(target);
+        expect(record.input[0].content).toBe('question');
+        expect(record.input[0].tags).toEqual(rich ? ['tag'] : undefined);
+        expect(state.getSessions()[0]).toMatchObject({target, inputMessages: record.input});
+        if (!rich) expect(copy).not.toHaveBeenCalled();
+    } finally {copy.mockRestore();}
+});
 
 function fixture(count: number) {
     const records = new Map(Array.from({ length: count }, (_, index) => {

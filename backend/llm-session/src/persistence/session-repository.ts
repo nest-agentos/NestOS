@@ -9,8 +9,8 @@ import { resolveSessionStorageRoot, recoverSessionDataMoves, moveSessionDataDire
 import { reserveSessionStorage, assertSessionStorageLocation, validateProjectSessionStorage } from './session-storage-identity';
 import { SessionStorageTrace } from './session-storage-trace';
 import type { SessionLogger } from '../utils/host-ports';
-import { collectHistoryChain, parseRoundDocument, readRoundDocument, type SessionHistoryChain } from './history-chain';
-import type { PersistedRound, RoundManifest } from './round-types';
+import { collectIndexedHistory, historyReader, readRoundDocument, type SessionHistoryChain } from './history-chain';
+import type { PersistedRound } from './round-types';
 
 const FOLDERS_PATH = '/var/lib/sessions/folders.seq';
 const FOLDERS_KEY = 'folders';
@@ -26,6 +26,7 @@ export class SessionRepository implements ISessionRepository {
     private readonly listeners = new Set<(change?: SessionRepositoryChange) => void>();
     private closed = false;
     private readonly sessionInitializations = new Map<string, Promise<string>>();
+    private readonly pendingViews = new Map<string, {join(): Promise<SessionView>; seal(): void}>();
     private folderDeletionGuard?: (path: string) => Promise<void>;
     setFolderDeletionGuard(guard: (path: string) => Promise<void>): void {this.folderDeletionGuard = guard;}
     async assertFolderDeletable(path: string): Promise<void> {await this.folderDeletionGuard?.(normalizeFolderPath(path) ?? path);}
@@ -253,66 +254,76 @@ export class SessionRepository implements ISessionRepository {
             return { manifest, settings: sessionSettings(rows.settings, manifest) };
         });
     }
-    /**
-     * Projection plus history chain for one editor load. The editor needs both, and reading them
-     * together keeps one storage snapshot (one sidecar transaction, one journal probe) per bind.
-     */
+    /** Admit simultaneous readers only until the transaction starts or the current turn yields. */
     async loadView(id: string): Promise<SessionView> {
-        return this.fs.meta.seq!.transaction!(async tx => {
-            const p = await this.paths(id, tx);
-            const rows = await tx.getEntries(p.session, ['session', 'settings']);
-            const manifest = await this.readManifestTx(tx, p, id, rows.session ?? null);
-            const chain = await this.readIndexedHistoryChain(tx, p, manifest)
-                ?? await collectHistoryChain(manifest, roundId => this.readRound(tx, p, roundId, manifest));
-            return {
-                manifest,
-                settings: sessionSettings(rows.settings, manifest),
-                chain,
-            };
+        if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
+        const pending = this.pendingViews.get(id);
+        if (pending) return pending.join();
+        let accepting = true, shared = false;
+        const seal = () => {
+            if (accepting) this.pendingViews.delete(id);
+            accepting = false;
+        };
+        const snapshot = this.fs.meta.seq!.transaction!(tx => {
+            seal();
+            return this.readView(tx, id, shared);
         });
+        if (accepting) {
+            this.pendingViews.set(id, {seal, join: async () => { shared = true; return (await snapshot)(); }});
+            queueMicrotask(seal);
+        }
+        return (await snapshot)();
+    }
+    private async readView(tx: ISeqFileReadTransaction, id: string, shared: boolean): Promise<() => SessionView> {
+        const p = await this.paths(id, tx);
+        const [raw, preferences, index] = await tx.getEntriesMany([
+            {fileIdOrPath: p.session, key: 'session'}, {fileIdOrPath: p.session, key: 'settings'},
+            {fileIdOrPath: p.history, key: 'index'},
+        ]);
+        const state = () => {
+            const manifest = this.decodeManifest(id, raw, index);
+            return {manifest, settings: sessionSettings(preferences, manifest)};
+        };
+        const initial = state(), selected: string[] | undefined = shared ? [] : undefined;
+        const chain = await this.readIndexedHistoryChain(tx, p, initial.manifest, selected);
+        const copy = selected && historyReader(chain, selected);
+        let first = true;
+        return () => {
+            if (!first) return {...state(), chain: copy!()};
+            first = false;
+            return {...initial, chain};
+        };
+    }
+    /** A read queued after a write must not join a snapshot queued before the write. */
+    private writeSession<T>(id: string, update: (tx: ISeqFileTransaction) => Promise<T>): Promise<T> {
+        this.pendingViews.get(id)?.seal();
+        return this.fs.meta.seq!.transaction!(update);
     }
     async readHistoryChain(id: string): Promise<SessionHistoryChain> {
         return this.fs.meta.seq!.transaction!(async tx => {
             const p = await this.paths(id, tx);
             const manifest = await this.readManifestTx(tx, p, id);
-            return await this.readIndexedHistoryChain(tx, p, manifest)
-                ?? collectHistoryChain(manifest, roundId => this.readRound(tx, p, roundId, manifest));
+            return this.readIndexedHistoryChain(tx, p, manifest);
         });
     }
-    private async readIndexedHistoryChain(tx: ISeqFileTransaction, p: SessionPaths,
-        manifest: ConversationManifest): Promise<SessionHistoryChain | null> {
-        const candidates = indexedHistoryCandidates(manifest);
-        if (!candidates) return null;
-        const overrides = manifest.branchMeta[manifest.currentBranch]?.roundOverrides;
-        const chain: string[] = [], rounds: PersistedRound[] = [];
-        for (let offset = 0; offset < candidates.length; offset += 256) {
-            const ids = candidates.slice(offset, offset + 256);
-            const keys = ids.map(id => `document/${this.name(`round-${overrides?.[id] ?? id}.json`)}`);
+    private readIndexedHistoryChain(tx: ISeqFileReadTransaction, p: SessionPaths, manifest: ConversationManifest, selected?: string[]) {
+        return collectIndexedHistory(manifest, async (ids, indexed) => {
+            const keys = ids.map(id => `document/${this.name(`round-${id}.json`)}`);
+            // Unindexed chains disclose only one parent at a time. Avoid building a batch for one key.
+            if (!indexed) return [await tx.getEntry(p.history, keys[0]) ?? undefined];
             const rows = await tx.getEntries(p.history, keys);
-            for (const [i, id] of ids.entries()) {
-                const round = parseRoundDocument(rows[keys[i]]);
-                chain.push(id);
-                if (!round) return {chain: chain.reverse(), rounds: rounds.reverse(), branch: manifest.currentBranch};
-                if (round.historyParentIds[0] !== candidates[offset + i + 1]) return null;
-                rounds.push(overrides?.[id] ? {...round, id} : round);
-            }
-        }
-        return {chain: chain.reverse(), rounds: rounds.reverse(), branch: manifest.currentBranch};
-    }
-    private async readRound(tx: ISeqFileTransaction, p: SessionPaths, roundId: string, manifest: ConversationManifest) {
-        const documentId = manifest.branchMeta[manifest.currentBranch]?.roundOverrides?.[roundId] ?? roundId;
-        const round = await readRoundDocument(() => tx.getEntry(
-            p.history, `document/${this.name(`round-${documentId}.json`)}`,
-        ));
-        return round && documentId !== roundId ? {...round, id: roundId} : round;
+            return keys.map(key => rows[key]);
+        }, selected);
     }
     private async readManifestTx(tx: ISeqFileTransaction, p: SessionPaths, id: string,
         sessionValue?: string | null): Promise<ConversationManifest> {
         const raw = sessionValue === undefined ? await tx.getEntry(p.session, 'session') : sessionValue;
+        return this.decodeManifest(id, raw, raw && await tx.getEntry(p.history, 'index'));
+    }
+    private decodeManifest(id: string, raw?: string | null, rawHistory?: string | null): ConversationManifest {
         if (!raw) throw new FSError('ENOENT', `Session not found: ${id}`);
         const session = JSON.parse(raw);
         if (session.storageVersion !== 1 || session.id !== id) throw new Error('Session storage version incompatible');
-        const rawHistory = await tx.getEntry(p.history, 'index');
         if (!rawHistory) throw new FSError('ENOENT', `Session history not found: ${id}`);
         const history = JSON.parse(rawHistory);
         if (history?.schemaVersion !== 3) throw new Error('Session history version incompatible');
@@ -501,6 +512,7 @@ export class SessionRepository implements ISessionRepository {
         });
     }
     async deleteSession(id: string): Promise<void> {
+        this.pendingViews.get(id)?.seal();
         const p = await this.paths(id);
         await this.prepareSessionDeletion(id);
         const central = sessionStorageRoot(id);
@@ -540,10 +552,12 @@ export class SessionRepository implements ISessionRepository {
         this.notify();
     }
     async prepareSessionDeletion(id: string): Promise<void> {
+        this.pendingViews.get(id)?.seal();
         await this.ensureFolderRecord();
         if (await this.relations.prepareDeletion(id)) this.notify();
     }
     async requestSessionDeletion(id: string, operationId: string, authorize?: (folder: string | null | undefined) => void): Promise<string> {
+        this.pendingViews.get(id)?.seal();
         await this.assertStructuralWritable([id], 'deletion');
         await this.ensureFolderRecord();
         const accepted = await this.relations.requestDeletion(id, operationId, authorize);
@@ -552,6 +566,7 @@ export class SessionRepository implements ISessionRepository {
     }
     async requestSessionDeletions(items: readonly DeletionRequest[],
         authorize?: (folder: string | null | undefined) => void): Promise<DeletionAdmission[]> {
+        for (const {id} of items) this.pendingViews.get(id)?.seal();
         const rows = new Map<string, DeletionAdmission>();
         const admitted: DeletionRequest[] = [];
         for (const item of items) {
@@ -688,6 +703,7 @@ export class SessionRepository implements ISessionRepository {
     async updateManifest(id: string, patch: Partial<ConversationManifest>): Promise<void> {
         if (patch.id && patch.id !== id) throw new FSError('EINVAL', 'Session identity cannot change');
         if (patch.folder !== undefined || patch.parentSessionId !== undefined) {
+            this.pendingViews.get(id)?.seal();
             await this.ensureFolderRecord();
             await this.relations.move(id, patch.parentSessionId, patch.folder === undefined ? undefined : normalizeFolderPath(patch.folder));
             const { folder: _folder, parentSessionId: _parent, ...rest } = patch;
@@ -697,7 +713,7 @@ export class SessionRepository implements ISessionRepository {
     }
     private async commitManifest(id: string, patch: Partial<ConversationManifest>, expectedRevision?: number) {
         const uiOnly = Object.keys(patch).every(key => key === 'uiState');
-        const result = await this.fs.meta.seq!.transaction!(async tx => {
+        const result = await this.writeSession(id, async tx => {
             if (uiOnly) await assertSessionAvailable(tx, id);
             return this.writeManifestTx(tx, await this.paths(id, tx), patch, expectedRevision);
         });
@@ -777,7 +793,7 @@ export class SessionRepository implements ISessionRepository {
     async saveSessionSettings(id: string, patch: Partial<ChatSessionSettings>): Promise<void> {
         const operationId = patch.executionMode === undefined ? undefined : ulid(), started = performance.now();
         try {
-            await this.fs.meta.seq!.transaction!(async tx => {
+            await this.writeSession(id, async tx => {
                 await assertSessionAvailable(tx, id);
                 const p = await this.paths(id, tx), path = p.session;
                 const manifest = await this.readManifestTx(tx, p, id);
@@ -813,7 +829,7 @@ export class SessionRepository implements ISessionRepository {
         const document = JSON.parse(content);
         const round: PersistedRound | undefined = /^round-.+\.json$/.test(name) ? document ?? undefined : undefined;
         const responseAt = roundResponseTime(round);
-        const write = () => this.fs.meta.seq!.transaction!(async tx => {
+        const write = () => this.writeSession(id, async tx => {
             const p = await this.paths(id, tx);
             const raw = await tx.getEntry(p.session, 'session');
             const manifest = await this.readManifestTx(tx, p, id, raw);
@@ -836,7 +852,7 @@ export class SessionRepository implements ISessionRepository {
 
     async restoreInitialTitle(id: string, placeholder?: {expectedTitle: string; title: string}): Promise<void> {
         if (!this.initialTitle) return;
-        const change = await this.fs.meta.seq!.transaction!(async tx => {
+        const change = await this.writeSession(id, async tx => {
             const p = await this.paths(id, tx), manifest = await this.readManifestTx(tx, p, id);
             if (manifest.initialTitlePending === false) return undefined;
             const root = manifest.rootRoundId;
@@ -921,24 +937,6 @@ export class SessionRepository implements ISessionRepository {
             if (!(error instanceof FSError && error.code === 'EEXIST')) throw error;
         }
     }
-}
-
-function indexedHistoryCandidates(manifest: Pick<RoundManifest, 'currentHead' | 'children'>): string[] | null {
-    if (!manifest.currentHead) return [];
-    const parents = new Map<string, string>();
-    for (const [parent, children] of Object.entries(manifest.children ?? {})) {
-        for (const child of children) {
-            const previous = parents.get(child);
-            if (previous && previous !== parent) return null;
-            parents.set(child, parent);
-        }
-    }
-    const result: string[] = [], visited = new Set<string>();
-    let current: string | undefined = manifest.currentHead;
-    while (current && !visited.has(current)) {
-        result.push(current); visited.add(current); current = parents.get(current);
-    }
-    return result;
 }
 
 function normalizeFolderPath(value: string | null | undefined): string | null {
