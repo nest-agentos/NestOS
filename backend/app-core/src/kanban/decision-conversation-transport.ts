@@ -15,18 +15,11 @@ import {REMOTE_PROJECT_REFERENCE,validateRemoteReferences} from './resource-cata
 import {kanbanReference,type KanbanBoard,type KanbanDecisionSourceSession,type KanbanExternalReference} from '@nestos/kanban/contracts';
 import {diagnosticFailure} from '../diagnostics/failure';
 import {decisionProjectScope,requireDecisionProjectContext} from './decision-project-scope';
+import {decisionConversationWatches} from './decision-conversation-watches';
 
 export function decisionConversationTransport(options:DecisionConversationOptions,advance:RecordConversationPort['advance']):RecordConversationPort {
     return {canReselectHarness:harnessSelectionFailure,verifyDraftRemoval:value=>verifyDecisionDraftRemoval(options,value as DecisionConversation),referenceUnavailable:value=>unavailableDecisionReference(options,value as DecisionConversation),prepare:(id,board,resources,primary,modules,source,harnesses,models,initialContext)=>prepare(options,id,board,resources,primary,modules,source,harnesses,models,initialContext),start:(binding,first,active)=>start(options,binding as DecisionConversationBinding,first,active),advance,
-        watchKey:value=>{const binding=value.binding as DecisionConversationBinding;return binding.channelId??binding.id;},
-        watch:async(value,wake)=>{const binding=value.binding as DecisionConversationBinding,client=await options.remote.projectHarness(binding.projectId);
-            let stop:(()=>void)|undefined,reader:Awaited<ReturnType<DecisionConversationOptions['remote']['projectConversation']>>|undefined;
-            try {requireValue(client.subscribeChannel,'SESSION_CHANNEL_REQUIRED');stop=client.subscribeChannel(binding.channelId??binding.id,wake);
-                reader=binding.retainedPlanning?await options.remote.projectConversation(binding.projectId,binding.profileId,value.sessionId,undefined,true):undefined;
-                let wasBusy=Boolean(reader?.snapshot().active||reader?.snapshot().pending);
-                const off=reader?.subscribe(()=>{const state=reader!.snapshot(),busy=Boolean(state.active||state.pending);if(wasBusy&&!busy)wake();wasBusy=busy;});
-                return async()=>{stop?.();off?.();await reader?.close();await client.close();};}
-            catch(error){stop?.();await reader?.close();await client.close();throw error;}},close:async()=>{}};
+        ...decisionConversationWatches(options),close:async()=>{}};
 }
 async function prepare(options:DecisionConversationOptions,id:string,boardId:string,resources?:KanbanExternalReference[],primary?:KanbanExternalReference,moduleIds:string[]=[],source?:KanbanDecisionSourceSession,harnesses?:import('@nestos/kanban/contracts').KanbanStageHarnesses,models?:import('@nestos/kanban/contracts').KanbanStageHarnessModels,initialContext?:string):Promise<DecisionConversationBinding> {
     requireValue(Array.isArray(resources)&&resources.length>0&&resources.length<=16&&resources.every(ref=>ref.system===REMOTE_PROJECT_REFERENCE)&&new Set(resources.map(ref=>ref.id)).size===resources.length,'DECISION_PROJECTS_REQUIRED');
