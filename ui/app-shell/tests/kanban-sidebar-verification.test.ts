@@ -4,7 +4,7 @@ import {t} from '@nestos/common';
 import type {KanbanBoardSummary, KanbanClient} from '@nestos/kanban/contracts';
 import {KanbanSidebar} from '../src/kanban/sidebar';
 
-it('opens batch verification on the matching board and selects it on a report deep link', async () => {
+it('keeps verification inside the board when opening a report link', async () => {
     const container = document.createElement('aside');
     document.body.append(container);
     const boards = ['Team / QA', 'Another'].map((id, index) => ({id, title: id, number: index + 1}) as KanbanBoardSummary);
@@ -16,18 +16,10 @@ it('opens batch verification on the matching board and selects it on a report de
     try {
         sidebar.select(verification + '/batch-id');
         await sidebar.start();
-        await vi.waitFor(() => expect(row(verification)?.textContent).toContain(t('kanban.batchVerification.title')));
-        expect(row('/board/Another/@verification')).toBeNull();
-        row(verification)!.querySelector<HTMLElement>('[title]')!.click();
-        await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(verification));
+        expect(row(verification)).toBeNull();
+        expect(container.textContent).not.toContain(t('kanban.batchVerification.title'));
         row(path)!.querySelector<HTMLElement>('[title]')!.click();
-        await vi.waitFor(() => expect(navigate).toHaveBeenLastCalledWith(path + '/@decision'));
-        const toggle = () => row(path)!.querySelector<HTMLElement>('[data-action=toggle-folder]')!.click();
-        toggle();
-        await vi.waitFor(() => expect(row(verification)).toBeNull());
-        toggle();
-        await vi.waitFor(() => expect(row(verification)).not.toBeNull());
-        expect(navigate).toHaveBeenCalledTimes(2);
+        await vi.waitFor(()=>expect(navigate).toHaveBeenCalledWith(path+'/@decision'));
         expect(catalog).toHaveBeenCalledOnce();
         expect(batchVerification).not.toHaveBeenCalled();
     } finally {

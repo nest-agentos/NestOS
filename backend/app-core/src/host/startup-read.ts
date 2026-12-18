@@ -110,7 +110,7 @@ function validateLanding({kanbanCatalog:selector,task,decision}:StartupReadReque
 }
 
 async function readLanding(operationId:string,service:KanbanClient|undefined,selector:NonNullable<StartupReadRequest['kanbanCatalog']>) {
-    const kanbanCatalog=await readSection(operationId,'kanban.catalog',()=>service?.catalog()??unavailable());
+    const kanbanCatalog=await readSection(operationId,'kanban.catalog',()=>service?.catalog(undefined,'navigation')??unavailable());
     const boards=kanbanCatalog.value;
     if(selector===true||!boards||!service?.decisionSnapshot)return {kanbanCatalog};
     const visible=boards.filter(board=>!isKanbanRecurringRunBoard(board));

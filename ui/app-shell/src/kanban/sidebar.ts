@@ -1,10 +1,10 @@
 import {KanbanSidebarControls, controlLabel, controlIcon} from './sidebar-controls';
 import {kanbanSidebarDeletion} from './sidebar-deletion';
 import {ACTION_ICONS, FILE_BROWSER_ICONS, TOOLBOX_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
-import {isKanbanRecurringRunBoard, kanbanReference, type KanbanBoardSummary, type KanbanClient, type KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
+import {isKanbanRecurringRunBoard, type KanbanBoardSummary, type KanbanClient, type KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
 import {createVFSNavigation, type BrowserAction, type BrowserNode, type VFSNavigation, type WindowManagementOptions} from '@nestos/vfs-ui';
 import {nestOSVFSPresentation} from '../browser/vfs-presentation';
-import {LOOP_BOARD_PATH} from '@nestos/kanban-ui';
+import {PROJECT_ACTION_ICONS} from '@nestos/common';
 import {ViewRefresh} from '../lifecycle/view-refresh';
 
 interface Options {
@@ -17,7 +17,7 @@ interface Options {
     windowManagement?: WindowManagementOptions;
 }
 const log = createModuleLogger('kanban-sidebar');
-const verificationSuffix = '/@verification';
+const destinations=['/@inbox','/@all','/@archive'];
 
 /** One logical resource browser per workspace, independent of editor windows. */
 export class KanbanSidebar {
@@ -48,11 +48,8 @@ export class KanbanSidebar {
     private actions(): BrowserAction[] {
         const {options} = this;
         return [
-            {id: 'execution-settings', label: controlLabel('settings'), iconHTML: TOOLBOX_ICONS.settings, placements: ['toolbar', 'menu'], state: () => ({visible: !!this.controls, enabled: !!this.controls}), run: async context => this.openSettings(this.targetBoard(context.target)?.id)},
+            {id: 'execution-settings', label: controlLabel('settings'), iconHTML: TOOLBOX_ICONS.settings, placements: ['menu'], state: () => ({visible: !!this.controls, enabled: !!this.controls}), run: async context => this.openSettings(this.targetBoard(context.target)?.id)},
             ...this.executionActions(),
-            {id:'batch-verification',label:t('kanban.batchVerification.title'),iconHTML:ACTION_ICONS.clock,placements:['menu','toolbar'],
-                state:({target})=>({visible:!!options.service?.batchVerification&&(!target||this.targetBoard(target)!==undefined),enabled:!!this.targetBoard(target)}),
-                run:async({target})=>{const board=this.targetBoard(target);if(board)await options.navigate('/board/'+encodeURIComponent(board.id)+verificationSuffix);}},
             {id: 'create-decision', label: t('kanban.createDecision'), iconHTML: FILE_BROWSER_ICONS.addFile, placements: ['menu'],
                 state: ({target}) => {
                     const board = target && this.targetBoard(target);
@@ -62,10 +59,6 @@ export class KanbanSidebar {
                     const board = target && this.targetBoard(target);
                     if (board && !board.lifecycle) await options.createDecision(board.id, false);
                 }},
-            {id: 'create-loop', label: t('kanban.newLoopDecision'), iconHTML: FILE_BROWSER_ICONS.addFile, placements: ['menu'],
-                state: ({target}) => ({visible: target?.id === LOOP_BOARD_PATH && !!options.service?.startRecordConversation,
-                    enabled: this.boards.some(board => !board.lifecycle)}),
-                run: () => this.openLoopCreation()},
             {id: 'create', label: t('kanban.newBoard'), iconHTML: FILE_BROWSER_ICONS.addFile, placements: ['toolbar'], run: () => options.create()},
             {id: 'refresh', label: t('kanban.refresh'), iconHTML: ACTION_ICONS.refreshView, placements: ['toolbar'], run: () => this.reload()},
         ];
@@ -97,22 +90,12 @@ export class KanbanSidebar {
     }
     private get boards(): KanbanBoardSummary[] {return [...this.catalog?.boards.values() ?? []];}
     openSettings(boardId?:string):void {this.controls?.open(this.boards,boardId);}
-    select(path: string, initial = false): void {
-        const previous = this.selected;
+    select(path: string, _initial = false): void {
         this.selected = path;
         if (!this.started || this.closed) return;
         const board = boardPath(path);
-        if (isLoop(path, board) || this.catalog?.recurring.has(board)) {
-            this.browser.select([LOOP_BOARD_PATH]); return;
-        }
-        if (!this.catalog?.boards.has(board)) {this.browser.select([]); return;}
-        this.browser.select([this.boardSelection(board, previous, initial)]);
-    }
-    private boardSelection(board: string, previous: string, initial: boolean): string {
-        if (!this.options.service?.batchVerification) return board;
-        const verification = board + verificationSuffix, onVerification = inResource(this.selected, verification);
-        if (initial || boardPath(previous) !== board || onVerification && !inResource(previous, verification)) this.browser.expand(board);
-        return onVerification ? verification : board;
+        const id=destinations.includes(path)?path:board;
+        this.browser.select(this.catalog?.boards.has(id)||destinations.includes(id)?[id]:[]);
     }
     invalidate(): void {this.generation++; this.refresh.mark('kanban.committed');}
     setVisible(visible: boolean): void {
@@ -149,14 +132,15 @@ export class KanbanSidebar {
         this.options.container.append(dialog); this.loopPicker = dialog; dialog.showModal();
     }
     private async activate(node: BrowserNode): Promise<void> {
-        const direct = node.id === LOOP_BOARD_PATH || node.parentId !== null;
+        if(node.id==='/@boards')return;
+        const direct=destinations.includes(node.id);
         return this.options.navigate(direct ? node.id : node.id + '/@decision');
     }
     private targetBoard(node?: BrowserNode | null): KanbanBoardSummary | undefined {
         return this.catalog?.boards.get(node?.id ?? boardPath(this.selected));
     }
     private executionActions(): BrowserAction[] {
-        return (['pause', 'resume'] as const).map(action => ({id: 'execution-' + action, label: controlLabel(action), iconHTML: action === 'pause' ? ACTION_ICONS.pause : ACTION_ICONS.run, placements: ['toolbar', 'menu'],
+        return (['pause', 'resume'] as const).map(action => ({id: 'execution-' + action, label: controlLabel(action), iconHTML: action === 'pause' ? ACTION_ICONS.pause : ACTION_ICONS.run, placements: ['menu'],
             state: context => {const board = this.targetBoard(context.target); return {visible: !!this.controls && !!board && !board.lifecycle && !!board.executionControl?.paused === (action === 'resume'), enabled: !!board && !['pausing', 'resuming'].includes(board.executionPhase ?? '')};},
             run: async context => {const board = this.targetBoard(context.target); if (board) await this.controls?.toggle(board);}}));
     }
@@ -165,7 +149,7 @@ export class KanbanSidebar {
     private async load(): Promise<void> {
         const operationId = randomUUID(), started = performance.now(), generation = this.generation;
         try {
-            const boards = await this.options.service?.catalog() ?? [];
+            const boards = await this.options.service?.catalog(undefined,'navigation') ?? [];
             if (!this.current(generation)) return;
             await this.applyCatalog(boards);
             if (!this.current(generation)) return;
@@ -185,26 +169,28 @@ export class KanbanSidebar {
     }
 }
 function boardPath(path: string): string {return path.split('/').slice(0, 3).join('/');}
-function isLoop(path: string, board: string): boolean {return board === LOOP_BOARD_PATH || /^\/board\/[^/]+\/@loop(?:-draft)?\//.test(path);}
-function inResource(path: string, id: string): boolean {return path === id || path.startsWith(id + '/');}
+function destination(id:string,label:string,icon:string,count=0):BrowserNode {
+    return {id,parentId:null,kind:'file',label:count?label+' · '+count:label,icon,fileDetails:false,deletable:false};
+}
 function projectBoards(boards: readonly KanbanBoardSummary[], service?: KanbanClient) {
     const visible = new Map<string, KanbanBoardSummary>(), recurring = new Set<string>();
     const items: BrowserNode[] = [];
     const deletable = !!service?.previewDeletion && !!service.deleteBoard;
+    let pending=0;
     for (const board of boards) {
         const id = '/board/' + encodeURIComponent(board.id);
         if (isKanbanRecurringRunBoard(board)) {recurring.add(id); continue;}
         visible.set(id, board);
-        items.push(nodeForBoard(id, board, deletable, !!service?.batchVerification));
-        if (service?.batchVerification) items.push({id: id + verificationSuffix, parentId: id, kind: 'file',
-            label: t('kanban.batchVerification.title'), icon: ACTION_ICONS.clock, fileDetails: false});
+        const count=board.attention?.decision??0;
+        pending+=count;
+        items.push({...destination(id,board.title,controlIcon(board.executionPhase??'automatic'),count),
+            parentId:null,deletable,description:controlLabel(board.executionPhase??'automatic')});
     }
-    items.push({id: LOOP_BOARD_PATH, parentId: null, kind: 'file', label: t('kanban.loops'), icon: ACTION_ICONS.kanbanView, fileDetails: false, deletable: false});
+    items.unshift(destination('/@inbox',t('kanban.goals.inbox'),ACTION_ICONS.clock,pending),
+        destination('/@all',t('kanban.goals.all'),ACTION_ICONS.kanbanView),
+        {id:'/@boards',kind:'group',label:t('kanban.goals.boards'),parentId:null,deletable:false,expandable:false,disabled:true});
+    items.push(destination('/@archive',t('kanban.goals.archive'),PROJECT_ACTION_ICONS.archive));
     return {catalog: {boards: visible, recurring}, items};
-}
-function nodeForBoard(id: string, board: KanbanBoardSummary, deletable: boolean, hasVerification: boolean): BrowserNode {
-    return {id, parentId: null, kind: hasVerification ? 'directory' : 'file', label: board.title,
-        description: kanbanReference(board) + ' · ' + controlLabel(board.executionPhase ?? 'automatic'), icon: controlIcon(board.executionPhase ?? 'automatic'), deletable, fileDetails: false, titleLayout: 'stacked'};
 }
 function safeCode(error: unknown): string {
     const code = (error as {code?: unknown})?.code;

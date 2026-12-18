@@ -193,9 +193,21 @@ export class ProjectService {
     }
     dispose(): void { this.projectRepository.dispose(); }
     chooseDirectory() { return this.directories.chooseDirectory(); }
+    listReadContext?:{getStore():object|undefined};
+    private readonly scopedFolders=new WeakMap<object,Promise<SessionFolder[]>>();
+    private scopedListFolders(){
+        const token=this.listReadContext?.getStore();
+        if(!token)return this.repository.listFolders();
+        let pending=this.scopedFolders.get(token);
+        if(!pending){
+            pending=this.repository.listFolders();
+            this.scopedFolders.set(token,pending);
+        }
+        return pending;
+    }
     /** When the caller already read the folder catalog, reuse it instead of re-reading. */
     async list(folders?: readonly SessionFolder[]): Promise<ProjectFolder[]> {
-        const [navigation, projects] = await Promise.all([folders ?? this.repository.listFolders(), this.projectRepository.list()]);
+        const [navigation, projects] = await Promise.all([folders ?? this.scopedListFolders(), this.projectRepository.list()]);
         const byId = new Map<string,SessionFolder>();
         for (const folder of navigation) if (folder.project && !byId.has(folder.project.id)) byId.set(folder.project.id, folder);
         const roots = projects.map(project => this.projectFolder(project, byId.get(project.id)));

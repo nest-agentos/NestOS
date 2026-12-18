@@ -25,14 +25,16 @@ it('leaves Dream navigation to the project workspace', async () => {
     const f = await fixture();
     expect(f.container.querySelector('[data-action="dream"]')).toBeNull();
 });
-it('opens the default loop board as a single sidebar item', async () => {
-    const f = await fixture();
-    expect(f.container.querySelector('[data-action="toggle-folder"]')).toBeNull();
-    expect(f.records).not.toHaveBeenCalled();
-    const item = f.container.querySelector<HTMLElement>('[data-item-id="/@loops"]')!;
-    expect(item.textContent).toContain(t('kanban.loops'));
-    item.querySelector<HTMLElement>('[title]')!.click();
-    await vi.waitFor(() => expect(f.navigate).toHaveBeenCalledWith('/@loops'));
+it('uses only navigation summaries and routes across boards without opening the loop catalog',async()=>{
+    const f=await fixture();
+    expect(f.catalog).toHaveBeenCalledWith(undefined,'navigation');
+    expect(f.container.querySelector('[data-item-id="/@loops"]')).toBeNull();
+    for(const path of ['/@inbox','/@all','/@archive']){
+        const item=f.container.querySelector<HTMLElement>(`[data-item-id="${path}"]`)!;
+        expect(item.textContent).not.toContain('· 0');
+        item.querySelector<HTMLElement>('[title]')!.click();
+        await vi.waitFor(()=>expect(f.navigate).toHaveBeenLastCalledWith(path));
+    }
     expect(f.records).not.toHaveBeenCalled();
 });
 it('offers new decision in the board item menu', async () => {
@@ -44,14 +46,10 @@ it('offers new decision in the board item menu', async () => {
     document.querySelector<HTMLElement>(action)!.click();
     await vi.waitFor(() => expect(f.createDecision).toHaveBeenCalledWith('Initial', false));
 });
-it('starts recurring creation from the loop board menu', async () => {
-    const f = await fixture();
-    f.container.querySelector<HTMLElement>('[data-item-id="/@loops"] [data-action="item-menu"]')!.click();
-    const action = '.vfs-context-menu [data-action="create-loop"]';
-    await vi.waitFor(() => expect(document.querySelector(action)).not.toBeNull());
-    expect(document.querySelector('.vfs-context-menu [data-action="create-decision"]')).toBeNull();
-    document.querySelector<HTMLElement>(action)!.click();
-    await vi.waitFor(() => expect(f.createDecision).toHaveBeenCalledWith('Initial', true));
+it('retains creation from a session shortcut without adding a loop sidebar item',async()=>{
+    const f=await fixture();
+    await f.sidebar.openLoopCreation();
+    expect(f.createDecision).toHaveBeenCalledWith('Initial',true);
     expect(f.records).not.toHaveBeenCalled();
 });
 it('does not reconcile windows against a catalog response invalidated while it was loading',async () => {

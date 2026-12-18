@@ -292,7 +292,9 @@ it('opens the same execution and harness settings from the board menu and sideba
  await vi.waitFor(()=>expect(document.querySelector('dialog.kanban-sidebar-controls')).toBeNull());
  expect((await f.service.read('b')).settings).toEqual({target:'codex'});expect((await f.service.read('other')).settings).toBeUndefined();
  expect((await f.service.read('b')).policy).toMatchObject({maxInProgress:5,maxInProgressPerAssignee:3});
- f.sidebar.querySelector<HTMLButtonElement>('[data-action=execution-settings]')!.click();
+ f.sidebar.querySelector<HTMLButtonElement>('[data-item-id="/board/b"] [data-action=item-menu]')!.click();
+ await vi.waitFor(()=>expect(document.querySelector('.vfs-context-menu [data-action=execution-settings]')).not.toBeNull());
+ document.querySelector<HTMLButtonElement>('.vfs-context-menu [data-action=execution-settings]')!.click();
  await vi.waitFor(()=>expect(document.querySelector('[data-board-settings=b]')).not.toBeNull());
  expect(document.querySelector<HTMLSelectElement>('[name=setting-target]')!.value).toBe('codex');
  expect(document.querySelectorAll('dialog.kanban-sidebar-controls')).toHaveLength(1);

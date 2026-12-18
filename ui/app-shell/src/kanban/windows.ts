@@ -45,6 +45,12 @@ export class KanbanWindowWorkbench {
         const host = document.createElement('div'); host.hidden = true; host.append(this.tabs.opened); options.sidebar.append(host);
     }
     async start(): Promise<void> {
+        await this.openInitial();
+        const count=this.boardSnapshots?.filter(board=>!isKanbanRecurringRunBoard(board)).length;
+        const sidebar=this.options.sidebar.closest('.mm-sidebar');
+        if(sidebar&&this.tabs.current?.id!=='/'&&(count===1||mobileTaskDetails()))sidebar.classList.add('is-collapsed');
+    }
+    private async openInitial():Promise<void>{
         const initial=this.options.initialResource;
         if (initial && initial !== '/' && mobileTaskDetails()) {
             this.navigationVisible=false;this.navigation.setVisible(false);

@@ -785,6 +785,7 @@ export const en: LocaleStrings = {
     'kanban.loopTaskDetails': 'Task details',
     'kanban.loopCopyTask': 'Copy task details',
     'kanban.loops': 'Recurring tasks',
+    'kanban.goals.boards': 'My boards',
     'kanban.goals.inbox': 'My inbox',
     'kanban.goals.all': 'All tasks',
     'kanban.goals.archive': 'Archived',

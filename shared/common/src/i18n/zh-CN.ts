@@ -786,6 +786,7 @@ export const zhCN = {
     'kanban.loopTaskDetails': '任务信息',
     'kanban.loopCopyTask': '复制任务信息',
     'kanban.loops': '周期任务',
+    'kanban.goals.boards': '我的看板',
     'kanban.goals.inbox': '待我处理',
     'kanban.goals.all': '全部任务',
     'kanban.goals.archive': '已归档',

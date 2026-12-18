@@ -416,6 +416,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const directoryReady = startup.task('directoryMounts.init (parallel)', () => directoryMounts.init())();
         const projects = new ProjectService(systemFS, sessionRepository, directoryMounts, sessionFiles,
             id => prepareDraftExecution(id));
+        projects.listReadContext=options.kanbanReadContext;
         const sessionRecovery = new NativeSessionRecovery(() => remoteConnections);
         cleanupFns.push(cleanupStep('sessionRecovery.close', () => sessionRecovery.close()));
         const prepareDraftExecution = createSessionExecutionPreparer({
