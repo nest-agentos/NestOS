@@ -17,6 +17,7 @@ interface Options {
     windowManagement?: WindowManagementOptions;
 }
 const log = createModuleLogger('kanban-sidebar');
+const boardsGroup='/@boards';
 const destinations=['/@inbox','/@all','/@archive'];
 
 /** One logical resource browser per workspace, independent of editor windows. */
@@ -70,6 +71,7 @@ export class KanbanSidebar {
         if (this.closed) return;
         await this.browser.start();
         if (this.closed) return;
+        this.browser.expand(boardsGroup);
         this.started = true;
         this.select(this.selected, true);
     }
@@ -151,7 +153,11 @@ export class KanbanSidebar {
         this.options.container.append(dialog); this.loopPicker = dialog; dialog.showModal();
     }
     private async activate(node: BrowserNode): Promise<void> {
-        if(node.id==='/@boards')return;
+        if(node.id===boardsGroup){
+            this.browser.expand(boardsGroup,!this.browser.getSnapshot().expandedIds.includes(boardsGroup));
+            this.select(this.selected);
+            return;
+        }
         const direct=destinations.includes(node.id);
         return this.options.navigate(direct ? node.id : node.id + '/@decision');
     }
@@ -204,11 +210,11 @@ function projectBoards(boards: readonly KanbanBoardSummary[], service: KanbanCli
         const count=current&&current.revision===board.revision?current.count:board.attention?.decision??0;
         pending+=count;
         items.push({...destination(id,board.title,controlIcon(board.executionPhase??'automatic'),count),
-            parentId:null,deletable,description:controlLabel(board.executionPhase??'automatic')});
+            parentId:boardsGroup,deletable,description:controlLabel(board.executionPhase??'automatic')});
     }
     items.unshift(destination('/@inbox',t('kanban.goals.inbox'),ACTION_ICONS.clock,pending),
         destination('/@all',t('kanban.goals.all'),ACTION_ICONS.kanbanView),
-        {id:'/@boards',kind:'group',label:t('kanban.goals.boards'),parentId:null,deletable:false,expandable:false,disabled:true});
+        {id:boardsGroup,kind:'group',label:t('kanban.goals.boards'),parentId:null,deletable:false,expandable:true,navigationMenu:false});
     items.push(destination('/@archive',t('kanban.goals.archive'),PROJECT_ACTION_ICONS.archive));
     return {catalog: {boards: visible, recurring}, items};
 }

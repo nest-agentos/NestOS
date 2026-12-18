@@ -16,6 +16,7 @@ it('keeps verification inside the board when opening a report link', async () =>
     try {
         sidebar.select(verification + '/batch-id');
         await sidebar.start();
+        await vi.waitFor(()=>expect(row(path)).not.toBeNull());
         expect(row(verification)).toBeNull();
         expect(container.textContent).not.toContain(t('kanban.batchVerification.title'));
         row(path)!.querySelector<HTMLElement>('[title]')!.click();

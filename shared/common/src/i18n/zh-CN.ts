@@ -3004,6 +3004,7 @@ export const zhCN = {
     'kanban.errors.INVALID_EXECUTION_FILTER': '执行会话筛选条件无效，请重新选择。',
     'kanban.newBoard': '新建看板',
     'kanban.newItem': '新建事项',
+    'kanban.goals.taskName': '任务名称',
     'kanban.boardName': '看板名称',
     'kanban.restartedAs': '已重新执行，继续查看新任务',
     'kanban.restartedFrom': '重新执行来源',

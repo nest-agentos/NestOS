@@ -3003,6 +3003,7 @@ export const en: LocaleStrings = {
     'kanban.errors.INVALID_EXECUTION_FILTER': 'Invalid execution session filter. Select it again.',
     'kanban.newBoard': 'New board',
     'kanban.newItem': 'New item',
+    'kanban.goals.taskName': 'Task name',
     'kanban.boardName': 'Board name',
     'kanban.restartedAs': 'Restarted; continue in the new task',
     'kanban.restartedFrom': 'Restarted from',

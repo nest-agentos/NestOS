@@ -19,6 +19,7 @@ async function fixture() {
     const container = document.createElement('aside'); document.body.append(container);
     const sidebar = new KanbanSidebar({container, service: {catalog, records, recordConversations, startRecordConversation: vi.fn()} as unknown as KanbanClient, navigate, create: vi.fn(), createDecision, report, catalogChanged});
     cleanups.push(() => sidebar.destroy()); await sidebar.start();
+    await vi.waitFor(()=>expect(container.querySelector('[data-item-id="/board/Initial"]')).not.toBeNull());
     return {sidebar, container, catalog, report, navigate, catalogChanged, records, createDecision};
 }
 it('reconciles attention for matching revisions without reading another catalog',async()=>{
@@ -31,6 +32,19 @@ it('reconciles attention for matching revisions without reading another catalog'
     await vi.waitFor(()=>expect(inbox()).toContain('· 2'));
     await f.sidebar.prepare([{...current,revision:8}]);
     expect(inbox()).toContain('· 3');
+    expect(f.catalog).toHaveBeenCalledTimes(1);
+});
+it('collapses only the board group and keeps it closed across catalog changes',async()=>{
+    const f=await fixture();
+    const group=()=>f.container.querySelector<HTMLElement>('[data-item-id="/@boards"]')!;
+    const ids=()=>Array.from(f.container.querySelectorAll<HTMLElement>('[data-item-id]'),row=>row.dataset.itemId);
+    group().click();
+    await vi.waitFor(()=>expect(ids()).toEqual(['/@inbox','/@all','/@boards','/@archive']));
+    await f.sidebar.prepare([board('New')]);
+    expect(ids()).not.toContain('/board/New');
+    group().querySelector<HTMLElement>('[data-action="toggle-folder"]')!.click();
+    await vi.waitFor(()=>expect(ids()).toContain('/board/New'));
+    expect(f.navigate).not.toHaveBeenCalled();
     expect(f.catalog).toHaveBeenCalledTimes(1);
 });
 it('leaves Dream navigation to the project workspace', async () => {
