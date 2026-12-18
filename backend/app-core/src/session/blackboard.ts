@@ -3,6 +3,7 @@ import {SESSION_BLACKBOARD_TOOL_ID, SESSION_BLACKBOARD_LIST_TOOL_ID,
     SESSION_BLACKBOARD_REMOVE_TOOL_ID, SESSION_BLACKBOARD_READ_TOOL_ID} from '../presets/harness-tools';
 import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 import type {
+    BoardEdit, SessionArtifact,
     BlackboardItemPreview,
     BlackboardPreviewRequest,
     SessionBlackboardChangeEvent,
@@ -40,11 +41,12 @@ const isObject = (value: unknown): value is RecordObject => Boolean(value && typ
 const clip = (value: unknown, max: number): string | undefined =>
     typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
 
-type BlackboardKernel = {
+const versions = new WeakMap<SuperadminBlackboardSnapshot,number>();
+export type BlackboardKernel = {
     inspectSession(id: string): Promise<{
         getShared<T extends import('@nestos/durable-kernel').JsonValue = import('@nestos/durable-kernel').JsonValue>(
             key: string,
-        ): Promise<{value: T} | undefined>;
+        ): Promise<{value: T;version?:number} | undefined>;
     }>;
 };
 
@@ -84,9 +86,10 @@ export async function readSessionBlackboardSnapshot(
     if (cached) return cached;
     try {
         const session = await kernel.inspectSession(sessionId);
-        const raw = (await session.getShared<string>(key))?.value;
+        const entry = await session.getShared<string>(key), raw = entry?.value;
         const stored = typeof raw === 'string' ? JSON.parse(raw) as SuperadminBlackboardSnapshot : undefined;
         if (stored && stored.sessionId === sessionId && stored.branch === branch && Array.isArray(stored.datasets)) {
+            versions.set(stored,entry?.version ?? stored.revision);
             cacheFor(kernel).set(`${sessionId}:${key}`, stored);
             return stored;
         }
@@ -99,7 +102,7 @@ export async function readSessionBlackboardSnapshot(
 
 type BoardSummary = {count: number; revision: number; updatedAt: number};
 function summarizeBoard(snapshot: SuperadminBlackboardSnapshot): BoardSummary {
-    return {count: snapshot.datasets.length, revision: snapshot.revision, updatedAt: snapshot.updatedAt};
+    return {count: snapshot.datasets.length + (snapshot.artifacts?.length ?? 0) + (snapshot.handoff?1:0)+(snapshot.linked?.length??0), revision: snapshot.revision, updatedAt: snapshot.updatedAt};
 }
 
 /** Monitor reads must never fetch document bodies. */
@@ -120,9 +123,18 @@ export async function sessionBoardSummary(kernel: BlackboardKernel, sessionId: s
     }
 }
 
-async function persistBoard(kernel: Kernel, key: string, next: SuperadminBlackboardSnapshot) {
-    const {sessionId, revision} = next;
-    await kernel.setShared(sessionId, key, JSON.stringify(next), {history: 'latest'});
+async function persistBoard(kernel: Kernel, key: string, next: SuperadminBlackboardSnapshot, previous?:SuperadminBlackboardSnapshot) {
+    const {sessionId, revision} = next,started=Date.now();
+    try {
+        const expectedVersion = previous ? versions.get(previous) ?? previous.revision : null;
+        const entry=await kernel.setShared(sessionId,key,JSON.stringify(next),{history:'latest',expectedVersion});
+        versions.set(next,entry?.version ?? revision);
+    } catch(error) {
+        log.warn('session.blackboard.persist',{sessionId,operationId:sha256HexSync(key+revision),stage:'commit',revision,
+            result:'failure',code:(error as {code?:string}).code??'BOARD_WRITE_FAILED',durationMs:Date.now()-started});
+        cacheFor(kernel).delete(sessionId + ':' + key);
+        throw error;
+    }
     cacheFor(kernel).set(sessionId + ':' + key, next);
     try {
         await kernel.setShared(sessionId, key + '.summary', summarizeBoard(next), {history: 'latest'});
@@ -141,15 +153,23 @@ export async function saveSessionBlackboardDataset(
 ): Promise<SuperadminBlackboardSnapshot> {
     const key = keyFor(branch);
     const existing = await readSessionBlackboardSnapshot(kernel, sessionId, branch);
+    if(dataset.id==='__pinned__')throw new FSError('EINVAL','BOARD_RESERVED_TAB');
+    const current=existing?.datasets.find(entry=>entry.id===dataset.id);
+    if(current?.review==='locked')throw new FSError('EACCES','BOARD_LOCKED');
     const rest = (existing?.datasets ?? []).filter(entry => entry.id !== dataset.id);
+    if(rest.length>=MAX_DATASETS){
+        const index=rest.reduce((last,entry,i)=>entry.review==='locked'||entry.review==='pending'?last:i,-1);
+        if(index<0)throw new FSError('ECONFLICT','BOARD_FULL');
+        rest.splice(index,1);
+    }
     const next: SuperadminBlackboardSnapshot = {
-        sessionId,
+        ...existing,sessionId,
         branch,
         revision: (existing?.revision ?? 0) + 1,
         updatedAt: Date.now(),
-        datasets: [dataset, ...rest].slice(0, MAX_DATASETS),
+        datasets: [{...dataset,review:dataset.review==='pending'?'pending':'proposed'}, ...rest],
     };
-    await persistBoard(kernel, key, next);
+    await persistBoard(kernel, key, next, existing);
     return next;
 }
 
@@ -165,14 +185,15 @@ export async function removeSessionBlackboardDataset(
     if (!existing || !existing.datasets.some(entry => entry.id === datasetId)) {
         return {removed: false, revision: existing?.revision ?? 0};
     }
+    if(existing.datasets.some(ds=>ds.id===datasetId && ds.review==='locked'))throw new FSError('EACCES','BOARD_LOCKED');
     const next: SuperadminBlackboardSnapshot = {
-        sessionId,
+        ...existing,sessionId,
         branch,
         revision: existing.revision + 1,
         updatedAt: Date.now(),
         datasets: existing.datasets.filter(entry => entry.id !== datasetId),
     };
-    await persistBoard(kernel, key, next);
+    await persistBoard(kernel, key, next, existing);
     return {removed: true, revision: next.revision};
 }
 
@@ -260,6 +281,7 @@ export function createSessionBlackboardTools(
                     required: ['mode', 'title'],
                     properties: {
                         id: {type: 'string', description: 'Optional stable tab ID to update an existing blackboard tab in place. Omit to create a new tab.'},
+                        review:{type:'string',enum:['proposed','pending'],description:'Use pending for a decision requiring human confirmation.'},
                         mode: {type: 'string', enum: ['document', 'records']},
                         title: {type: 'string', description: 'Short tab title displayed on the blackboard.'},
                         markdown: {type: 'string', description: 'Markdown body when mode=document. Supports headings, tables, code blocks, and - [ ] task checkboxes.'},
@@ -290,6 +312,7 @@ export function createSessionBlackboardTools(
             context.abortSignal.throwIfAborted();
             const started = Date.now(), operationId = blackboardOperationId(context);
             const dataset = buildPublishedDataset(args, operationId);
+            if(args.review==='pending')dataset.review='pending';
             const manifest = await getRepository().getManifest(context.sessionId);
             const snapshot = await saveSessionBlackboardDataset(getKernel(), context.sessionId, manifest.currentBranch, dataset);
             log.info('session.blackboard.publish', {
@@ -323,7 +346,7 @@ export function createSessionBlackboardTools(
             const manifest = await getRepository().getManifest(context.sessionId);
             const snap = await readSessionBlackboardSnapshot(getKernel(), context.sessionId, manifest.currentBranch);
             const tabs = (snap?.datasets ?? []).map(ds => ({
-                id: ds.id, title: ds.title, mode: ds.view ?? 'records',
+                id: ds.id, title: ds.title, review:ds.review??'proposed', mode: ds.view ?? 'records',
                 itemCount: ds.view === 'document' ? 1 : ds.items.length, createdAt: ds.createdAt,
             }));
             return JSON.stringify({revision: snap?.revision ?? 0, tabs});
@@ -409,16 +432,18 @@ function mergeSnapshots(
     secondary?: SuperadminBlackboardSnapshot,
 ): SuperadminBlackboardSnapshot | undefined {
     if (!primary && !secondary) return undefined;
+    if(!primary&&secondary)return secondary.datasets.length||secondary.artifacts?.length||secondary.handoff||secondary.linked?.length?{...secondary,boardRevision:secondary.revision}:undefined;
     const byId = new Map<string, SuperadminBlackboardDataset>();
     for (const ds of [...(primary?.datasets ?? []), ...(secondary?.datasets ?? [])]) {
         const prev = byId.get(ds.id);
         if (!prev || ds.createdAt > prev.createdAt) byId.set(ds.id, ds);
     }
-    const datasets = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt).slice(0, MAX_DATASETS);
-    if (!datasets.length) return undefined;
+    const datasets = [...byId.values()].sort((a,b)=>(b.reviewedAt??b.createdAt)-(a.reviewedAt??a.createdAt));
+    if (!datasets.length && !secondary?.artifacts?.length && !secondary?.handoff && !secondary?.linked?.length) return undefined;
     return {
         sessionId,
         branch,
+        committing:secondary?.committing,handoff:secondary?.handoff,linked:secondary?.linked,artifacts:secondary?.artifacts,boardRevision:secondary?.revision,
         revision: (primary?.revision ?? 0) + (secondary?.revision ?? 0),
         updatedAt: Math.max(primary?.updatedAt ?? 0, secondary?.updatedAt ?? 0),
         datasets,
@@ -449,8 +474,27 @@ export function createSessionBlackboardPort(deps: {
     kernel: BlackboardKernel;
     repository: ISessionRepository;
     superadmin?: SuperadminPort;
+    handoffs?:import('@nestos/app-contracts/services').HandoffPort;
+    prepareSession?(sessionId:string):Promise<boolean>;
 }): SessionBlackboardPort {
+    async function check(input:{sessionId:string;branch:string},write=false) {
+        const manifest=await deps.repository.getManifest(input.sessionId);
+        if(manifest.archivedAt!==undefined||manifest.currentBranch!==input.branch)throw new FSError('EACCES','Session branch is unavailable');
+        if(write && deps.prepareSession && !await deps.prepareSession(input.sessionId))throw new FSError('ECONFLICT','SESSION_WRITE_HELD');
+    }
     return {
+        ...(deps.handoffs&&{proposeHandoff:deps.handoffs.proposeHandoff,respondHandoff:deps.handoffs.respondHandoff,
+            linkedBlackboard:deps.handoffs.linkedBlackboard,linkedStatus:deps.handoffs.linkedStatus,handoffTargets:deps.handoffs.handoffTargets,
+            previewSwarmTask:deps.handoffs.previewSwarmTask,bindSwarmTask:deps.handoffs.bindSwarmTask,swarmTask:deps.handoffs.swarmTask,
+            previewSwarmHandoff:deps.handoffs.previewSwarmHandoff,confirmSwarmHandoff:deps.handoffs.confirmSwarmHandoff}),
+        async editDataset(input) {
+            await check(input,true);
+            await editBoard(deps.kernel as Kernel,input);
+        },
+        async readArtifact(input) {
+            await check(input);
+            return readDelivery(deps.kernel,input.sessionId,input.branch,input.id);
+        },
         async read(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined> {
             const manifest = await deps.repository.getManifest(sessionId);
             if (manifest.archivedAt !== undefined || manifest.currentBranch !== branch) {
@@ -480,6 +524,7 @@ export function createSessionBlackboardPort(deps: {
             if (manifest.archivedAt !== undefined || manifest.currentBranch !== input.branch) {
                 throw new FSError('EACCES', 'Session branch is unavailable');
             }
+            if(deps.prepareSession && !await deps.prepareSession(input.sessionId))throw new FSError('ECONFLICT','SESSION_WRITE_HELD');
             const kernel = deps.kernel as Partial<Kernel>;
             if (typeof kernel.setShared === 'function') {
                 await removeSessionBlackboardDataset(deps.kernel as Kernel, input.sessionId, input.branch, input.datasetId);
@@ -500,4 +545,79 @@ export function createSessionBlackboardPort(deps: {
             };
         },
     };
+}
+
+async function editBoard(kernel:Kernel,input:BoardEdit) {
+    const {sessionId,branch,datasetId,operationId,review,markdown}=input, started=Date.now();
+    if(!['locked','pending','proposed'].includes(review)||typeof operationId!=='string'||!operationId||operationId.length>128)
+        throw new FSError('EINVAL','BOARD_EDIT_INVALID');
+    const existing=await readSessionBlackboardSnapshot(kernel,sessionId,branch);
+    const ds=existing?.datasets.find(entry=>entry.id===datasetId);
+    if(!existing||!ds)throw new FSError('ENOENT','BOARD_TAB_MISSING');
+    const fingerprint=sha256HexSync(JSON.stringify([operationId,input.revision,datasetId,review,markdown]));
+    if(ds.reviewOperation===fingerprint)return;
+    if(existing.revision!==input.revision)throw new FSError('ECONFLICT','BOARD_CHANGED');
+    if(markdown!==undefined && (ds.view!=='document'||typeof markdown!=='string'||!markdown.trim()||markdown.length>MAX_MARKDOWN_CHARS))
+        throw new FSError('EINVAL','BOARD_EDIT_INVALID');
+    const humanChange={from:ds.review??'proposed',to:review,markdownChanged:markdown!==undefined&&markdown!==ds.markdown,revision:existing.revision+1};
+    const now=Date.now(), updated={...ds,review,humanChange,reviewedAt:now,reviewOperation:fingerprint,...(markdown!==undefined?{markdown}:{})};
+    const next={...existing,updatedAt:now,revision:existing.revision+1,datasets:[updated,...existing.datasets.filter(d=>d!==ds)]};
+    await persistBoard(kernel,keyFor(branch),next,existing);
+    log.info('session.blackboard.review',{sessionId,operationId:fingerprint,stage:'review',result:'success',revision:next.revision,durationMs:Date.now()-started});
+}
+
+const deliveryKey=(branch:string,hash:string)=>keyFor(branch)+'.artifact.'+hash;
+
+export async function readDelivery(kernel:BlackboardKernel,sessionId:string,branch:string,id:string) {
+    const board=await readSessionBlackboardSnapshot(kernel,sessionId,branch);
+    const entry=board?.artifacts?.find(item=>item.id===id);
+    if(!entry)throw new FSError('ENOENT','ARTIFACT_MISSING');
+    const session=await kernel.inspectSession(sessionId);
+    const body=(await session.getShared<string>(deliveryKey(branch,entry.sha256)))?.value;
+    if(typeof body!=='string'||sha256HexSync(body)!==entry.sha256)throw new FSError('EIO','ARTIFACT_INTEGRITY');
+    return body;
+}
+
+export async function publishDelivery(kernel:Kernel,sessionId:string,branch:string,
+    info:Pick<SessionArtifact,'id'|'kind'|'name'|'summary'>,body:string) {
+    const started=Date.now(),sha256=sha256HexSync(body),bytes=new TextEncoder().encode(body).length;
+    const previous=await readSessionBlackboardSnapshot(kernel,sessionId,branch);
+    const entries=previous?.artifacts??[], prior=entries.find(item=>item.id===info.id);
+    if(prior){
+        if(prior.sha256!==sha256||prior.name!==info.name||prior.summary!==info.summary||prior.kind!==info.kind)
+            throw new FSError('ECONFLICT','ARTIFACT_OPERATION_CONFLICT');
+        return prior;
+    }
+    const key=deliveryKey(branch,sha256);
+    if(!previous?.artifacts?.some(item=>item.sha256===sha256))
+        await kernel.setShared(sessionId,key,body,{history:'latest'});
+    const version=(entries.find(item=>item.name===info.name)?.version??0)+1;
+    const entry={...info,sha256,bytes,version,createdAt:started};
+    const next={...previous,sessionId,branch,datasets:previous?.datasets??[],artifacts:[entry,...entries],
+        revision:(previous?.revision??0)+1,updatedAt:started};
+    await persistBoard(kernel,keyFor(branch),next,previous);
+    log.info('session.artifact.publish',{sessionId,operationId:info.id,stage:'publish',result:'success',version,bytes,durationMs:Date.now()-started});
+    return entry;
+}
+
+export function handoffStore(kernel:Kernel){
+    return {
+        read:(id:string,branch:string)=>readSessionBlackboardSnapshot(kernel,id,branch),
+        save:updateHandoff.bind(undefined,kernel),
+    };
+}
+
+
+export async function updateHandoff(kernel:Kernel,current:SuperadminBlackboardSnapshot,
+    handoff?:SuperadminBlackboardSnapshot['handoff'],link?:import('@nestos/app-contracts/services').HandoffLink,committing?:string) {
+    const linked=link?[link,...current.linked??[]]:current.linked;
+    const next={...current,linked,handoff,committing,revision:current.revision+1,updatedAt:Date.now()};
+    await persistBoard(kernel,keyFor(current.branch),next,current);
+    return next;
+}
+
+export function invalidateLinkedBoards(kernel:Kernel,boardId:string){
+    for(const state of cacheFor(kernel).values()){
+        if(state.linked?.some(link=>link.boardId===boardId))emitSessionBlackboard(kernel,state.sessionId,state.revision);
+    }
 }

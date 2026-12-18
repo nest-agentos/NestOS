@@ -11,7 +11,7 @@ export interface StartupReadRequest {
     eventBaseline?: boolean;
     task?: {boardId:string;itemId:string}&KanbanTaskSnapshotOptions;
     decision?: {boardId:string;query:KanbanDecisionQuery};
-    kanbanCatalog?: true;
+    kanbanCatalog?: true | {autoOpenLocale:string};
     twin?: TwinStartupSelector;
     calendar?: true;
     inbox?: true;
@@ -29,6 +29,7 @@ export interface StartupReadResult {
     unreadNotifications?:StartupReadSection<number>;
     task?:StartupReadSection<KanbanTaskSnapshot>;
     decision?:StartupReadSection<KanbanDecisionSnapshot>;
+    landingDecision?:{boardId:string;query:KanbanDecisionQuery}&StartupReadSection<KanbanDecisionSnapshot>;
     kanbanCatalog?:StartupReadSection<KanbanBoardSummary[]>;
     twin?: StartupReadSection<TwinViewSnapshot>;
     inbox?:StartupReadSection<import('@nestos/mail/contracts').MailPage>;

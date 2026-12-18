@@ -1,3 +1,4 @@
+import {DEFAULT_DECISION_SORT,isKanbanRecurringRunBoard,type KanbanClient,type KanbanDecisionQuery} from '@nestos/kanban/contracts';
 import {randomUUID} from '@nestos/common';
 import {FSError} from '@nestos/vfs-core';
 import type {ApplicationBackend,ApplicationServices,StartupReadRequest,StartupReadResult,StartupReadSection,TwinStartupSelector} from '@nestos/app-contracts/services';
@@ -13,7 +14,7 @@ export async function readStartup<T = undefined>(backend:ApplicationBackend,serv
     const superadminNavigationRead = request.superadminNavigation ? readSection(operationId, 'superadmin.navigation', async () =>
         (await (backend.superadmin?.capabilities() ?? unavailable())).canView) : undefined;
     const {eventBaseline,unreadNotifications}=await readStartupEvents(backend,request,operationId);
-    const [documents,decision,task,inbox,superadmin,superadminNavigation,kanbanCatalog,twin,prepared]=await Promise.all([
+    const [documents,decision,task,inbox,superadmin,superadminNavigation,landing,twin,prepared]=await Promise.all([
         documentsRead,
         request.decision?readSection(operationId,'decision',()=>services.kanban?.decisionSnapshot?services.kanban.decisionSnapshot(request.decision!.boardId,request.decision!.query):unavailable()):undefined,
         request.task?readSection(operationId,'task',()=>services.kanban?.taskSnapshot?services.kanban.taskSnapshot(request.task!.boardId,request.task!.itemId,
@@ -21,12 +22,12 @@ export async function readStartup<T = undefined>(backend:ApplicationBackend,serv
         request.inbox||request.inboxThreadId?readInbox(operationId, request, mail):undefined,
         superadminRead,
         superadminNavigationRead,
-        request.kanbanCatalog ? readSection(operationId, 'kanban.catalog', () => services.kanban?.catalog() ?? unavailable()) : undefined,
+        request.kanbanCatalog ? readLanding(operationId,services.kanban,request.kanbanCatalog) : undefined,
         request.twin && eventBaseline?.value ? readSection(operationId, 'twin', () =>
             services.digitalTwin?.readView?.({...request.twin!, includeWorkspaces: true}) ?? unavailable()) : undefined,
         prepare?.(operationId),
     ]);
-    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,...(kanbanCatalog?{kanbanCatalog}:{}),...(prepared?{prepared}:{}),
+    return {request,eventBaseline,documents,decision,...(task?{task}:{}),...inbox,...landing,...(prepared?{prepared}:{}),
         ...(twin ? {twin} : {}),
         ...(unreadNotifications?{unreadNotifications}:{}),...(superadmin?{superadmin}:{}),...(superadminNavigation?{superadminNavigation}:{})};
 }
@@ -56,7 +57,7 @@ function validateRequest(request:StartupReadRequest):void {
     if(!request||typeof request!=='object'||Array.isArray(request)||Object.keys(request).some(key=>!['documents','eventBaseline','decision','task','kanbanCatalog','calendar','inbox','inboxPreview','inboxThreadId','superadmin','superadminNavigation','twin'].includes(key)))throw new FSError('EINVAL','Invalid startup read');
     if (request.twin !== undefined) validateTwin(request.twin);
     if (request.calendar !== undefined && request.calendar !== true) throw new FSError('EINVAL', 'Invalid calendar selector');
-    if(request.kanbanCatalog!==undefined&&(request.kanbanCatalog!==true||request.task||request.decision))throw new FSError('EINVAL','Invalid Kanban catalog selector');
+    validateLanding(request);
     if(request.superadminNavigation!==undefined&&request.superadminNavigation!==true)throw new FSError('EINVAL','Invalid superadmin navigation selector');
     if(request.eventBaseline!==undefined&&typeof request.eventBaseline!=='boolean')throw new FSError('EINVAL','Invalid event baseline request');
     if(request.inbox!==undefined&&request.inbox!==true)throw new FSError('EINVAL','Invalid inbox request');
@@ -100,3 +101,22 @@ export async function readSection<T>(operationId:string,stage:string,read:()=>Pr
     }
 }
 function unavailable():never {throw Object.assign(new Error('Requested startup source unavailable'),{code:'STARTUP_SOURCE_UNAVAILABLE'});}
+
+function validateLanding({kanbanCatalog:selector,task,decision}:StartupReadRequest) {
+    if(selector===undefined)return;
+    if(!task&&!decision&&(selector===true||selector&&typeof selector==='object'&&Object.keys(selector).length===1
+        &&typeof selector.autoOpenLocale==='string'&&selector.autoOpenLocale.length<=80))return;
+    throw new FSError('EINVAL','Invalid Kanban catalog selector');
+}
+
+async function readLanding(operationId:string,service:KanbanClient|undefined,selector:NonNullable<StartupReadRequest['kanbanCatalog']>) {
+    const kanbanCatalog=await readSection(operationId,'kanban.catalog',()=>service?.catalog()??unavailable());
+    const boards=kanbanCatalog.value;
+    if(selector===true||!boards||!service?.decisionSnapshot)return {kanbanCatalog};
+    const visible=boards.filter(board=>!isKanbanRecurringRunBoard(board));
+    if(visible.length!==1)return {kanbanCatalog};
+    const boardId=visible[0].id;
+    const query:KanbanDecisionQuery={sort:DEFAULT_DECISION_SORT,sections:['page','catalog','projects'],locale:selector.autoOpenLocale};
+    const page=await readSection(operationId,'decision',()=>service.decisionSnapshot!(boardId,{...query,sections:['page','projects']}));
+    return {kanbanCatalog,landingDecision:{boardId,query,...page}};
+}

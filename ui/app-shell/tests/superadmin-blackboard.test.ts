@@ -333,3 +333,47 @@ it('requires approval in a single dialog and reconciles unreferenced rows by ope
         expect(dialog.querySelector('progress')?.value).toBe(2);
     } finally {dock.close();host.remove();}
 });
+
+it('keeps deliverables discoverable without board tabs and sends the displayed review revision',async()=>{
+    const {createBlackboardView}=await import('../src/superadmin/BlackboardView');
+    const host=document.createElement('div'),editDataset=vi.fn(async()=>{}),readArtifact=vi.fn(async()=>'<script>1</script>');
+    const sessionPort={editDataset,readArtifact,removeDataset:vi.fn()} as unknown as SessionBlackboardPort;
+    document.body.append(host);
+    const view=createBlackboardView(host,{sessionPort,sessionId:'s',branch:'main',canOperate:false});
+    const frame:SuperadminBlackboardSnapshot={sessionId:'s',branch:'main',revision:5,boardRevision:4,updatedAt:1,datasets:[]};
+    try {
+        const doc={id:'plan',toolId:'session_blackboard_publish',title:'Goal',kind:'document',view:'document',review:'pending',
+            markdown:'draft',createdAt:1,items:[],complete:true} as const;
+        view.applySnapshot({...frame,datasets:[{...doc,items:[]}]});
+        host.querySelector<HTMLButtonElement>('[data-review="locked"]')!.click();
+        expect(editDataset).toHaveBeenCalledWith(expect.objectContaining({datasetId:'plan',review:'locked',revision:4,operationId:expect.any(String)}));
+        view.applySnapshot({...frame,datasets:[{...doc,review:'locked',items:[]}]});
+        expect(host.querySelector('[data-bb-remove-tab]')).toBeNull();
+        expect(host.querySelector('[data-review="edit"]')).toBeNull();
+        view.applySnapshot({...frame,artifacts:[{id:'version1',name:'audit.md',kind:'report',summary:'<script>1</script>',version:1,createdAt:1,bytes:5,sha256:'abc'}]});
+        expect(host.querySelector('[data-artifact="version1"]')).toBeTruthy();
+        expect(host.querySelector('script')).toBeNull();
+        expect(readArtifact).not.toHaveBeenCalled();
+    } finally {view.close();host.remove();}
+});
+
+it('allows ordinary blackboard proposals and requires a button click with the displayed digest',async()=>{
+    const {createBlackboardView}=await import('../src/superadmin/BlackboardView');
+    const host=document.body.appendChild(document.createElement('div')),respondHandoff=vi.fn(async()=>{});
+    const sessionPort={proposeHandoff:vi.fn(),respondHandoff} as unknown as SessionBlackboardPort;
+    const view=createBlackboardView(host,{sessionPort,sessionId:'s',branch:'main',canOperate:false});
+    const state:SuperadminBlackboardSnapshot={sessionId:'s',branch:'main',revision:2,updatedAt:1,datasets:[{id:'tab',title:'Plan',
+        toolId:'session_blackboard_publish',view:'document',kind:'document',items:[],markdown:'- [ ] Step',complete:true,createdAt:1}]};
+    try{
+        view.applySnapshot(state);
+        expect(host.querySelector('[data-handoff="new"]')).toBeTruthy();
+        view.applySnapshot({...state,handoff:{requestId:'request',digest:'pinned',origin:'agent',projectId:'proj',title:'Test',
+            boardId:'b',boardTitle:'<script>hello</script>',actor:'me',expiresAt:Date.now()+10,boardRevision:4,content:'<script>no</script>',
+            targetKind:'decision',acceptance:'done',source:{system:'nestos-session-blackboard',projectId:'proj',id:'s',branch:'main',
+                snapshotId:'tab',selected:[],sha256:'h',revision:1}}});
+        expect(host.querySelector('script')).toBeNull();
+        expect(respondHandoff).not.toHaveBeenCalled();
+        host.querySelector<HTMLButtonElement>('[data-handoff="confirm"]')!.click();
+        expect(respondHandoff).toHaveBeenCalledWith({sessionId:'s',branch:'main',requestId:'request',digest:'pinned',action:'confirm'});
+    }finally{view.close();host.remove();}
+});

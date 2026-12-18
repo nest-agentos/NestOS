@@ -1,4 +1,7 @@
 import './superadmin.css';
+import {adjustProposal,handoffPanel,proposeSelection} from './handoff';
+import type {HandoffStatus} from '@nestos/app-contracts/services';
+import {artifactDirectory,boardActions,reviewBar} from './board-workspace';
 import {createModuleLogger, escapeHTML, randomUUID, t} from '@nestos/common';
 import type {
     BlackboardItemPreview,
@@ -107,6 +110,8 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
     root.setAttribute('aria-label', t('superadmin.blackboard.title'));
 
     let snapshot: SuperadminBlackboardSnapshot | undefined;
+    const workspace=boardActions(options);
+    let filesVisible=false;
     let activeTab = '';
     let collapsed = false;
     let filterText = '';
@@ -193,6 +198,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
 
     const reveal = options.visits?.bind(options.sessionId, options.branch, revision => {
         if (closed || root.hidden || !snapshot || snapshot.revision < revision || options.isActive?.() === false) return false;
+        filesVisible=!!snapshot.artifacts?.length && (!snapshot.datasets.length || snapshot.artifacts[0].createdAt===snapshot.updatedAt);
         activeTab = snapshot.datasets[0]?.id ?? PINNED_TAB;
         collapsed = false;
         filterText = selectedQuote = '';
@@ -203,11 +209,46 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
         return true;
     });
 
+    const scope={sessionId:options.sessionId,branch:options.branch};
+    let links:HandoffStatus[]=[];
+    async function loadLinks(){
+        const state=snapshot;
+        if(!state?.linked?.length||!options.sessionPort?.linkedStatus)return;
+        const rows=await options.sessionPort.linkedStatus(scope);
+        if(!closed&&snapshot===state){links=rows;render();}
+    }
+    function transferButton(ds?:SuperadminBlackboardDataset){
+        if(!options.sessionPort?.proposeHandoff||snapshot?.handoff||ds?.toolId!=='session_blackboard_publish')return '';
+        return `<button type="button" class="superadmin__blackboard-act" data-handoff="new">${t('handoff.new')}</button>`;
+    }
+    async function transfer(action:string,ds?:SuperadminBlackboardDataset){
+        const port=options.sessionPort,p=snapshot?.handoff;
+        if(!port||!snapshot||busy)return;
+        if(action==='refresh')return loadLinks();
+        busy=true;
+        try{
+            if(action==='adjust'&&p)return await adjustProposal(port,snapshot,p);
+            if(action==='new'&&ds){
+                const selection=ds.view==='document'?{selectedTaskIndices:[...mdTasksFor(ds)]}:{itemIds:selectedEntries().map(e=>e.item.id)};
+                await proposeSelection(port,{...scope,...selection,datasetId:ds.id,revision:snapshot.boardRevision??snapshot.revision},ds.title);
+            }else if(p&&(action==='confirm'||action==='dismiss')){
+                await port.respondHandoff!({...scope,requestId:p.requestId,digest:p.digest,action});
+            }
+        }finally{busy=false;render();}
+    }
+
     function applySnapshot(next: SuperadminBlackboardSnapshot | undefined): void {
-        const hadData = Boolean(snapshot?.datasets.length);
+        const hadData = Boolean(snapshot?.datasets.length||snapshot?.artifacts?.length);
+        if(next?.handoff && next.handoff.requestId!==snapshot?.handoff?.requestId)collapsed=false;
+        for(const tab of next?.datasets??[]){
+            const old=snapshot?.datasets.find(d=>d.id===tab.id);
+            if(old?.markdown!==tab.markdown)mdTasksByTab.delete(tab.id);
+        }
         snapshot = next;
+        void loadLinks().catch(error=>options.report?.(error));
         const datasets = snapshot?.datasets ?? [];
-        if (!datasets.length && !pinnedMap.size) {
+        filesVisible=!!snapshot?.artifacts?.length && (filesVisible || !datasets.length);
+        if (!datasets.length && !pinnedMap.size && !filesVisible && !snapshot?.handoff && !snapshot?.linked?.length) {
             root.hidden = true;
             syncHostClasses();
             return;
@@ -215,7 +256,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
         if (!activeTab || (activeTab !== PINNED_TAB && !datasets.some(ds => ds.id === activeTab))) {
             activeTab = datasets[0]?.id ?? PINNED_TAB;
         }
-        if (!hadData && datasets.length) collapsed = false;
+        if (!hadData && (datasets.length || filesVisible)) collapsed = false;
         for (const ds of datasets) {
             const validIds = new Set(ds.items.map(item => item.id));
             const sel = selectedByTab.get(ds.id);
@@ -280,14 +321,15 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
     function renderTabs(datasets: readonly SuperadminBlackboardDataset[]): string {
         const canRemove = Boolean(options.sessionPort?.removeDataset || options.port?.removeBlackboardDataset);
         const tabs = datasets.map(ds => {
-            const active = activeTab === ds.id;
+            const active = !filesVisible && activeTab === ds.id;
             const suffix = ds.view === 'document' ? 'MD' : String(ds.items.length);
-            const closeBtn = canRemove
+            const closeBtn = canRemove && ds.review!=='locked'
                 ? `<button type="button" class="superadmin__blackboard-tab-close" data-bb-remove-tab="${escapeHTML(ds.id)}" title="${escapeHTML(t('superadmin.blackboard.removeTab'))}" aria-label="${escapeHTML(t('superadmin.blackboard.removeTab'))}">×</button>`
                 : '';
             return `<span class="superadmin__blackboard-tab-wrap" data-active="${active}"><button type="button" class="superadmin__blackboard-tab" data-bb-tab="${escapeHTML(ds.id)}" role="tab" aria-selected="${active}">${escapeHTML(ds.title)} (${escapeHTML(suffix)})</button>${closeBtn}</span>`;
         });
-        const pinActive = activeTab === PINNED_TAB;
+        if(snapshot?.artifacts?.length)tabs.push(`<button type="button" class="superadmin__blackboard-tab" data-bb-files role="tab" aria-selected="${filesVisible}">${escapeHTML(t('board.files'))} (${snapshot.artifacts.length})</button>`);
+        const pinActive = !filesVisible && activeTab === PINNED_TAB;
         if (pinnedMap.size > 0 || datasets.some(ds => ds.view !== 'document')) {
             tabs.push(`<button type="button" class="superadmin__blackboard-tab" data-bb-tab="${PINNED_TAB}" role="tab" aria-selected="${pinActive}">${escapeHTML(t('superadmin.blackboard.pinnedTab', {count: pinnedMap.size}))}</button>`);
         }
@@ -310,9 +352,9 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
             `<button type="button" class="superadmin__blackboard-act" data-bb-md-action="tasks-insert"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.insertCheckedTasks', {count: checkedCount}))}</button>`,
         ] : [];
         const docButtons = [
-            ...taskButtons,
+            ...taskButtons,transferButton(ds),
             `<button type="button" class="superadmin__blackboard-act${checkedCount ? '' : ' is-primary'}" data-bb-md-action="ask"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.askDocument'))}</button>`,
-            `<button type="button" class="superadmin__blackboard-act" data-bb-md-action="update"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.updateDocument'))}</button>`,
+            ds.review==='locked'?'':`<button type="button" class="superadmin__blackboard-act" data-bb-md-action="update" ${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.updateDocument'))}</button>`,
             `<button type="button" class="superadmin__blackboard-act" data-bb-md-action="copy">${escapeHTML(t('superadmin.blackboard.copyMarkdown'))}</button>`,
         ];
         return `<div class="superadmin__bb-doc-wrap">
@@ -336,7 +378,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
             `<button type="button" class="superadmin__blackboard-act" data-bb-prompt="summarize"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.summarize'))}</button>`,
             `<button type="button" class="superadmin__blackboard-act" data-bb-prompt="analyze"${busy ? ' disabled' : ''}>${escapeHTML(t('superadmin.blackboard.analyze'))}</button>`,
         ];
-        return `<div class="superadmin__blackboard-actions">${[...directButtons, ...promptButtons].join('')}</div>`;
+        return `<div class="superadmin__blackboard-actions">${[transferButton(ds), ...directButtons, ...promptButtons].join('')}</div>`;
     }
 
     function renderRecordsBody(ds: SuperadminBlackboardDataset | undefined): string {
@@ -366,7 +408,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
 
     function render(): void {
         const datasets = snapshot?.datasets ?? [];
-        const totalCount = datasets.reduce((sum, ds) => sum + (ds.view === 'document' ? 1 : ds.items.length), 0);
+        const totalCount = (snapshot?.artifacts?.length??0) + datasets.reduce((sum, ds) => sum + (ds.view === 'document' ? 1 : ds.items.length), 0);
         const ds = currentDataset();
         const picked = selectedEntries();
 
@@ -377,19 +419,23 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
         const preserveFilterFocus = activeEl instanceof HTMLInputElement && activeEl.dataset.bbFilter !== undefined;
         const selectionStart = preserveFilterFocus ? activeEl.selectionStart : null;
 
-        const bodyContent = ds?.view === 'document' ? renderDocumentBody(ds) : renderRecordsBody(ds);
+        const bar = ds?.toolId==='session_blackboard_publish' && options.sessionPort?.editDataset ? reviewBar(ds) : '';
+        const bodyContent = filesVisible ? artifactDirectory(snapshot?.artifacts??[])
+            : bar + (ds?.view === 'document' ? renderDocumentBody(ds) : renderRecordsBody(ds));
 
         root.innerHTML = `<header class="superadmin__blackboard-header">
             <span class="superadmin__blackboard-title">${escapeHTML(t('superadmin.blackboard.toggle', {count: totalCount}) + titleSuffix)}</span>
             <button type="button" class="superadmin__blackboard-toggle" data-bb-toggle aria-expanded="${!collapsed}">${escapeHTML(t(collapsed ? 'superadmin.blackboard.expand' : 'superadmin.blackboard.collapse'))}</button>
         </header>
         <div class="superadmin__blackboard-body"${collapsed ? ' hidden' : ''}>
+            ${handoffPanel(snapshot,links)}
             ${renderTabs(datasets)}
             ${bodyContent}
             <p class="superadmin__blackboard-feedback" role="status"${feedback ? '' : ' hidden'}${feedback?.error ? ' data-state="error"' : ''}>${escapeHTML(feedback?.text ?? '')}</p>
         </div>`;
 
-        if (snapshot && ds && ds === datasets[0] && !collapsed && options.isActive?.() !== false && !document.hidden)
+        const latestFile=!!snapshot?.artifacts?.length && snapshot.artifacts[0].createdAt===snapshot.updatedAt;
+        if (snapshot && (latestFile ? filesVisible : !filesVisible && ds && ds === datasets[0]) && !collapsed && options.isActive?.() !== false && !document.hidden)
             void options.visits?.viewed(options.sessionId, options.branch, snapshot.revision);
         if (preserveFilterFocus) {
             const nextInput = root.querySelector<HTMLInputElement>('[data-bb-filter]');
@@ -507,6 +553,14 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
             return;
         }
         if (target.closest('[data-bb-toggle]')) {collapsed = !collapsed; render(); return;}
+        if(target.closest('[data-bb-files]')){filesVisible=true;render();return;}
+        const fileId=target.closest<HTMLElement>('[data-artifact]')?.dataset.artifact;
+        const file=fileId && snapshot?.artifacts?.find(item=>item.id===fileId);
+        if(file){void workspace.open(file).catch(error=>options.report?.(error));return;}
+        const review=target.closest<HTMLElement>('[data-review]')?.dataset.review,ds=currentDataset();
+        const handoff=target.closest<HTMLElement>('[data-handoff]')?.dataset.handoff;
+        if(handoff){void transfer(handoff,ds).catch(error=>options.report?.(error));return;}
+        if(review && ds && snapshot){void workspace.change(review,ds,snapshot).catch(error=>options.report?.(error));return;}
         const removeTabBtn = target.closest<HTMLButtonElement>('[data-bb-remove-tab]');
         if (removeTabBtn?.dataset.bbRemoveTab) {
             event.stopPropagation();
@@ -515,7 +569,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
             return;
         }
         const tabBtn = target.closest<HTMLButtonElement>('[data-bb-tab]');
-        if (tabBtn?.dataset.bbTab) {activeTab = tabBtn.dataset.bbTab; selectedQuote = ''; feedback = undefined; render(); return;}
+        if (tabBtn?.dataset.bbTab) {filesVisible=false;activeTab = tabBtn.dataset.bbTab; selectedQuote = ''; feedback = undefined; render(); return;}
         const pinBtn = target.closest<HTMLButtonElement>('[data-bb-pin]');
         if (pinBtn?.dataset.bbPin) {togglePin(pinBtn.dataset.bbPin); render(); return;}
         const previewTrigger = target.closest<HTMLElement>('[data-bb-preview]');
@@ -659,6 +713,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
         },
         close() {
             closed = true;
+            workspace.close();
             previewModal.close();
             root.removeEventListener('click', onClick);
             root.removeEventListener('change', onChange);

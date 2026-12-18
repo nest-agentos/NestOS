@@ -1,3 +1,7 @@
+import {handoffStore,invalidateLinkedBoards} from '../session/blackboard';
+import {sessionHandoffs,handoffTools,swarmTemplates} from '../kanban/handoff-tools';
+import {protectManagementRepository} from '../superadmin/session-access';
+import {deliveryTools} from '../session/deliveries';
 import {sessionReleaseTools} from '../session/release';
 import {resolveServiceProject,serviceProjectCandidate} from '../presets/managed-service-deployment';
 import {mailCollection} from '../mail/collection';
@@ -206,6 +210,7 @@ export interface ApplicationRuntime {
     roomBackend?: import('@nestos/app-contracts/services').LocalApplicationServices['roomBackend'];
     roomChainService?: RoomChains;
     authorizeWorkflowWrite?(projectId: string): Promise<void>;
+    sessionHandoffs?:import('@nestos/app-contracts/services').HandoffPort;
     roomWorkflows?: import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
     sessionRecovery: NativeSessionRecovery;
     serviceControl?:import('@nestos/app-contracts/services').RuntimeServiceControl;
@@ -479,6 +484,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let dreamSchedules: DreamScheduleManager | undefined;
         let dreamOutbox: DreamOutbox | undefined;
         let dreamRecompute: DreamRecompute | undefined;
+        let handoffs:ReturnType<typeof sessionHandoffs>;
         let superadmin: SuperadminService | undefined;
         let runtimeServicesRef: import('@nestos/app-contracts/services').LocalApplicationServices | undefined;
         let notifyMailDownload: ((operationId: string) => Promise<void>) | undefined;
@@ -505,6 +511,8 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             } : undefined,
             additionalEffectTools: [
                 ...release.tools,
+                ...handoffTools(()=>handoffs,sessionRepository),
+                ...deliveryTools(() => kernel.kernel, sessionRepository),
                 ...dreamSearchTools(() => kernel.kernel, () => dreamHost),
                 ...createSuperadminTools(() => superadmin),
                 ...createSessionBlackboardTools(() => kernel.kernel, () => sessionRepository),
@@ -1008,6 +1016,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         let batchVerification:ReturnType<typeof developmentBatchVerification>|undefined;
         let batchVerificationClient:()=>import('@nestos/kanban/contracts').KanbanClient;
         const kanban:import('@nestos/kanban').KanbanModuleHandle = await createPersonalKanban(systemFS, events, diagnostics, sessionRepository,createSessionActivityReader(kernelCore), independentCalls ? {
+            swarmWorkflows:roomWorkflows,
             batchVerification:client=>{batchVerificationClient=client;return batchVerification;},
             prepareTarget:developmentBindings?kanbanHarnessTarget(developmentBindings):undefined,
             boardSettings:harnessPolicy&&harnessDefaults?{...harnessPolicy,catalog:harnessDefaults.forBoard}:undefined,
@@ -1097,11 +1106,27 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             ensureReady: initializeProjects,
             prepareSession: async id => {await prepareChildExecution(id); return recovery.acquireLater(id);},
             catalog: () => commandBus.execute('session.targets.list'),
-        } : undefined, {deferInitialScan: deferKanbanInitialScan}).catch(async error => {
+        } : undefined, {deferInitialScan: deferKanbanInitialScan,onCommitted:async id=>invalidateLinkedBoards(kernelCore,id)}).catch(async error => {
             try {await reportKanbanHealth(events,error);} catch { /* Preserve the initialization failure. */ }
             throw error;
         });
         recoveryClient=kanban;
+        const handoffJournal=new KanbanAutomationJournal(systemFS,kanbanJournalOptions);
+        handoffs=sessionHandoffs({client:kanban,repository:protectManagementRepository(sessionRepository,superadmin),
+            actor:options.superadminHost?.actorId??'local',store:handoffStore(kernelCore),projects,workflows:roomWorkflows,
+            journal:handoffJournal,authorizeWorkflow,templates:async projectId=>{
+                if(!roomWorkflows)return [];
+                try{await authorizeWorkflow(projectId);}catch{return [];}
+                return swarmTemplates(vfs);
+            },writable:async id=>{
+                if(!await recovery.acquireLater(id))throw new FSError('ECONFLICT','SESSION_WRITE_HELD');
+                await ensureExecutionWrite(id);
+            },authorize:async(id,tool)=>{
+                options.moduleAuthorization?.('tools.use',tool);
+                if(await superadmin?.isSuperadminSession(id)&&tool==='kanban_propose_handoff'&&!(await superadmin.capabilities()).canOperate)
+                    throw new FSError('EACCES','HANDOFF_UNAUTHORIZED');
+            }});
+        cleanupFns.push(cleanupStep('handoff.drain',()=>handoffJournal.drain()));
         dreamHost?.bindKanban(kanban, new KanbanAutomationJournal(systemFS, kanbanJournalOptions));
         cleanupFns.push(cleanupStep('kanban.dispose', () => kanban.dispose()));
         const kanbanIntegrations = await options.configureKanban?.({fs:systemFS,service:kanban,kernel:kernelCore,calls:independentCalls,
@@ -1209,7 +1234,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const startBackground = () => startup.activate();
         if (policy.workers !== 'after-ready') startBackground();
         diagnostics.record({module: 'application', operation: 'application.runtime', stage: 'ready', result: 'success', level: 'info'});
-        const runtime: ApplicationRuntime = { archivedNativeDeletion, sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, roomWorkflows, authorizeWorkflowWrite:authorizeWorkflow, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, managedAgents, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
+        const runtime: ApplicationRuntime = { sessionHandoffs:handoffs, archivedNativeDeletion, sessionArchiveFiles: options.sessionArchiveFiles, roomExecution, roomChainService, roomWorkflows, authorizeWorkflowWrite:authorizeWorkflow, sessionRecovery, events, diagnostics, serviceControl:options.serviceControl,vfs, llmDriver, agentService, managedAgents, configuration, sessionRepository, sessionLifecycle, flowEngine, sessionFiles, directoryMounts, projects, executionConnections, toolConnections: options.toolConnections,
             flowInstallations: installations, toolPackages: installations.toolPackages, kernel, sessionManager, commandBus, independentCalls, runCatalog, quiesce, dispose, startBackground, prepareSession: async id => {
                 await initializeProjects(); return !await sessionRepository.isSessionDeletionPending(id) && recovery.acquireLater(id);
             },

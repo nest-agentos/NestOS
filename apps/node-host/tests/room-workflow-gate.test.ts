@@ -1,3 +1,4 @@
+import {workflowExecutor} from '../../../backend/app-core/tests/fixtures/kanban-swarm';
 import {oversellingScript} from '../../../backend/app-core/tests/fixtures/overselling-script';
 import {NestosInitialFiles} from '../../../backend/app-core/src/presets/initial-files';
 import {swarmRecovery} from '../../../backend/app-core/src/presets/swarm-recovery';
@@ -38,7 +39,7 @@ const node=(nodeId:string,dependsOn:string[]): RunnableNode=>({nodeId,dependsOn,
 const plan: SubPlanSpec={title:'Gate review',nodes:[node('first',[]),node('second',['first'])],
     policy:{maxDepth:1,maxConcurrency:2,rootTokenBudget:300000,wallClockTimeoutMs:120000,approvalTimeoutMs:120000}};
 
-function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;malformedCommits?:number;discussionRead?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void;pauseStream?:()=>Promise<void>}={}) {
+function modelFixture(options: {decision?:boolean;script?:ReturnType<typeof oversellingScript>;batch?:'reads'|'mixed';cite?:{entryId:string;blobSha:string};onClarification?:()=>Promise<void>;flood?:boolean;external?:import('@nestos/app-core').WorkflowExternalPort;proposal?:SubPlanSpec;clarify?:boolean;missing?:boolean;malformedCommits?:number;discussionRead?:boolean;status?:()=>number;beforeResponse?:()=>Promise<void>;authorize?:()=>void;pauseStream?:()=>Promise<void>}={}) {
     let revise=true, sequence=0,active=0,peak=0,throttled=0,malformed=options.malformedCommits ?? 0;
     const calls: string[]=[];
     const turns=new Map<string,number>();
@@ -95,7 +96,7 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             calls.push(String(messages.at(-1).content));
             const first=String(messages.at(-1).content).includes('Reviewed evidence');
             tool_calls=[{id:'room-call-'+sequence++,type:'function',function:{name:'commit_blackboard_snapshot',arguments:JSON.stringify({
-                entries:[{entryId:'entry-'+sequence,kind:first?'dead_end':'evidence',title:first?'Do not repeat the failed premise':'Source',
+                entries:[{entryId:'entry-'+sequence,kind:first?'dead_end':options.decision?'decision':'evidence',title:first?'Do not repeat the failed premise':'Source',
                     body:'Reviewed evidence',citations:[]}]})}}];
             calls.push('commit_blackboard_snapshot');
             content=null;
@@ -107,7 +108,7 @@ function modelFixture(options: {script?:ReturnType<typeof oversellingScript>;bat
             const publish=tools.some((tool:{function:{name:string}})=>tool.function.name==='commit_blackboard_snapshot');
             const name=publish?'commit_blackboard_snapshot':'submit_control_signal';
             const reviseNow=!publish && input.node==='second' && revise;
-            const args=publish ? {entries:[{entryId:'entry-'+sequence,kind:input.node==='second'?'dead_end':'evidence',
+            const args=publish ? {entries:[{entryId:'entry-'+sequence,kind:input.node==='second'?'dead_end':options.decision?'decision':'evidence',
                 title:input.node==='second'?'Do not repeat the failed premise':'Source',body:'Reviewed evidence',citations:[]}]}
                 : {...JSON.parse(messages.at(-1).content),signal:reviseNow?'REVISE':'PASS',...(reviseNow?{targetNodeId:'first'}:{})};
             if (options.cite && publish && input.node==='first') Object.assign(args,{entries:[{entryId:'opening-claim',kind:'claim',
@@ -1308,3 +1309,89 @@ it('rearms a committed command after a crash before the Kernel received its wake
         expect((await next.readBranch(scope())).invocations).toHaveLength(1);
     });
 },30000);
+
+async function prepareHandoffBoard(runtime:Awaited<ReturnType<typeof createApplicationRuntime>>){
+    const boardId='work',actor={kind:'human' as const,id:'admin'},client=runtime.kanban!;
+    await client.create({id:boardId,title:'Work',scope:{kind:'system'},members:[{...actor,roles:['worker','coordinator','reviewer'],responsibility:'Review'}],
+        policy:{requireEstimate:false,review:'assignee'}});
+    return {boardId,actor,client};
+}
+
+it('freezes a real workflow checkpoint into one manual Kanban draft across host restarts',async()=>{
+    await withHost({decision:true},async({runtime,projectId,restart,host})=>{
+        const {boardId}=await prepareHandoffBoard(runtime);
+        const api=runtime.roomWorkflows!,scope={projectId,runId:randomUUID(),branchId:randomUUID()};
+        const request={projectId,operationId:randomUUID(),plan,evidenceEntryIds:[]};
+        const {confirmDigest}=await api.preview(request);
+        await api.change({...request,...scope,kind:'start',confirmDigest});
+        const row=await vi.waitFor(async()=>{
+            const {invocations}=await api.readBranch({...scope,operationId:randomUUID()});
+            const row=invocations.find(i=>i.status==='waiting_approval');
+            expect(row?.reviewSnapshotId).toBeTruthy();
+            return row!;
+        },{timeout:18000,interval:200});
+        const input={...scope,boardId,confirmDigest,operationId:randomUUID(),invocationId:row.invocationId,snapshotId:row.reviewSnapshotId!};
+        const p=await runtime.sessionHandoffs!.previewSwarmHandoff(input);
+        await restart();
+        const link=await host().sessionHandoffs!.confirmSwarmHandoff(input,p);
+        expect(await host().sessionHandoffs!.confirmSwarmHandoff(input,p)).toEqual(link);
+        const record=await host().kanban!.record(boardId,link.id);
+        expect(record).toMatchObject({manualStart:true,status:'draft',deliveryMode:'source'});
+        expect(record.content).toContain('Reviewed evidence');
+        expect(record.externalRefs?.[0]?.revision).toContain(input.snapshotId);
+    });
+},35000);
+
+async function prepareSwarmChild(runtime:Awaited<ReturnType<typeof createApplicationRuntime>>){
+    const {boardId,client,actor}=await prepareHandoffBoard(runtime);
+    const command=async(command:Parameters<typeof client.execute>[1]['command'])=>client.execute(boardId,
+        {command,expectedRevision:(await client.read(boardId)).revision,operationId:randomUUID()});
+    await command({type:'create-item',item:{id:'manager',title:'Manage',responsibility:'Coordinate',acceptance:'All children accepted'}});
+    await command({type:'publish-plan',plan:{schema:'kanban.plan/1',rootItemId:'manager',id:'p',revision:1,sealed:true,items:[
+        {id:'child',title:'Study',responsibility:'Audit',acceptance:'Evidence',assignee:actor,dependsOn:[],outputs:['result']},
+        {id:'next',title:'Implement',responsibility:'Code',acceptance:'Tests',assignee:actor,dependsOn:['child'],
+            inputs:{evidence:{fromItemId:'child',output:'result'}}}]}});
+    const scope={boardId,itemId:'child'},port=runtime.sessionHandoffs!;
+    for(const purpose of ['planning','review'] as const){
+        const alternative=await port.previewSwarmTask({...scope,purpose,operationId:randomUUID(),source:{kind:'template',id:'news-event',settings}});
+        expect(alternative.input).toContain(purpose);
+    }
+    const preview=await port.previewSwarmTask({...scope,purpose:'research',operationId:randomUUID(),source:{kind:'template',id:'news-event',settings}});
+    await expect(port.bindSwarmTask(scope,preview.requestId,'changed')).rejects.toMatchObject({code:'HANDOFF_CHANGED'});
+    await port.bindSwarmTask(scope,preview.requestId,preview.digest);
+    expect(await port.swarmTask(scope)).toMatchObject({status:'pending',group:settings.title});
+    await command({type:'prepare-dispatch',itemId:'child',dispatchId:'original'});
+    const {executor,cancel}=await workflowExecutor(runtime,boardId);
+    const dispatch=(await client.workflow(boardId)).dispatches.original!;
+    const h=await executor.prepare(dispatch,(await client.item(boardId,'child')).item);
+    await executor.start(h);
+    return {scope,port,h,dispatch,boardId,cancel};
+}
+
+it('resumes a bounded swarm and supplies its sealed evidence to a dependent Kanban child',async()=>{
+    await withHost({},async({runtime,host,restart})=>{
+        const {scope,port,h,dispatch,boardId}=await prepareSwarmChild(runtime);
+        await vi.waitFor(async()=>expect((await port.swarmTask(scope)).status).toBe('completed'),{timeout:15000,interval:200});
+        const before=await port.swarmTask(scope);
+        await restart();
+        const reopened=await workflowExecutor(host(),boardId),client=host().kanban!;
+        const receipt=await reopened.executor.inspect(structuredClone(h));
+        expect(receipt.outcome).toBe('succeeded');
+        expect(await reopened.journal.verify(receipt.outputs!,dispatch.id)).toBe(true);
+        expect((await host().sessionHandoffs!.swarmTask(scope)).runId).toBe(before.runId);
+        const command=async(command:Parameters<typeof client.execute>[1]['command'])=>client.execute(boardId,
+            {command,expectedRevision:(await client.read(boardId)).revision,operationId:randomUUID()});
+        await command({type:'observe-execution',dispatchId:dispatch.id,fence:dispatch.fence,...receipt});
+        expect((await client.workflow(boardId)).dispatches.original?.outcome).toBe('accepted');
+        await command({type:'prepare-dispatch',itemId:'next',dispatchId:'implementation'});
+        expect((await client.workflow(boardId)).dispatches.implementation!.inputs.evidence).toEqual(receipt.outputs![0]);
+    });
+},30000);
+
+it('waits for a real swarm stop receipt when Kanban cancels',async()=>{
+    await withHost({beforeResponse:async()=>{await new Promise(resolve=>setTimeout(resolve,300));}},async({runtime})=>{
+        const {scope,port,cancel,dispatch}=await prepareSwarmChild(runtime);
+        await vi.waitFor(async()=>expect(await cancel(dispatch.id)).toBe('cancelled'),{timeout:12000,interval:150});
+        expect((await port.swarmTask(scope)).status).toBe('canceled');
+    });
+},20000);

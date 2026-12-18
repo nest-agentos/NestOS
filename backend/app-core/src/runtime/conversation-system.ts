@@ -1,3 +1,6 @@
+import {SESSION_HANDOFF_TOOL_IDS} from '@nestos/app-contracts';
+import {SESSION_ARTIFACT_TOOL_IDS} from '@nestos/app-contracts';
+import {workspacePolicy} from '../session/deliveries';
 import {releaseIds,sessionToolPolicy} from '../session/release';
 import {KernelError, KernelErrorCode} from '@nestos/durable-kernel';
 import {ToolPermissionDefaults} from '../configuration/tool-permissions';
@@ -87,7 +90,8 @@ export async function createConversationSystem(
 ): Promise<{ sessionManager: SessionManager; commandBus: CommandBus; independentCalls?: import('@nestos/llm-session').IndependentCallService; dispose(): Promise<void> }> {
     const { vfs, agentService, sessionRepository, flowEngine, kernel, systemFS } = options;
     const capabilities = createFlowCapabilities(kernel);
-    const permitted = (id: string) => !(SESSION_BLACKBOARD_TOOL_IDS as readonly string[]).includes(id) && !releaseIds.includes(id) || options.canUseTool?.(id) !== false;
+    const scoped = new Set([...SESSION_BLACKBOARD_TOOL_IDS,...SESSION_ARTIFACT_TOOL_IDS,...SESSION_HANDOFF_TOOL_IDS,...releaseIds]);
+    const permitted = (id: string) => !scoped.has(id) || options.canUseTool?.(id) !== false;
     const artifacts = createTaskArtifactServices(kernel.kernel, systemFS);
     const system = await initializeConversationSystem({
         executionActivity: options.executionActivity,
@@ -148,12 +152,12 @@ export async function createConversationSystem(
                         throw Object.assign(new FSError('EACCES', `Superadmin tool unauthorized: ${id}`), { remoteCode: 'SUPERADMIN_ACCESS_DENIED' });
                     }
                 }
-                return {...await capabilities.resolveTools(sessionId, filtered), ...blackboardPolicy(filtered)};
+                return {...await capabilities.resolveTools(sessionId, filtered), ...await workspacePolicy(kernel.kernel,sessionRepository,sessionId,filtered,blackboardPolicy(filtered))};
             }
             if (!ids.every(permitted)) throw new FSError('EACCES', 'Session tool unauthorized');
             if (ids.some(id => releaseIds.includes(id)) && !await options.releaseAvailable?.(sessionId))
                 throw new FSError('EACCES', 'Service project unauthorized');
-            return {...await capabilities.resolveTools(sessionId, ids), ...sessionToolPolicy(ids), sessionToolPermissions: !isSuperadmin};
+            return {...await capabilities.resolveTools(sessionId, ids), ...await workspacePolicy(kernel.kernel,sessionRepository,sessionId,ids,sessionToolPolicy(ids)), sessionToolPermissions: !isSuperadmin};
         },
         resolveHarnessToolIds: async id => {
             const defaults = (await capabilities.resolveHarnessToolIds(id)).filter(permitted);

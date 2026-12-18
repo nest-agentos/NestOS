@@ -2,6 +2,7 @@ import {controlIndependentCall,independentCallSettled,type DurableCallControlPor
 import type {KanbanAutomationJournal} from '@nestos/kanban/integration';
 import {KanbanError} from '@nestos/kanban';
 export interface CallLifecyclePorts {
+    swarmWorkflows?:import('@nestos/app-contracts/services').RoomWorkflowOperatorPort;
     beforeCancel?:import('@nestos/kanban/integration').KanbanTaskControlOptions['beforeCancel'];
     controlConversation?(input:{scopeId:string;operationId:string;action:'pause'|'resume'|'cancel'}):Promise<import('@nestos/llm-session').SubmissionControlState>;
     calls: DurableCallControlPorts['calls'];

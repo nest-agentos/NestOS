@@ -1462,7 +1462,17 @@ export class SessionWorkbench implements WorkspaceController {
         this.projectNavigation?.cancelPending();
         this.sidebarUI?.cancelPendingSelection?.();
     }
-    async setVisible(visible: boolean): Promise<void> {
+    async hideAndRead(target:'kanban') {
+        const opening = this.opening;
+        if (!this.visible || this.closed || !opening?.hideAndRead) {
+            await this.setVisible(false);
+            return;
+        }
+        const page = opening.hideAndRead(target,window.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches ? undefined : navigator.language);
+        await this.setVisible(false, page);
+        return page;
+    }
+    async setVisible(visible: boolean, transition?: Promise<unknown>): Promise<void> {
         if (this.visible === visible || this.closed) return;
         this.visible = visible;
         notifyPanelVisibility(this.tabs.current?.panel);
@@ -1480,7 +1490,7 @@ export class SessionWorkbench implements WorkspaceController {
             this.viewRefresh.pause();
             this.editor?.cancelPendingRender?.();
             try {
-                await Promise.all([this.opening?.setVisible(false), ...this.tabs.values().map(tab => tab.value?.editor?.flushPendingSave?.())]);
+                await Promise.all([transition ?? this.opening?.setVisible(false), ...this.tabs.values().map(tab => tab.value?.editor?.flushPendingSave?.())]);
             }
             catch (error) { this.report(error); throw error; }
         } else {
@@ -3607,7 +3617,7 @@ export class SessionWorkbench implements WorkspaceController {
                 const {RoomPage} = await import('../rooms/page');
                 return new RoomPage({...room, roomId: id, readOnly, changed: () => {}});
             },
-            openNative:(profile,session)=>this.openResource(remoteSessionPath(owner.path,profile,session)),backend: {roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
+            openNative:(profile,session)=>this.openResource(remoteSessionPath(owner.path,profile,session)),backend: {blackboard:backend.blackboard,roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
             readRoom: backend.readRoom, listRooms: backend.listRooms, roomTargets: backend.roomTargets, discussionGroups: backend.discussionGroups},
             open: (id,branch) => this.openResource(roomChainPath(route.projectId, id,branch), {fromSidebar: true}),
             title: title => this.tabs.title(tab.id, title),

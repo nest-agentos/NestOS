@@ -5,7 +5,7 @@ const encoder = new TextEncoder();
 // Reserve space for the revision, offset and continuation fields.
 const withinBudget = (page: unknown) => encoder.encode(JSON.stringify(page)).length <= 8192 - 128;
 
-function textPage(text: string, offset: number, limit: number) {
+export function textPage(text: string, offset: number, limit: number) {
     const points = Array.from(text);
     if (offset > points.length) throw new FSError('EINVAL', 'Invalid blackboard text offset');
     let end = Math.min(offset + limit, points.length);

@@ -209,7 +209,7 @@ SSE 客户端请求 `ready=1` 时，宿主在历史补读完成后发送 ready �
 
 ### View RPC
 
-`POST /api/application` 使用当前 `RPC_VERSION`（22）与 `clientId`。请求种类包括 `bootstrap`、`bootstrap-data`、`bootstrap-catalogs`、`queries`、`bindings`、`call`、`reply`、`close`、`updates-read` 和 `updates-sync`。bootstrap 可以同时打开初始资源、登记观察并复用纯数据快照。call 只能调用本视图已导出的公开能力，句柄在视图边界内使用。协议定义及宿主请求分发见 [RPC 协议](../shared/app-transport/src/rpc/protocol.ts) 与 [View API](../apps/node-host/src/http/view-api.ts)。
+`POST /api/application` 使用当前 `RPC_VERSION`（24）与 `clientId`。请求种类包括 `bootstrap`、`bootstrap-data`、`bootstrap-catalogs`、`queries`、`bindings`、`call`、`reply`、`close`、`updates-read` 和 `updates-sync`。bootstrap 可以同时打开初始资源、登记观察并复用纯数据快照。call 只能调用本视图已导出的公开能力，句柄在视图边界内使用。协议定义及宿主请求分发见 [RPC 协议](../shared/app-transport/src/rpc/protocol.ts) 与 [View API](../apps/node-host/src/http/view-api.ts)。
 
 queries 合并同一微任务中独立的只读查询，bindings 合并订阅注册，每批最多 32 项、每个合批器最多 2 批在途，等待与在途调用合计最多 1024 项；服务端先检查整批方法类别再执行。共享只读命令策略使 GetSnapshot、GetSessions 和 Flow 读取进入查询批次，不触发全域失效。业务写入独立确认，不混入查询或订阅批次；后续命令先等待此前发起的订阅注册确认，避免快速执行漏事件，独立只读查询仍可并行；失败与结果未知的命令不自动重放。
 
@@ -437,6 +437,8 @@ C4Component
 ### 一次打开同步握手与首帧
 
 HTTP 轻入口并行启动路由所需的数据连接与界面模块。首页、邮件使用 AppBus `pages.open`。会话通过 `initialView` 打开，其余托管页面将 `startup` 选择随认证 bootstrap 发送。启动只处理当前路由。首屏使用返回的事件基线，支持回放的订阅在首绘后接入。文件编辑器和文件树共享同一授权文件系统的事件源，各自注销监听。
+
+从会话工作台首次切入看板根页面时，`hideAndRead` 在同一请求内并行暂停工作台连接观察和读取看板目录。桌面端只有一个可见普通看板时，同时准备自动打开的决策页和项目数据，复用目录。移动端和多看板场景只准备目录。已经打开的工作区沿用原有可见性切换。RPC 24 增加黑板提案、人工确认与蜂群关联查询。前后端需要同步更新。
 
 看板目录、日历、数字分身和设置展示偏好按路由准备。笔记、私密、娱乐入口使用已授权的根目录快照。桌面默认进入象棋或明确打开象棋时，一并读取当前账户的对应存档。工具箱复用初始视图，只有展示 Cells 节点时才读取用户目录，快照不完整时仍会核对。接口与整页验收见[导航首屏回归](design/performance-regression.md#导航首屏回归)。
 

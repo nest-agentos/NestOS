@@ -1,3 +1,4 @@
+import {mountSwarmPanel} from './swarm';
 import '@nestos/kanban-ui/style.css';
 import '../styles/kanban-theme.css';
 import {folderBrowserPath} from '@nestos/app-contracts';
@@ -22,12 +23,15 @@ export function createKanbanWorkspace(options: KanbanWorkspaceOptions) {
 
 export function createPage(host: PageHost) {
     const {initialRead: initial, services, backend, navigate, sidebar, editor, windows, initialResource, selected} = host;
+    const landing=initial?.landingDecision;
+    const prepared=landing?.value ? {...landing,value:{...landing.value,boards:initial?.kanbanCatalog?.value}} : landing;
     const openChat = (resourceId: string) => navigate({target: 'chat', resourceId, options: {newTab: true}});
     return createKanbanWorkspace({
         initialCatalog: initial?.kanbanCatalog?.value,
-        initialDecision: initial?.request.decision ? {...initial.request.decision, ...initial.decision} : undefined,
+        initialDecision: initial?.request.decision ? {...initial.request.decision, ...initial.decision} : prepared,
         initialTask: initial?.request.task && initial.task ? {...initial.request.task, ...initial.task} : undefined,
         service: services.kanban, sidebar, editor, windows, initialResource, selected, sessionUrl,
+        mountTaskPanel:(el,id,item)=>mountSwarmPanel(host,el,id,item),
         referenceLink: kanbanReferenceLink(services.projects),
         openVerificationSession: async (title, inputText) => {
             const local = (await services.projects.list()).find(project => project.protected && project.project.id !== 'root');

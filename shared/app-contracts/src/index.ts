@@ -14,7 +14,7 @@ export { TWIN_KINDS, memoryData, validateRelation } from './digital-twin/domain'
 export type { TwinMemoryKind, TwinRelation, TwinMemoryData, TwinSourceSpec, TwinDiscoveredSource, TwinSourceCatalog, TwinSourceData, TwinSourceContent, TwinSourceReader, TwinSettings, TwinGrantData, TwinAnalysisJob, TwinCandidate } from './digital-twin/domain';
 export { userIdentity, identityKey } from './digital-twin/identity';
 export type { TwinUserIdentity } from './digital-twin/identity';
-export { DEFAULT_HARNESS_TOOL_IDS, SESSION_BLACKBOARD_TOOL_IDS } from './presets/harness-tools';
+export { DEFAULT_HARNESS_TOOL_IDS, SESSION_BLACKBOARD_TOOL_IDS, SESSION_ARTIFACT_TOOL_IDS, SESSION_HANDOFF_TOOL_IDS } from './presets/harness-tools';
 export { DRAWER_KINDS, ungroupedId, drawerKind } from './configuration/drawers';
 export type { DrawerKind, Drawer } from './configuration/drawers';
 export { TWIN_SELECTION_TYPES, selectionKinds } from './digital-twin/selection';

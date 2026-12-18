@@ -1,3 +1,4 @@
+import {swarmExecutor} from './swarm-executor';
 import {taskCoordinator} from './task-coordinator';
 import {recoverAnalysis} from './analysis-recovery';
 import {readGlobalPlanningPrompt} from '../presets/kanban-configuration-files';
@@ -119,5 +120,5 @@ async function createExecutor(options:Options,context:KanbanExecutorContext,prep
             return {title:`${kanbanReference(board,item)} · ${item.title}`,target:await options.prepareTarget?.({board,dispatch,target,context:work,projectId:workProjectId(item)})??target};
         }});
     const executor = options.continuation ? withContinuedWork(primary, {...options.continuation, calls: options.calls, originalSession:options.originalSession, observe}) : primary;
-    return executor;
+    return swarmExecutor(options.swarmWorkflows,options.journal,boardId,executor);
 }

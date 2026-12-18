@@ -4,6 +4,7 @@ import {folderBrowserPath, folderPathFromBrowserPath, resolveBrowserTarget, room
 import {remoteSessionPath, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {ApplicationBackend, ConversationWorkbenchRequest, ConversationWorkbenchView, LocalApplicationServices, PreparedConversation, ProjectFolder, WorkbenchNavigationRequest, WorkbenchNavigationView, WorkbenchRefreshRequest, WorkbenchRefreshView, WorkbenchView} from '@nestos/app-contracts/services';
+import {readStartup} from './startup-read';
 import {ViewScope} from './view-scope';
 import {ViewObservation} from './view-observation';
 import {prepareConversation} from './prepare-conversation';
@@ -35,7 +36,9 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     private readonly resources = new ViewScope();
     private readonly statusStops = new Map<string, () => void>();
     constructor(private readonly services: LocalApplicationServices, private readonly chatFactory?: () => Promise<NonNullable<WorkbenchView['chat']>>) {this.eventSource = new ViewObservation(services);}
+    private backend?:ApplicationBackend;
     async initialize(backend: ApplicationBackend, request: ConversationWorkbenchRequest): Promise<this> {
+        this.backend=backend;
         const started = performance.now(), operationId = randomUUID();
         try {
             const harness = workbenchHarnessTarget(request.resourceId);
@@ -299,6 +302,11 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         const stop = this.eventSource.addSource('remoteStatus', listener =>
             status.subscribe(projectId, () => listener({projectId, rows: status.records?.(projectId) ?? []})));
         this.statusStops.set(projectId, () => {stop(); this.statusStops.delete(projectId);});
+    }
+    async hideAndRead(target:'kanban',autoOpenLocale?:string) {
+        if (target !== 'kanban' || !this.backend || this.closed) throw new FSError('EINVAL','Invalid navigation');
+        const [,page] = await Promise.all([this.setVisible(false),readStartup(this.backend,this.services,{kanbanCatalog:autoOpenLocale===undefined?true:{autoOpenLocale}})]);
+        return page;
     }
     async setVisible(visible: boolean): Promise<void> {
         if (typeof visible !== 'boolean') throw new FSError('EINVAL', 'Invalid visibility');

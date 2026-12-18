@@ -26,7 +26,7 @@ async function chainChoices(backend: Catalog, projectId: string, mode: FormMode)
     return {choices: [...projectChoices, ...presetChoices(catalog?.kind === 'catalog' ? catalog.entries : [], targets, mode)], targets};
 }
 
-function presetChoices(entries: DiscussionGroupEntry[], targets: RoomTarget[], mode: FormMode): Choice[] {
+export function presetChoices(entries: DiscussionGroupEntry[], targets: RoomTarget[], mode: FormMode): Choice[] {
     const defaultTarget = memberTarget(targets, mode === 'discussion');
     const category = t('room.chain.groups');
     const saved: Choice[] = entries.flatMap(({id, revision, group}) => group ? [{label: group.name, category,

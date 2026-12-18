@@ -1,0 +1,19 @@
+.bb-handoff {
+    min-width: 0;
+    padding: 0.65rem;
+    overflow-wrap: anywhere;
+    overflow: auto;
+    max-height: 42vh;
+    flex: 0 0 auto;
+}
+dialog.bb-handoff { width: min(32rem,90vw); max-height: 85vh; color: inherit; border: 1px solid currentColor; border-radius: 10px; }
+dialog.bb-handoff::backdrop { background: #10182766; }
+.bb-handoff :is(form,label) { display: grid; gap: .6rem; }
+.bb-handoff :is(input,textarea,select) { min-width: 0; width: 100%; box-sizing: border-box; }
+.bb-handoff pre { white-space: pre-wrap; max-height: 24vh; overflow: auto; }
+.bb-handoff button { cursor: pointer; margin: .25rem; border-radius: .5rem; padding: .25rem .5rem; }
+.bb-handoff footer { text-align: end; }
+
+.bb-handoff a { display: inline-block; padding: .2rem .55rem; border: 1px solid currentColor; border-radius: 1rem; margin: 0 .3rem .3rem 0; }
+.bb-handoff p { margin: .3rem 0; }
+.bb-handoff small { display: block; }

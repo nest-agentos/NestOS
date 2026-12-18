@@ -70,6 +70,7 @@ export interface ResourceWorkbenchView {
         Promise<Awaited<ReturnType<ProjectDraftComposer['prepare']>> & {view: SessionOpenView}>;
     readNavigation(request: WorkbenchNavigationRequest): Promise<WorkbenchNavigationView>;
     readRefresh?(request: WorkbenchRefreshRequest): Promise<WorkbenchRefreshView>;
+    hideAndRead?(target:'kanban',autoOpenLocale?:string):Promise<import('./startup-read').StartupReadResult>;
     setVisible(visible: boolean): Promise<void>;
     dispose(): Promise<void>;
 }

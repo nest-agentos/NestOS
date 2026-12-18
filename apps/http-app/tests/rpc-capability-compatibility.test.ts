@@ -23,3 +23,22 @@ it('cannot execute unregistered remote methods and keeps malformed declarations 
         expect(()=>client.decode({$capability:descriptor} as never)).toThrow('Invalid remote method declarations');expect(report).not.toHaveBeenCalled();
     }finally{await client.close();}
 });
+
+it('exposes review writes and lazy delivery reads only on a compatible blackboard port',async()=>{
+    let server!:RpcPeer;
+    const client=new RpcPeer('client',call=>server.handle(call),undefined,undefined,undefined,CAPABILITIES);
+    server=new RpcPeer('server',async()=>({}),undefined,undefined,undefined,CAPABILITIES);
+    const old={read:vi.fn(),previewItem:vi.fn(),onChange:()=>()=>{}};
+    const editDataset=vi.fn(async()=>{}),readArtifact=vi.fn(async()=>'result');
+    try {
+        const packet=await server.bootstrap({old,current:{...old,editDataset,readArtifact}});
+        client.applyUpdates(packet.updates);
+        const remote=client.decode(packet.value!);
+        expect(remote.old.editDataset).toBeUndefined();
+        expect(readArtifact).not.toHaveBeenCalled();
+        const target={sessionId:'s',branch:'main'};
+        await remote.current.editDataset({...target,datasetId:'one',review:'locked',revision:1,operationId:'edit'});
+        expect(editDataset).toHaveBeenCalledOnce();
+        expect(await remote.current.readArtifact({...target,id:'v1'})).toBe('result');
+    }finally{await client.close();await server.close();}
+});

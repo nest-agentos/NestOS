@@ -14,7 +14,7 @@ import type {SimpleDiscussion} from './page';
 import type {RoomWorkflowOperatorPort} from '@nestos/app-contracts/services';
 
 type ChainBackend = Required<Pick<ApplicationBackend, 'roomChains' | 'changeRoomChain' | 'listRooms' | 'roomTargets' | 'readRoom'>>
-    & Pick<ApplicationBackend, 'discussionGroups'|'roomWorkflows'>;
+    & Pick<ApplicationBackend, 'discussionGroups'|'roomWorkflows'|'blackboard'>;
 type WithScope<T> = T extends unknown ? Omit<T, 'projectId' | 'operationId'> : never;
 interface Options {
     projectId: string; chainId?: string; branchId?:string;invocationId?:string;source?:WorkflowSessionRef; backend: ChainBackend;
@@ -53,7 +53,7 @@ export class RoomChainPage {
             this.workflow=new WorkflowRunPage(options.backend.roomWorkflows,options.projectId,options.chainId,options.branchId,
                 ()=>options.backend.roomTargets(options.projectId),options.title,work=>this.action(work),active=>this.schedule(active),branch=>options.open(options.chainId,branch),
                 options.invocationId,roomId=>options.backend.readRoom({projectId:options.projectId,roomId,operationId:randomUUID()}),options.openNative,options.changed,
-                options.renderRoom,options.initial);
+                options.renderRoom,options.initial,options.backend.blackboard);
         }
         this.element.className = 'room-chain-page';
         this.status.className = 'swarm-status-banner';

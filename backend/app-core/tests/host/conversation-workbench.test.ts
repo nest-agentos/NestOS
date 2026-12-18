@@ -267,3 +267,33 @@ it('returns a warm conversation once and keeps the cold bootstrap result stable'
         expect(f.conversation.refreshMetrics).not.toHaveBeenCalled();
     } finally { await view.dispose(); }
 });
+
+it('suspends the session and prepares the board directory in one navigation operation',async()=>{
+    const f=fixture(),catalog=vi.fn(async()=>[{id:'one'}]);
+    Object.assign(f.services,{kanban:{catalog}});
+    const view=await new ConversationWorkbench(f.services).initialize(f.backend,request);
+    const page=await view.hideAndRead('kanban');
+    expect(page.kanbanCatalog?.value).toEqual([{id:'one'}]);
+    expect(catalog).toHaveBeenCalledOnce();
+    expect(f.connections.update).toHaveBeenLastCalledWith([],expect.any(Number));
+    await view.dispose();
+    await expect(view.hideAndRead('kanban')).rejects.toMatchObject({code:'EINVAL'});
+});
+
+it('only prepares the automatically opened desktop decision page and reuses the directory',async()=>{
+    const f=fixture(),boards=[{id:'one',scope:{kind:'system'}}];
+    const catalog=vi.fn(async()=>boards),decisionSnapshot=vi.fn(async()=>({observedAt:1}));
+    Object.assign(f.services,{kanban:{catalog,decisionSnapshot}});
+    const view=await new ConversationWorkbench(f.services).initialize(f.backend,request);
+    const page=await view.hideAndRead('kanban','zh-CN');
+    expect(page.landingDecision).toMatchObject({boardId:'one',value:{observedAt:1}});
+    expect(catalog).toHaveBeenCalledOnce();
+    expect(decisionSnapshot).toHaveBeenCalledWith('one',expect.objectContaining({sections:['page','projects'],locale:'zh-CN'}));
+    await view.setVisible(true);
+    await view.hideAndRead('kanban');
+    boards.push({id:'two',scope:{kind:'system'}});
+    await view.setVisible(true);
+    await view.hideAndRead('kanban','en');
+    expect(decisionSnapshot).toHaveBeenCalledOnce();
+    await view.dispose();
+});

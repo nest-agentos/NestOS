@@ -1,5 +1,6 @@
+import {SESSION_HANDOFF_TOOL_IDS} from '@nestos/app-contracts';
 import * as deployment from '../src/presets/managed-service-deployment';
-import {SESSION_BLACKBOARD_TOOL_IDS} from '@nestos/app-contracts';
+import {SESSION_ARTIFACT_TOOL_IDS,SESSION_BLACKBOARD_TOOL_IDS} from '@nestos/app-contracts';
 import {formatDefaultFileTitle} from '@nestos/common';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryBackend } from '@nestos/vfs-core';
@@ -128,7 +129,7 @@ it.each([
             expect(progress).toMatchObject({ payload: { call: { toolId: 'grep-mdx', name: 'Grep',
                 input: { pattern: 'mdx', path: '.' }, progress: { message: expect.stringContaining('cwd: /workspace') } } } });
             expect(task.labels?.executionMode).toBe('agent');
-            expect(input.allowedToolIds).toEqual(omitMode ? ['Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(shell ? ['Bash'] : []), ...SESSION_BLACKBOARD_TOOL_IDS]);
+            expect(input.allowedToolIds).toEqual(omitMode ? ['Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(shell ? ['Bash'] : []), ...SESSION_BLACKBOARD_TOOL_IDS,...SESSION_ARTIFACT_TOOL_IDS,...SESSION_HANDOFF_TOOL_IDS]);
             expect(input.tools.map(tool => tool.function?.name ?? tool.name)).toEqual(expect.arrayContaining(input.allowedToolIds));
             expect(requests).toHaveLength(2);
             for (const tool of requests[0].tools) expect(tool).toMatchObject({ type: 'function', function: {
@@ -346,6 +347,19 @@ it('discovers the blackboard on demand and publishes only after write approval',
         await vi.waitFor(async () => expect((await kernel.listSessionTasks(sessionId))[0]?.status).toBe('succeeded'),{timeout:6000});
         expect((await board.read(sessionId,'main'))?.datasets).toMatchObject([{title:'Plan',markdown:'- [ ] Ship'}]);
         expect(JSON.stringify(requests[2].messages)).toContain('published');
+        const current=(await board.read(sessionId,'main'))!;
+        const input={sessionId,branch:'main',datasetId:current.datasets[0].id,revision:current.revision,operationId:'approve-plan',
+            review:'locked' as const,markdown:'Do not put this long human edit in the prompt.'};
+        await board.editDataset!(input);
+        await board.editDataset!(input);
+        expect((await board.read(sessionId,'main'))?.datasets[0].review).toBe('locked');
+        await runtime.commandBus.execute(SessionCommand.Send,{text:'Continue',files:[],agentId:'default',
+            overrides:{executionMode:'agent',streamMode:false}});
+        await vi.waitFor(()=>expect(requests.length).toBeGreaterThan(3),{timeout:6000});
+        const next=JSON.stringify(requests[3].messages);
+        expect(next).toContain('markdownChanged');
+        expect(next).toContain('locked');
+        expect(next).not.toContain(input.markdown);
     } finally { await runtime.dispose(); }
 }, 18000);
 

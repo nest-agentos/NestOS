@@ -1,5 +1,5 @@
 import {workbenchHash, workspaceHash} from '@nestos/app-contracts/routing';
-import {folderBrowserPath,folderPathFromBrowserPath,remoteSessionPath} from '@nestos/app-contracts';
+import {roomChainPath,folderBrowserPath,folderPathFromBrowserPath,remoteSessionPath} from '@nestos/app-contracts';
 import type {ProjectService} from '@nestos/app-contracts/services';
 import type {KanbanExternalReference,KanbanRecordResource} from '@nestos/kanban/contracts';
 import {KANBAN_EXECUTION_SESSION} from '@nestos/app-contracts';
@@ -24,6 +24,12 @@ function dreamSourceLink(reference: KanbanExternalReference) {
 }
 export function kanbanReferenceLink(projects: Pick<ProjectService, 'get'>) {
     return async (reference: KanbanExternalReference, resources?:readonly KanbanRecordResource[]) => {
+        if(reference.system==='nestos-swarm-snapshot'&&reference.revision){
+            const source=JSON.parse(reference.revision) as import('@nestos/app-contracts/services').HandoffSource;
+            return {href:workbenchUrl(roomChainPath(source.projectId,reference.id,source.branch)),label:t('handoff.swarm')+' · '+source.snapshotId};
+        }
+        if(reference.system==='nestos-session-blackboard')
+            return {href:workbenchUrl(reference.id),label:t('handoff.human')};
         if (reference.system === 'nestos-dream-source-task' || reference.system === 'nestos-dream-source-decision')
             return dreamSourceLink(reference);
         if(reference.system==='nestos-primary-project'||reference.system==='nestos-work-directory'||reference.system==='nestos-worktree'){

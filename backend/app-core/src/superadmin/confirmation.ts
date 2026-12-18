@@ -28,7 +28,7 @@ import {auditErrorCode, auditTarget, recordSuperadminAudit} from './audit';
 
 const log = createModuleLogger('superadmin-confirm');
 
-const CONFIRMATION_TTL_MS = 15 * 60 * 1000;
+import {CONFIRMATION_TTL_MS,proposalDigest} from '../kanban/proposal-confirmation';
 const MAX_BATCH_SIZE = 50;
 const ALLOWED_ACTIONS = new Set<SuperadminActionName>(SUPERADMIN_ACTIONS);
 
@@ -840,13 +840,13 @@ function validPreview(record: PendingConfirmationRecord) {
 }
 
 function computeDigest(action: SuperadminActionName, items: SuperadminBatchItemRecord[], params: Record<string, unknown>, identity?:PreviewIdentity): string {
-    return sha256HexSync(JSON.stringify({
+    return proposalDigest({
         action,
         identity,
         items: items.map(item => ({target: item.target, targetTitle:identity ? item.targetTitle:undefined,
             expectedRevisions: item.expectedRevisions, mailPreview:item.mailPreview, decisionReview: item.decisionReview})),
         params,
-    }));
+    });
 }
 
 function validDelegation(record: PendingConfirmationRecord, grant: ResourceDelegation) {

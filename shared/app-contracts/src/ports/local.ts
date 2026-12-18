@@ -13,6 +13,7 @@ import type { SessionFilesService, DirectoryMountService } from './files';
 import type { ProjectSyncService } from './sync';
 
 export interface LocalApplicationServices {
+    sessionHandoffs?:import('./handoff').HandoffPort;
     managedAgentVisibility?: {
         includes(id: string): boolean;
         includesPath(absolutePath: string): boolean;

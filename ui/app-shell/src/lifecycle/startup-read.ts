@@ -47,7 +47,8 @@ export function initialReadRequest(route:{slug:string;resource?:string}):Startup
     const save = route.slug === 'entertainment' && initialGameDocument(route.resource);
     if (save) request.documents = [...request.documents!, save];
     const parts=route.resource?.split('/')??[];
-    if(route.slug==='kanban'&&(!route.resource||route.resource==='/'))request.kanbanCatalog=true;
+    if(route.slug==='kanban'&&(!route.resource||route.resource==='/'))request.kanbanCatalog=
+        globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches || !globalThis.navigator?.language ? true : {autoOpenLocale:navigator.language};
     if(route.slug!=='kanban'||parts[1]!=='board'||!parts[2]||!parts[3]||parts.length!==4)return request;
     try {
         if(!parts[3].startsWith('@')){

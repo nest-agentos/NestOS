@@ -67,7 +67,7 @@ export class WorkflowRunPage {
         private readonly action:Action, private readonly schedule:(active:boolean)=>void,private readonly openBranch:(id:string)=>Promise<void>,
         private readonly focusId?:string,private readonly readRoom?:(id:string)=>Promise<RoomView>,
         private readonly openNative?:(profile:string,session:string)=>Promise<void>,private readonly changed?:()=>void,
-        private readonly renderRoom?:RenderRoom,private initial?:View) {
+        private readonly renderRoom?:RenderRoom,private initial?:View,private readonly handoffs?:import('@nestos/app-contracts/superadmin').SessionBlackboardPort) {
         const review=chainElement('div'); review.className='room-workflow-review';
         this.element.className='swarm-run-page';
         this.heading.className='swarm-run-page__title';
@@ -438,6 +438,19 @@ export class WorkflowRunPage {
         el.append(box);
     }
 
+    private async handoff(view:View,row:NodeInvocation){
+        const {chooseBoard,reviewSwarm}=await import('../superadmin/handoff');
+        const port=this.handoffs!,board=await chooseBoard(port);
+        if(!board)return;
+        const input={...this.scope(),invocationId:row.invocationId,snapshotId:row.reviewSnapshotId!,
+            confirmDigest:view.confirmDigest,boardId:board.boardId};
+        const proposal=await port.previewSwarmHandoff!(input);
+        if(!await reviewSwarm(proposal))return;
+        await port.confirmSwarmHandoff!(input,{requestId:proposal.requestId,digest:proposal.digest});
+        this.changed?.();
+        await this.refresh();
+    }
+
     private checkpoint(el:HTMLElement,view:View,row:NodeInvocation) {
         if (row.proposedPlan) {
             el.append(this.button('room.workflow.reviewSubplan',()=>this.reviewSubplan(view,row),'primary'));
@@ -445,6 +458,8 @@ export class WorkflowRunPage {
         }
         if (row.reviewSnapshotId) el.append(this.button('room.chain.board',()=>this.snapshot(row.reviewSnapshotId!),'secondary'));
         if (row.errorCode==='REDUCER_CONFLICT') {el.append(this.button('room.workflow.editBoard',()=>this.editBoard(view,row),'warning'));return;}
+        if(row.reviewSnapshotId && this.handoffs?.previewSwarmHandoff)
+            el.append(this.button('handoff.approve',()=>this.handoff(view,row),'secondary'));
         el.append(this.button('room.chain.continue',()=>this.command({kind:'approve',invocationId:row.invocationId,
             confirmDigest:view.confirmDigest,snapshotId:row.reviewSnapshotId ?? ''}),'primary'),
         this.button('room.workflow.editBoard',()=>this.editBoard(view,row),'warning'));

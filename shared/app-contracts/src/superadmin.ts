@@ -472,7 +472,26 @@ export interface SuperadminBlackboardItem {
     content?: string;
 }
 
+export type BoardReview = 'proposed'|'pending'|'locked';
+export interface SessionArtifact {
+    id:string;
+    name:string;
+    kind:'plan'|'diff'|'report'|'verification'|'data';
+    summary:string;
+    version:number;
+    sha256:string;
+    bytes:number;
+    createdAt:number;
+}
+export interface BoardEdit {
+    sessionId:string;branch:string;datasetId:string;revision:number;operationId:string;
+    review:BoardReview;markdown?:string;
+}
 export interface SuperadminBlackboardDataset {
+    review?:BoardReview;
+    reviewedAt?:number;
+    humanChange?:{from:BoardReview;to:BoardReview;markdownChanged:boolean;revision:number};
+    reviewOperation?:string;
     id: string;
     toolId: string;
     kind: SuperadminResourceKind | 'note' | 'mixed' | 'document';
@@ -490,6 +509,11 @@ export interface SuperadminBlackboardDataset {
 }
 
 export interface SuperadminBlackboardSnapshot {
+    committing?:string;
+    handoff?:import('./ports/handoff').HandoffProposal;
+    linked?:import('./ports/handoff').HandoffLink[];
+    artifacts?: SessionArtifact[];
+    boardRevision?: number;
     sessionId: string;
     branch: string;
     revision: number;
@@ -529,7 +553,10 @@ export interface SessionBlackboardChangeEvent {
     revision: number;
 }
 
-export interface SessionBlackboardPort {
+type SessionHandoffs=import('./ports/handoff').HandoffPort;
+export interface SessionBlackboardPort extends Partial<SessionHandoffs> {
+    editDataset?(input:BoardEdit):Promise<void>;
+    readArtifact?(input:{sessionId:string;branch:string;id:string}):Promise<string>;
     read(sessionId: string, branch: string): Promise<SuperadminBlackboardSnapshot | undefined>;
     previewItem(input: BlackboardPreviewRequest): Promise<BlackboardItemPreview>;
     removeDataset?(input: {sessionId: string; branch: string; datasetId: string}): Promise<void>;

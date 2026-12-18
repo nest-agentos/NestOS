@@ -51,3 +51,4 @@ export type * from './ports/room-chains';
 export {canTransitionRoomNode, roomNodeTransitions} from './ports/room-chains';
 export type * from './ports/tags';
 export type * from './session/monitor';
+export type * from './ports/handoff';

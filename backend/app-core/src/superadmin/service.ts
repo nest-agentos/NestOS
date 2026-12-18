@@ -1,3 +1,4 @@
+import {SESSION_HANDOFF_TOOL_IDS} from '@nestos/app-contracts';
 import {archiveActions} from './resource-archive';
 import {mailArchiveAction,prepareMailArchive} from './mail-archive-action';
 import {mailAnalysis} from './mail-analysis';
@@ -85,6 +86,7 @@ import {
     saveBlackboardDataset,
     selectBlackboardItems,
 } from './blackboard';
+import {SESSION_ARTIFACT_TOOL_IDS} from '@nestos/app-contracts';
 import {SESSION_BLACKBOARD_TOOL_IDS} from '../session/blackboard';
 import type {SuperadminAuditEntry} from './host-port';
 import {containsLegacyProjectContent, mailBodyTaskIds} from './model-data';
@@ -1356,7 +1358,7 @@ export class SuperadminService implements SuperadminPort {
             await this.authorizer.require({ capability, sessionId, operation: `superadmin.tool.${toolId}` });
             return;
         }
-        if (isSuperadmin && toolId !== 'WebSearch' && !(SESSION_BLACKBOARD_TOOL_IDS as readonly string[]).includes(toolId)) {
+        if (isSuperadmin && toolId !== 'WebSearch' && !([...SESSION_BLACKBOARD_TOOL_IDS,...SESSION_ARTIFACT_TOOL_IDS,...SESSION_HANDOFF_TOOL_IDS] as string[]).includes(toolId)) {
             throw Object.assign(new FSError('EACCES', `Tool ${toolId} is not permitted in a superadmin session`), { remoteCode: 'SUPERADMIN_TOOL_RESTRICTED' });
         }
     }
@@ -1367,9 +1369,10 @@ export class SuperadminService implements SuperadminPort {
         if (binding?.ownerId !== this.hostPort.actorId || binding.analysisOnly) return [];
         const caps = await this.capabilities();
         if (!caps.canView) return [];
-        const candidates: string[] = [...SUPERADMIN_READ_TOOL_IDS, ...SESSION_BLACKBOARD_TOOL_IDS];
+        const candidates: string[] = [...SUPERADMIN_READ_TOOL_IDS, ...SESSION_BLACKBOARD_TOOL_IDS, ...SESSION_ARTIFACT_TOOL_IDS,...SESSION_HANDOFF_TOOL_IDS];
         if (caps.canOperate) candidates.push(...SUPERADMIN_WRITE_TOOL_IDS);
         return candidates.filter(toolId => {
+            if(!caps.canOperate&&toolId==="kanban_propose_handoff")return false;
             if (!this.deps.swarm && ['superadmin_list_discussion_groups', 'superadmin_propose_swarm'].includes(toolId)) return false;
             try {
                 this.deps.moduleAuthorization?.('tools.use', toolId);

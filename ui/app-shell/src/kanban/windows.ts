@@ -86,6 +86,11 @@ export class KanbanWindowWorkbench {
     }
     getActiveResourceId(): string {return this.tabs.current?.id ?? '/';}
     invalidateFromEvents(event?:import('@nestos/app-contracts/services').ApplicationEventFact): void {
+        if(event?.type==='room.changed'){
+            if(this.visible)for(const el of this.options.editor.querySelectorAll<HTMLElement>('[data-swarm-board]'))
+                if(el.offsetParent)el.dispatchEvent(new CustomEvent('swarm-refresh',{detail:event.resourceId}));
+            return;
+        }
         const board=eventBoard(event?.resourceId);
         this.boardSnapshots=undefined;this.availableBoards=undefined;this.navigation.invalidate();
         for(const tab of this.tabs.values())if(!board||!tab.id.startsWith('/board/')||decodeURIComponent(tab.id.split('/')[2])===board)tab.value?.view.invalidateFromEvents();

@@ -363,11 +363,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     // Deduplicate concurrent loads: if the same workspace is loading, reuse the promise.
     const pendingLoads = new Map<string, Promise<WorkspaceHandle | undefined>>();
 
+    type NavigationRead = Promise<import('@nestos/app-contracts/services').StartupReadResult | undefined>;
     const doLoadWorkspace = async (
         wsConfig: WorkspaceConfig,
         own: (cleanup: Cleanup) => void,
         initialResource?: string,
         openingTrace?: import('@nestos/app-contracts').ConversationOpenTrace,
+        navigationRead?: NavigationRead,
     ): Promise<WorkspaceHandle | undefined> => {
         const { elementId } = wsConfig;
         const windowBinding = {registry: windows, id: elementId, isActive: () => visibleWorkspaceId === elementId, maximization: windowMaximization,
@@ -405,7 +407,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         };
         if (entry) {
             const {createPage} = await entry.load();
-            const initialRead = startupWorkspace === wsConfig ? startupPage : undefined;
+            const initialRead = navigationRead ? await navigationRead : startupWorkspace === wsConfig ? startupPage : undefined;
             if (initialRead) startupPage = undefined;
             return startPage(await createPage({
                 services, backend, initialRead, initialResource, own, workspaceName: wsConfig.workspaceName,
@@ -649,13 +651,13 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     };
 
     /** Keep workspace creation independent of resource navigation; only the latest route may open content. */
-    const loadWorkspace = (wsConfig: WorkspaceConfig, initialResource?: string, navigation?: import('@nestos/app-contracts').ConversationOpenTrace): Promise<WorkspaceHandle | undefined> => {
+    const loadWorkspace = (wsConfig: WorkspaceConfig, initialResource?: string, navigation?: import('@nestos/app-contracts').ConversationOpenTrace, navigationRead?: NavigationRead): Promise<WorkspaceHandle | undefined> => {
         const { elementId } = wsConfig;
         if (pendingLoads.has(elementId)) return pendingLoads.get(elementId)!;
         if (managerCache.has(elementId)) return Promise.resolve(managerCache.get(elementId));
         const owned = cleanupGroup(() => recoveringView);
         const eventGeneration = applicationEvents?.generation;
-        const loading = doLoadWorkspace(wsConfig, owned.own, initialResource, navigation).then(manager => {
+        const loading = doLoadWorkspace(wsConfig, owned.own, initialResource, navigation, navigationRead).then(manager => {
             if (options.recovery?.workspaces.has(elementId)) {
                 managerCache.get(elementId)?.restoreRecovery?.(options.recovery.workspaces.get(elementId));
             }
@@ -744,8 +746,19 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const completeNavigation = beginNavigationTiming(managerCache.has(workspaceId), diagnostic => backend.reportClientDiagnostic?.(diagnostic));
         let navigationFailure: {stage: NavigationStage; error: unknown} | undefined;
         let stage: NavigationStage = 'catalogs';
+        const previous = visibleWorkspaceId;
+        const prepareCatalog = workspaceId === routeMap.kanban && (!resourceId || resourceId === '/')
+            && !managerCache.has(workspaceId) && !pendingLoads.has(workspaceId) && !document.hidden;
+        let navigationRead: NavigationRead | undefined;
         visibleWorkspaceId = workspaceId; windows.changed();
         for (const [id, workbench] of managerCache) {
+            if (prepareCatalog && id === previous && workbench.hideAndRead) {
+                navigationRead = workbench.hideAndRead('kanban').catch(() => {
+                    console.warn('[Shell] Workspace transition failed', {workspaceId:id, code:'NAVIGATION_READ_FAILED'});
+                    return undefined;
+                });
+                continue;
+            }
             const visible = id === workspaceId && !document.hidden;
             void Promise.resolve(workbench.setVisible?.(visible)).catch(error => console.error('[Shell] Workspace visibility update failed', {workspaceId: id, visible}, error));
         }
@@ -791,7 +804,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             }
             const wsConfig = destination;
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
-            const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation) : undefined;
+            const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation, navigationRead) : undefined;
             if (closed || revision !== navigationRevision) return;
             if (mgr && revision === 1 && !initialMobile) resourceId = initialWorkspaceResource(mgr, resourceId);
             if (mgr && resourceId) {

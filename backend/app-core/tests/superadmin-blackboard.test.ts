@@ -1,3 +1,4 @@
+import {deliveryTools,workspacePolicy} from '../src/session/deliveries';
 import {describe, expect, it} from 'vitest';
 import {KernelErrorCode, type Kernel} from '@nestos/durable-kernel';
 import {
@@ -245,4 +246,52 @@ it('reads only the requested tab range or record and confines it to the active b
     expect(JSON.parse(await read.invoke({id:'table',itemId:'a'},ctx)).text).toBe('chosen');
     branch = 'other';
     await expect(read.invoke({id:'table'},ctx)).rejects.toThrow('not found');
+});
+
+describe('human decisions and session deliverables',()=>{
+    const sessionId='ordinary',branch='main';
+    const repository={getManifest:async()=>({currentBranch:branch})} as unknown as ISessionRepository;
+    const ctx=(effectId:string)=>({sessionId,taskId:'test',effectId,abortSignal:new AbortController().signal}) as never;
+    it('protects confirmed constraints from edits, eviction, stale user updates and model removal',async()=>{
+        const {kernel}=fakeKernel(),port=createSessionBlackboardPort({kernel,repository});
+        const [write,,remove]=createSessionBlackboardTools(()=>kernel,()=>repository);
+        const input={mode:'document',title:'Plan',id:'plan',review:'pending',markdown:'Draft'};
+        await write.invoke(input,ctx('one'));
+        const edit={sessionId,branch,revision:1,operationId:'confirm',datasetId:'plan',review:'locked' as const,markdown:'Final'};
+        await port.editDataset!(edit);
+        await port.editDataset!(edit);
+        await expect(port.editDataset!({...edit,operationId:'other',review:'pending'})).rejects.toMatchObject({code:'ECONFLICT'});
+        await expect(write.invoke(input,ctx('two'))).rejects.toThrow('BOARD_LOCKED');
+        await expect(remove.invoke({id:'plan'},ctx('three'))).rejects.toThrow('BOARD_LOCKED');
+        await expect(port.removeDataset!({sessionId,branch,datasetId:'plan'})).rejects.toThrow('BOARD_LOCKED');
+        for(let i=0;i<13;i++)await write.invoke({...input,review:'proposed',id:'tab'+i},ctx('tab'+i));
+        const saved=await port.read(sessionId,branch);
+        expect(saved?.datasets).toHaveLength(12);
+        expect(saved?.datasets.find(d=>d.id==='plan')).toMatchObject({review:'locked',markdown:'Final'});
+        const policy=await workspacePolicy(kernel,repository,sessionId,['session_blackboard_list'],{});
+        expect(policy.instructions).toContain('locked');
+        expect(policy.instructions).not.toContain('Final');
+        await port.editDataset!({...edit,operationId:'unlock',revision:saved!.revision,review:'proposed'});
+        await write.invoke(input,ctx('unlocked'));
+    });
+    it('lists immutable versions without loading text, enforces the branch and pages Unicode safely',async()=>{
+        const {kernel}=fakeKernel(),port=createSessionBlackboardPort({kernel,repository});
+        const [publish,list,read]=deliveryTools(()=>kernel,repository);
+        const input={name:'report.md',summary:'Results',kind:'report',content:'🪺'.repeat(3000)};
+        const first=JSON.parse(await publish.invoke(input,ctx('first')));
+        expect(JSON.parse(await publish.invoke(input,ctx('first')))).toEqual(first);
+        await publish.invoke({...input,content:'Revision'},ctx('second'));
+        const directory=JSON.parse(await list.invoke({},ctx('list')));
+        expect(directory.items.map((a:{version:number})=>a.version)).toEqual([2,1]);
+        expect(JSON.stringify(directory)).not.toContain('🪺');
+        const chunk=JSON.parse(await read.invoke({id:first.id},ctx('read')));
+        expect(chunk.text).toBe('🪺'.repeat(chunk.nextOffset));
+        expect(await port.readArtifact!({sessionId,branch,id:first.id})).toBe(input.content);
+        await expect(port.readArtifact!({sessionId,branch:'other',id:first.id})).rejects.toMatchObject({code:'EACCES'});
+        expect((await port.read(sessionId,branch))?.artifacts).toHaveLength(2);
+        const policy=await workspacePolicy(kernel,repository,sessionId,['artifact_list'],{});
+        expect(policy.instructions).toContain('report.md');
+        expect(policy.instructions).not.toContain('Revision');
+        expect((await workspacePolicy(kernel,repository,sessionId,['Read'],{})).instructions).toBeUndefined();
+    });
 });

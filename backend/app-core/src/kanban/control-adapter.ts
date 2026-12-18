@@ -1,3 +1,4 @@
+import {controlSwarm} from './swarm-executor';
 import type {KanbanAutomationJournal,KanbanTaskControlOptions,KanbanControlRequest} from '@nestos/kanban/integration';
 import {callSettled,controlCall,type CallLifecyclePorts} from './call-lifecycle';
 import {kanbanReferences} from './work-log-policy';
@@ -8,6 +9,10 @@ const log=createModuleLogger('KanbanControl');
 export function kanbanControlOptions(options:CallLifecyclePorts,journal:KanbanAutomationJournal):KanbanTaskControlOptions {
     return {beforeCancel:options.beforeCancel,references:kanbanReferences,finalizerPrefix:'development-lifecycle:',control:{
         control:async input=>{
+            if(options.swarmWorkflows&&!input.kind){
+                const result=await controlSwarm(options.swarmWorkflows,journal,input.attemptId??input.executionId,input.action);
+                if(result)return result;
+            }
             const route=executionRoute(input);
             if(input.kind==='conversation'){
                 requireValue(options.controlConversation,'TASK_CONTROL_UNSUPPORTED');

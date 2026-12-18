@@ -4,6 +4,7 @@ import type { WorkspaceController, WorkspaceCreation, WorkspaceOpenOptions } fro
 
 /** Route recovery is a shell capability; ordinary resource operations remain strict. */
 export type WorkspaceHandle = WorkspaceController & Partial<WorkspaceCreation> & RecoveryParticipant & {
+    hideAndRead?(target:'kanban'):Promise<import('@nestos/app-contracts/services').StartupReadResult | undefined>;
     projectIdForResource?(resource: string): string | undefined;
     resourceRoute?(resource: string): string | undefined;
     invalidateFromEvents?(event?:ApplicationEventFact): void;
@@ -27,6 +28,7 @@ export function createWorkspaceModule(controller: WorkspaceHandle, dispose: () =
     const destroy = () => disposal ??= Promise.resolve().then(dispose);
     return { dispose: destroy, workbench: {
         start: initialResource => controller.start(initialResource), destroy,
+        ...(controller.hideAndRead ? {hideAndRead: (target: "kanban") => controller.hideAndRead!(target)} : {}),
         ...(controller.invalidateFromEvents ? {invalidateFromEvents: event => controller.invalidateFromEvents!(event)} : {}),
         ...(controller.captureRecovery ? {captureRecovery: () => controller.captureRecovery!()} : {}),
         ...(controller.restoreRecovery ? {restoreRecovery: (state: unknown) => controller.restoreRecovery!(state)} : {}),

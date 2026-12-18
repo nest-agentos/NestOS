@@ -103,7 +103,7 @@ export class ShellApplicationEvents {
 export function workspaceConsumesEvent(kind: string | undefined, event: ApplicationEventFact): boolean {
     if (event.type === 'runtime.reset' || event.type === 'source.reset') return true;
     if (kind === 'chat') return /^(?:session\.|task\.|repository\.|room\.|project\.file\.|node:)/.test(event.type);
-    if (kind === 'kanban') return event.type.startsWith('kanban.');
+    if (kind === 'kanban') return event.type.startsWith('kanban.') || event.type==='room.changed';
     if (kind === 'mail' && (event.type === 'mail.read.changed' || event.type === 'mail.archive.changed')) return true;
     if (kind === 'twin' || kind === 'toolbox') return event.type === 'scanner.changed';
     return kind !== 'toolbox' && event.type.startsWith('node:');

@@ -73,7 +73,7 @@ export function createApplicationClient(services: LocalApplicationServices, opti
         vfs: managedAgentFiles(services.vfs, directory, scope)};
     if (options.configurationReadonly) services = {...services, agentService: publicConfiguration(services.agentService), llmDriver: publicConfiguration(services.llmDriver)};
     const backend = bindApplicationBackend(services, options, scope);
-    const { managedAgentVisibility: _visibility, acquireConversation: _acquireConversation, roomExecution: _roomExecution, roomBackend:_roomBackend, roomChainService: _roomChainService, roomWorkflows: _roomWorkflows, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
+    const { sessionHandoffs:_handoffs,managedAgentVisibility: _visibility, acquireConversation: _acquireConversation, roomExecution: _roomExecution, roomBackend:_roomBackend, roomChainService: _roomChainService, roomWorkflows: _roomWorkflows, editorSwapStore: _editorSwapStore, diagnostics: _diagnostics, events: _events, serviceControl: _serviceControl, kanbanHarnessDefaults: _kanbanHarnessDefaults, dreamHarnessDefaults: _dreamHarnessDefaults, ...publicServices } = services;
     delete publicServices.sessionLifecycle;
     delete publicServices.archivedNativeDeletion;
     return { services: { ...publicServices, agentService: withConfigurationImport(services.agentService),
@@ -116,7 +116,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         ...services.kanbanHarnessDefaults,
         ...services.dreamHarnessDefaults,
         events: services.events,
-        blackboard: createSessionBlackboardPort({kernel: kernel.kernel, repository: guardedRepository, superadmin: services.superadmin}),
+        blackboard: createSessionBlackboardPort({handoffs:services.sessionHandoffs,kernel: kernel.kernel, prepareSession:services.prepareSession?.bind(services), repository: guardedRepository, superadmin: services.superadmin}),
         projectFileReadingPositions: projectFileReadingPositions(vfs),
         superadmin: services.superadmin,
         diagnostics: services.diagnostics,

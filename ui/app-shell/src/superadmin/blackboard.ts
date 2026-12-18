@@ -66,7 +66,7 @@ class SessionBlackboard implements ManagementBlackboardHandle {
         try {
             const snapshot = sessionPort ? await sessionPort.read(sessionId, branch) : await port?.readBlackboard?.(sessionId, branch);
             if (!this.visible() || revision !== this.revision) return;
-            if (!this.view && snapshot?.datasets.length) {
+            if (!this.view && (snapshot?.datasets.length || snapshot?.artifacts?.length || snapshot?.handoff || snapshot?.linked?.length)) {
                 stage = 'load-view';
                 const {createBlackboardView} = await import('./BlackboardView');
                 if (!this.visible() || revision !== this.revision) return;

@@ -26,7 +26,7 @@ export function bindLocalApplicationServices(runtime: ApplicationRuntime): Local
         includes: id => directory.includes(id), refresh: () => directory.refresh(),
         includesPath: path => !path.startsWith(root + '/') || directory.includesPath(path.slice(root.length), id => agentService.getAgentResourceId(id)),
     };
-    return { managedAgentVisibility, roomWorkflows,roomBackend:runtime.roomBackend, sessionArchiveFiles: runtime.sessionArchiveFiles, roomExecution: runtime.roomExecution, roomChainService: runtime.roomChainService, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
+    return { sessionHandoffs:runtime.sessionHandoffs, managedAgentVisibility, roomWorkflows,roomBackend:runtime.roomBackend, sessionArchiveFiles: runtime.sessionArchiveFiles, roomExecution: runtime.roomExecution, roomChainService: runtime.roomChainService, events: runtime.events, diagnostics: runtime.diagnostics, serviceControl:runtime.serviceControl,editorSwapStore: runtime.editorSwapStore, vfs, llmDriver, agentService, configuration, sessionRepository, flowEngine, sessionFiles, flowInstallations, toolPackages,
         directoryMounts, projects, projectSync, digitalTwin, dream, superadmin, kanban, kanbanHarnessDefaults, dreamHarnessDefaults, kernel, sessionManager, commandBus,
         sessionLifecycle: runtime.sessionLifecycle, archivedNativeDeletion: runtime.archivedNativeDeletion,
         recordProjectFileChange: (...args) => projects.recordBrowserFileChange(...args),
