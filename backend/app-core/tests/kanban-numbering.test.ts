@@ -72,6 +72,9 @@ it('backfills legacy identities on the next write and preserves old archive refe
     await f.fs.meta.seq!.setEntry(path,'board/b',JSON.stringify(state));await f.fs.meta.seq!.setEntry(path,'archive/b/old',JSON.stringify(archive));
     await f.fs.meta.seq!.deleteEntry(path,'counter/board');await f.fs.meta.seq!.deleteEntry(path,'reference/board/1');
     await f.fs.meta.seq!.deleteEntry(path,'board-format');
+    // Reconstruct the single-file legacy layout, including its original archive location.
+    await f.fs.meta.seq!.deleteEntry('/kanban/archive.seq','archive/b/old');
+    await f.fs.meta.seq!.deleteEntry('/kanban/archive.seq','board-format');
     api=f.service(undefined,await SeqKanbanStore.open(f.fs));
     expect((await api.read('b')).number).toBeUndefined();
     await f.run(api,'b',f.item('new'));

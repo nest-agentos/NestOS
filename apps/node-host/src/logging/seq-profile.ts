@@ -2,6 +2,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {setSeqReadMetricProvider,type SeqReadMetric} from '@nestos/vfs-core';
 
 const aliases=new Map([
+    ['/var/lib/kanban/archive.seq','archive'],['/var/lib/kanban/archive-list.seq','archive-list'],
     ['/var/lib/kanban/task-list.seq','task-list'],
     ['/var/lib/kanban/boards.seq','boards'],['/var/lib/kanban/automation.seq','automation'],
     ['/var/lib/kanban/record-runs.seq','runs'],['/var/lib/kanban/automation-board-index.seq','automation-index'],
