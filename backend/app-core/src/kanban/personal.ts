@@ -36,7 +36,7 @@ import {createLocalKanbanSessionSource} from './session-source';
 import {planningSessionReader} from './planning-sessions';
 import {relatedKanbanSessions} from './related-sessions';
 /** The authenticated runtime owns this user store; project boards require their own binding. */
-export async function createPersonalKanban(fs: IFileSystem, events: UserEventService, diagnostics: DiagnosticJournal, sessions?: Pick<import('@nestos/llm-session/contracts').ISessionRepository, 'listSummaries'|'getManifest'>, activity?:import('@nestos/llm-session').SessionActivityReader, automationOptions?: PersonalKanbanAutomationOptions, lifecycleOptions?: {deferInitialScan?: boolean;onCommitted?:(id:string)=>Promise<void>}) {
+export async function createPersonalKanban(fs: IFileSystem, events: UserEventService, diagnostics: DiagnosticJournal, sessions?: Pick<import('@nestos/llm-session/contracts').ISessionRepository, 'listSummaries'|'getManifest'>, activity?:import('@nestos/llm-session').SessionActivityReader, automationOptions?: PersonalKanbanAutomationOptions, lifecycleOptions?: {listReadContext?:Parameters<typeof assembleKanbanRuntime>[0]['listReadContext'];deferInitialScan?: boolean;onCommitted?:(id:string)=>Promise<void>}) {
     const store=await openPersonalKanbanStore(fs);await new KanbanExamples(store).seed();
     const journal=new KanbanAutomationJournal(fs,{...kanbanJournalOptions,diagnostic:event=>diagnostics.record({...event,module:'application',operation:'kanban.operation',level:event.result==='failure'?'warn':'info'})});
     let client:KanbanClient;
@@ -44,7 +44,7 @@ export async function createPersonalKanban(fs: IFileSystem, events: UserEventSer
     let operations:ReturnType<typeof import('@nestos/kanban-development').createItemOperations>|undefined;
     const base=personalOptions({store,journal,events,diagnostics,sessions,activity,automationOptions:automationOptions?{...automationOptions,
         relatedSessions:async(board,item)=>[...await automationOptions.relatedSessions?.(board,item)??[],...await operations?.sessions(board,item)??[]]}:undefined});
-    const runtime=await assembleKanbanRuntime({...base,onCommitted:lifecycleOptions?.onCommitted,assertRestartIdle,fs,store,journal,directory:'/var/lib/kanban',actor:{kind:'human',id:'admin'},
+    const runtime=await assembleKanbanRuntime({...base,listReadContext:lifecycleOptions?.listReadContext,onCommitted:lifecycleOptions?.onCommitted,assertRestartIdle,fs,store,journal,directory:'/var/lib/kanban',actor:{kind:'human',id:'admin'},
         workLog:workLogOptions(events,base.log),resources:automationOptions?.projects?projectResourceCatalog(automationOptions.projects):undefined,
         recurringAutomation:automationOptions?recurringAutomation(automationOptions):undefined,
         requiresItemResource:automationOptions?.requiresItemResource,archiveSession:automationOptions?.archiveSession,

@@ -9,10 +9,19 @@ const aliases=new Map([
 type Row={reads:number;keys:number;bytes:number;ms:number;failures:number};
 const scope=new AsyncLocalStorage<Map<string,Row>>();
 setSeqReadMetricProvider(()=>scope.getStore()?record:undefined);
+function category(path:string){
+    if(path.endsWith('/info.seq'))return 'metadata';
+    if(path.endsWith('/favorites.seq'))return 'favorites';
+    if(path.includes('/sessions/'))return 'sessions';
+    if(path.includes('/projects/'))return 'projects';
+    if(path.includes('/kanban/'))return 'kanban-extra';
+    if(path.includes('/etc/'))return 'settings';
+    return 'other';
+}
 function record(sample:SeqReadMetric){
     const rows=scope.getStore();
     if(!rows)return;
-    const id=aliases.get(sample.path)??'other';
+    const id=aliases.get(sample.path)??category(sample.path);
     const row=rows.get(id)??{reads:0,keys:0,bytes:0,ms:0,failures:0};
     row.reads++;row.keys+=sample.keys;row.bytes+=sample.bytes;row.ms+=sample.durationMs;
     if(sample.failed)row.failures++;

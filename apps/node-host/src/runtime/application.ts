@@ -1,3 +1,4 @@
+import {AsyncLocalStorage} from 'node:async_hooks';
 import {NodeWorkflowExternal} from './workflow-external';
 import {WorkflowProjects} from '../storage/room-workflow-projects';
 import {startCellsReconnect} from './cells-reconnect';
@@ -64,7 +65,7 @@ export async function createNodeRuntime(source: IStorageBackend, root?: string, 
         await packages.initialize();
         const additionalTools = mergeNodePackageTools(packages.userTools([...createStandardNodeTools(), ...await loadNodeToolModules(undefined, options.toolConnections),
             ...options.kernelPlatform?.additionalTools ?? []]), packages.initialTools(), BUILTIN_TOOLS);
-        const runtime = await createApplicationRuntime({remoteSourceProvider: createCellsDriver(undefined, tracedCellsFetch(undefined,event=>traceAudit?.write(event))), ownerKind:'cli',runningVersion:process.env.NESTOS_HTTPD_VERSION,...options,serviceControl:options.configurationReadonly?undefined:options.serviceControl??serviceControlModules(localServiceControl()),backend: borrowed,
+        const runtime = await createApplicationRuntime({kanbanReadContext:new AsyncLocalStorage<object>(),remoteSourceProvider: createCellsDriver(undefined, tracedCellsFetch(undefined,event=>traceAudit?.write(event))), ownerKind:'cli',runningVersion:process.env.NESTOS_HTTPD_VERSION,...options,serviceControl:options.configurationReadonly?undefined:options.serviceControl??serviceControlModules(localServiceControl()),backend: borrowed,
             kanbanModulePermissions: options.kanbanModulePermissions??(options.configurationReadonly?undefined:kanbanModulePermissions(process.env.NESTOS_KANBAN_MODULE_PERMISSIONS)),
             kanbanSkillPermissions: options.kanbanSkillPermissions??(options.configurationReadonly?undefined:kanbanSkillPermissions(process.env.NESTOS_KANBAN_SKILL_PERMISSIONS)),
             toolDependencies: options.toolDependencies ?? packages,

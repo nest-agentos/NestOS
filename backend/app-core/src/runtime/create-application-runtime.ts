@@ -257,6 +257,7 @@ export interface ApplicationRuntime {
 }
 
 export interface ApplicationRuntimeOptions {
+    kanbanReadContext?: NonNullable<Parameters<typeof createPersonalKanban>[6]>['listReadContext'];
     workflowExternal?:import('../rooms/workflow-external').WorkflowExternalPort;
     workflowRepository?: import('../rooms/workflow-repository').WorkflowRepositoryFactory;
     sessionArchiveFiles?: import('@nestos/app-contracts/services').SessionArchiveFiles;
@@ -1106,7 +1107,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             ensureReady: initializeProjects,
             prepareSession: async id => {await prepareChildExecution(id); return recovery.acquireLater(id);},
             catalog: () => commandBus.execute('session.targets.list'),
-        } : undefined, {deferInitialScan: deferKanbanInitialScan,onCommitted:async id=>invalidateLinkedBoards(kernelCore,id)}).catch(async error => {
+        } : undefined, {listReadContext:options.kanbanReadContext,deferInitialScan: deferKanbanInitialScan,onCommitted:async id=>invalidateLinkedBoards(kernelCore,id)}).catch(async error => {
             try {await reportKanbanHealth(events,error);} catch { /* Preserve the initialization failure. */ }
             throw error;
         });
