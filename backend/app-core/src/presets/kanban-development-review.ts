@@ -19,7 +19,7 @@ import {DirectorySubscriptions} from '../run/directory-subscriptions';
 import {preloadCommitContexts} from './kanban-commit-query';
 import {developmentChannelExchange} from './kanban-channel-exchange';
 import type {createSessionSubmission as sessionSubmission} from '@nestos/llm-session';
-import {t, sha256HexSync} from '@nestos/common';
+import {t, sha256HexSync, randomUUID} from '@nestos/common';
 import type {KanbanBoard, KanbanItem, KanbanService} from '@nestos/kanban/contracts';
 import type {IndependentCallService} from '@nestos/llm-session';
 import type {SubmissionRequest} from '@nestos/llm-session/contracts';
@@ -178,6 +178,20 @@ async function requireIdleReviewSession(options:Options,sessionId:string):Promis
     const {counts}=await options.kernel.sessionActivity(sessionId);
     requireValue(!Object.entries(counts).some(([key,count])=>['running','queued','created','waiting','blocked','paused'].includes(key)&&count>0),'OPERATION_ORIGINAL_SESSION_BUSY');
 }
+async function freezeProjectBuild(journal: KanbanAutomationJournal, input: MaintenanceInput, existing?: DevelopmentWorkspaceRecord) {
+    if (input.action !== 'build' || input.deployment?.build) return {};
+    if (existing) {
+        const saved = (existing.context as {operation?: {projectTask?: unknown}}).operation?.projectTask;
+        return saved ? {projectTask: saved} : {};
+    }
+    const expectedRevision = input.snapshot.targetVersion;
+    const projectTask = await journal.update('project-build:' + input.id, old => old ?? {
+        taskId: 'build', operationId: randomUUID(), expectedRevision,
+    });
+    requireValue((projectTask as {expectedRevision: string}).expectedRevision === expectedRevision, 'OPERATION_SOURCE_CHANGED_REBUILD');
+    return {projectTask};
+}
+
 async function freezeAnalysis(options: Options, current: ReviewResource,
     input: MaintenanceInput, sessionId: string, directory: string,nativeSessionId?:string): Promise<boolean> {
     const existing=await options.journal.get<DevelopmentWorkspaceRecord>('development-workspace:'+input.id);
@@ -192,16 +206,17 @@ async function freezeAnalysis(options: Options, current: ReviewResource,
         const preload = await options.journal.get('merge-context-preload:' + input.id) ?? (phase==='analyze'&&gitPreview?.state!=='clean' ? await developmentWorkspace(options.remote, options.provider, current.record.projectId, process =>
             preloadCommitContexts({...options, record: current.sourceRecord??current.record, process, targetHead: input.snapshot.targetVersion})) : {contexts: [], unresolved: []});
         const context = await options.journal.update('merge-context-preload:' + input.id, old => old ?? preload);
+        const task = await freezeProjectBuild(options.journal, input, existing);
         const contextText = JSON.stringify(context);
         await publishImmutableFile(view.fs, directory, 'commit-contexts.json', contextText);
         const approvalText = input.context === undefined ? undefined : JSON.stringify(input.context);
         const retry=input.retry?{...input.retry,task:{title:input.item.title,responsibility:input.item.responsibility,acceptance:input.item.acceptance}}:undefined;
         if (approvalText) await publishImmutableFile(view.fs, directory, 'operation-input.json', approvalText);
-        await publishPromptBundle(view.fs, directory, policy.prompts, {operationId: input.id, phase,...(input.deployment?{deployment:input.deployment}:{}),receiptPath:'_nestos/kanban/review/'+input.id+'/result.json',approval: approvalText ? {path: 'operation-input.json', sha256: sha256HexSync(approvalText)} : null, boardId: input.board.id,
+        await publishPromptBundle(view.fs, directory, policy.prompts, {operationId: input.id, phase,...task,...(input.deployment?{deployment:input.deployment}:{}),receiptPath:'_nestos/kanban/review/'+input.id+'/result.json',approval: approvalText ? {path: 'operation-input.json', sha256: sha256HexSync(approvalText)} : null, boardId: input.board.id,
             itemId: input.item.id, sessionId, input: current.record.context, commitContexts: {path: 'commit-contexts.json', sha256: sha256HexSync(contextText)}, sourceVersion: input.snapshot.sourceVersion, targetVersion: input.snapshot.targetVersion, resources: input.snapshot.context,...(retry?{retry}:{})});
         await options.journal.update('worktree:' + input.id, old => old ?? current.tree);
         const record = await options.journal.update<DevelopmentWorkspaceRecord>('development-workspace:' + input.id, old => old ?? {...current.record,gitIdentity, channelId: input.id, worktreeId: current.id, communicationDirectory: directory, policy,
-            context: {...current.record.context as object, operation: {operationId: input.id, phase,...(gitPreview?{gitPreview}:{}),...(input.deployment?{deployment:input.deployment}:{}),receiptPath:'_nestos/kanban/review/'+input.id+'/result.json',approval: input.context ?? null,
+            context: {...current.record.context as object, operation: {operationId: input.id, phase,...task,...(gitPreview?{gitPreview}:{}),...(input.deployment?{deployment:input.deployment}:{}),receiptPath:'_nestos/kanban/review/'+input.id+'/result.json',approval: input.context ?? null,
                 sourceVersion: input.snapshot.sourceVersion, targetVersion: input.snapshot.targetVersion, commitContexts: context, resources: input.snapshot.context,...(retry?{retry}:{})}}});
         await openDevelopmentChannel(options.remote, input.id, record, {runId: input.id, itemId: input.item.id, attemptId: input.id}, input.item,
             await currentChannelBinding(options.remote,record,nativeSessionId));

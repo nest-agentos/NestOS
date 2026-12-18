@@ -117,6 +117,9 @@ it('prepares project-discovered builds in the original Session and freezes maint
     const path = '/workspace/_nestos/worktrees/original/_nestos/kanban/review/build';
     const manifest = JSON.parse(await readPrompt(f.fs, path + '/manifest.json'));
     expect(manifest.context.phase).toBe('build');expect(manifest.context.receiptPath).toBe('_nestos/kanban/review/build/result.json'); expect(manifest.files.map(row => row.name)).toContain('task-build-pre.md');
+    expect(manifest.context.projectTask).toEqual({taskId:'build',expectedRevision:snapshot.targetVersion,operationId:expect.stringMatching(/^[a-f0-9-]{36}$/)});
+    await f.api.prepareOperation!({id:'build',action:'build',board:f.board,item:f.item,snapshot});
+    expect(JSON.parse(await readPrompt(f.fs, path + '/manifest.json')).context.projectTask).toEqual(manifest.context.projectTask);
     const job = {id: 'build', action: 'build', boardId: 'board', itemId: 'task', request, snapshot} as never;
     f.channels.report('build','result',{type:'result',content:'Build result',payload:{status:'succeeded'}});
     await expect(f.api.readOperation!(job)).rejects.toMatchObject({code: 'OPERATION_RESULT_ARTIFACT_UNVERIFIED'});

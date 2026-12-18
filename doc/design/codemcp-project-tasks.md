@@ -2,6 +2,34 @@
 
 NestOS 使用 CodeMCP 提供项目读取、构建、验证和运行。项目凭据默认只有读取权限。管理员先绑定已登记的来源，再按凭据授权「允许执行已批准的项目任务」。源码和已安装依赖由运维准备，浏览器管理授权、启停和恢复。
 
+## 标准项目脚本
+
+个人 VMM 内直接执行脚本沿用该用户的文件、进程与服务权限。NestOS 的 CodeMCP 网关在签发和调用时只接受已登记的 admin 账号凭据。持有者可代表该凭据调用，禁止把 admin 凭据放进普通用户的 VMM。任务还需要来源、绑定和凭据都允许执行。权限按任务工作树统一授予，所有获准执行的凭据均能调用该工作树列出的任务。普通 Shell 访问由挂载和系统权限独立控制。
+
+在 [工作树配置](../../mcp/codemcp/deploy/nestos-project-tasks.example.json) 的指定来源下登记 standardScripts。只需编译和测试时可省略 recipes，配置如下。
+
+```json
+{
+  "standardScripts": [
+    {"id": "build", "timeoutSeconds": 1800},
+    {"id": "test", "timeoutSeconds": 900}
+  ]
+}
+```
+
+| 任务 | 项目约定 | NestOS 实现 |
+| --- | --- | --- |
+| build | 构建制品，保持运行版本 | [build.sh](../../scripts/build.sh) 生成 HTTP release，存在 CODEMCP_OUTPUT_DIR 时校验并写入 build.json |
+| test | 运行自动化测试 | [test.sh](../../scripts/test.sh) 执行 pnpm test |
+| verify | 可选的独立验收 | [verify.sh](../../scripts/verify.sh) 检查文档与 HTTP 类型，本地指定 release ID 时改为检查文档和制品完整性 |
+| deploy | 单独授权的发布动作 | [deploy.sh](../../scripts/deploy.sh) 交给宿主启动器切换，依次传入目标版本、操作 ID、预期当前版本。默认不在 CodeMCP 登记 |
+
+任务 ID 固定映射到 scripts 下同名 .sh 文件。目录和脚本均不接受符号链接。缺失的脚本不展示。每个任务从项目根用 Bash 启动，不能通过 MCP 追加命令或参数。通用 deploy 仅适合沙箱内无参数的发布步骤，必须传 expectedRevision。需要宿主权限的部署沿用受信控制器。仅需跑测试可不提供 verify，平台不会自动重复执行 test。
+
+会话需要单独绑定项目 CodeMCP，Cells 会话通道本身不提供这些工具。先用 get_project_info 核对绑定，再用 list_project_tasks 查可用任务。调用 start_project_task 时传 taskId、稳定的 operationId 和目标 Git 提交 expectedRevision。服务核对配置版本、实际 HEAD、脚本已纳入 Git 和工作树清洁状态。忽略文件和依赖由运维管理。若要测试专用工作树内未提交的编辑，可显式省略 expectedRevision，仍核对 HEAD。开发 VMM 的改动不会自动同步到专用工作树。
+
+看板交付计划进入 build 阶段且没有宿主指定的构建命令时，宿主把 projectTask 请求冻结在操作上下文。默认维护指令让原会话优先使用匹配的 CodeMCP，保留原任务 UUID 查询回执，按既有规则核对证据。版本不匹配时需先准备目标版本。普通对话结束不触发构建。已有项目覆盖的维护指令和已冻结任务保持原样。
+
 ## 源码直通与任务工作树
 
 生产将宿主 `/home/li/share/prj` 设为授权根，将 `x1` 与 `nkvm` 以读写 VirtioFS 挂载到 `cell-cmcp:/workspace/projects` 各自的子目录。同共享组中，`cell-x1` 可继续挂载父目录 `/home/li/share/prj`。静态模板 `view-pair` 中 nkvm 默认只读。NestOS 通过 [按目录委托读写权限](../../tools/fc-server/README.md#按目录委托读写权限)明确申请读写。未登记的同级项目在 guest 的挂载视图中不可见。
