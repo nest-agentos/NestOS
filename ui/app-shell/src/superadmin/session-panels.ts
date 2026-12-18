@@ -8,6 +8,7 @@ import type {ManagementPanels} from './workbench-panels';
 const log = createModuleLogger('session-panels');
 
 export interface SessionPanelOptions {
+    visits?: import('../projects/blackboard-visits').BlackboardVisits;
     sessionId: string;
     branch: string;
     management?: ManagementPanels;
@@ -36,7 +37,7 @@ function sessionPanelActions(options: SessionPanelOptions) {
 
 function mountOrdinaryBlackboard(host: HTMLElement, options: SessionPanelOptions) {
     const board = mountManagementBlackboard(host, {
-        ...sessionPanelActions(options), sessionId: options.sessionId, report: options.report, canOperate: false,
+        ...sessionPanelActions(options), visits:options.visits, sessionId: options.sessionId, report: options.report, canOperate: false,
         onOpenUrl: options.openUrl ?? (url => {if (url.startsWith('#/')) window.location.hash = url;}),
     });
     board.start();

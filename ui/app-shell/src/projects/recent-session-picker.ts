@@ -10,6 +10,7 @@ import {isActiveMonitorPhase, monitorPhaseGlyph, monitorPhaseGroup, monitorPhase
 const log = createModuleLogger('recent-session-picker');
 
 type Options = {
+    visits?: import('./blackboard-visits').BlackboardVisits;
     projects: ProjectFolder[];
     activeProjectIds?: string[];
     initialProjectIds?: string[];
@@ -601,7 +602,7 @@ class RecentSessionPicker {
                 onClose: this.close,
                 send: this.options.send,
                 initialDense: this.dense,
-                recentOverview: active,
+                recentOverview: active, visits:this.options.visits,
                 initialAttentionFirst: active || this.attentionFirst,
                 onSessionsChange: active ? undefined : remaining => this.handleSessionsChanged(remaining),
                 onPreferencesChange: prefs => {

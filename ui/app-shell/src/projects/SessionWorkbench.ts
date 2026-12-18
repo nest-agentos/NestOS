@@ -116,6 +116,7 @@ import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowse
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH, SUPERADMIN_SESSIONS_FOLDER} from '@nestos/app-contracts/superadmin';
 import type {ManagementPanels} from '../superadmin/workbench-panels';
 import {setManagementArchive} from '../superadmin/archive';
+import {BlackboardVisits} from './blackboard-visits';
 import {attachSessionPanels} from '../superadmin/session-panels';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
@@ -397,6 +398,7 @@ export class SessionWorkbench implements WorkspaceController {
     private sessions!: ProjectSessions;
     private readonly sessionsReady: Promise<ProjectSessions>;
     private readonly backend: ApplicationBackend;
+    private readonly boardVisits: BlackboardVisits;
     private readonly roomPages = new Map<string, Pick<RoomPage, 'activate' | 'invalidate' | 'setVisible' | 'destroy' | 'canAutoClose'>>();
     private readonly roomListeners = new Map<string,Set<()=>void>>();
     private readonly roomLists = new Map<string, RoomSummary[]>();
@@ -426,6 +428,7 @@ export class SessionWorkbench implements WorkspaceController {
         this.openProjectDecisions=options.openProjectDecisions;
         this.createLoopFromSession=options.createLoopFromSession;
         this.backend = options.backend;
+        this.boardVisits = new BlackboardVisits(this.backend);
         this.management = options.management;
         this.agentOptions = options.agents; this.agentProjects = new AgentProjectPreferences(this.backend);
         this.agentCatalog = lazyResource(() => this.backend.toolboxView(), view => view.dispose());
@@ -1858,6 +1861,7 @@ export class SessionWorkbench implements WorkspaceController {
                         load.check();
                         const tab = this.tabs.get(tabId)!;
                         previewCleanup = attachSessionPanels(tab.panel, {
+                            visits: this.boardVisits,
                             sessionId: target.sessionId, branch: branch ?? manifest.currentBranch ?? 'main',
                             management: prepared?.project?.project.id === SUPERADMIN_PROJECT_ID ? this.management : undefined,
                             backend: this.backend, openUrl: this.management?.openUrl, editor: () => tab.value?.editor,
@@ -2779,6 +2783,7 @@ export class SessionWorkbench implements WorkspaceController {
         const currentId = this.projectNavigation?.currentProject()?.project.id;
         const initialProjectIds = currentId ? [currentId] : projects.slice(0, 8).map(project => project.project.id);
         this.monitorDialog = showRecentSessionPicker({
+            visits: this.boardVisits,
             projects, initialProjectIds, initialState, signal: this.dialogs.signal,
             onStateChange: next => {void this.monitorStateStore!.save(next);},
             onClose: () => {this.monitorDialog = undefined;},
@@ -2813,10 +2818,15 @@ export class SessionWorkbench implements WorkspaceController {
             stop = mountSessionMonitor(list, sessions, read,
                 path => this.openResource(path, {newTab: true, fromSidebar: true}),
                 () => this.visible && !this.closed && this.tabs.current === owner,
-                changed => this.observeMonitor(changed), {send});
+                changed => this.observeMonitor(changed), {send, visits:this.boardVisits});
         }};
     }
     private observeMonitor(changed: (sessionId?: string) => void): () => void {
+        const board = this.backend.blackboard?.onChange(event => changed(event.sessionId));
+        const stop = this.observeSessionChanges(changed);
+        return () => {board?.(); stop();};
+    }
+    private observeSessionChanges(changed: (sessionId?: string) => void): () => void {
         if (this.sources) return this.sources.observeSessionMonitor(changed);
         const stops = [
             this.repository.subscribe(event => {if (event?.kind !== 'ui-state') changed(event?.sessionId);}),

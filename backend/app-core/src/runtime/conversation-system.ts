@@ -25,7 +25,7 @@ import { t, createModuleLogger, traceBoot } from '@nestos/common';
 import { registerFlowLibraryRecovery } from '../presets/restore-flows';
 import {includeDreamMemory} from '../dream/conversation-memory';
 import { isSuperadminToolId, type SuperadminService } from '../superadmin';
-import {SESSION_BLACKBOARD_INSTRUCTIONS, SESSION_BLACKBOARD_TOOL_IDS} from '../session/blackboard';
+import {blackboardPolicy, SESSION_BLACKBOARD_TOOL_IDS} from '../presets/harness-tools';
 import { FSError } from '@nestos/vfs-core';
 import type {ManagedAgentDirectory} from '../configuration/managed-agent-directory';
 import {assertManagedAgentSession, managedAgentName} from '../kanban/managed-agent-ownership';
@@ -37,6 +37,7 @@ export interface ConversationSystemOptions {
     managedAgents?: ManagedAgentDirectory;
     independentCalls?: import('@nestos/llm-session').IndependentCallService;
     ensureFlowDependencies?(flowId: string): Promise<void>;
+    canUseTool?(id: string): boolean;
     executionActivity?: import('@nestos/llm-session').SessionExecutionActivity;
     instructionQueueSessions?: import('@nestos/llm-session').InstructionQueueSessions;
     scheduleAgentInitialization?: (initialize: () => Promise<void>) => void | Promise<void>;
@@ -84,6 +85,7 @@ export async function createConversationSystem(
 ): Promise<{ sessionManager: SessionManager; commandBus: CommandBus; independentCalls?: import('@nestos/llm-session').IndependentCallService; dispose(): Promise<void> }> {
     const { vfs, agentService, sessionRepository, flowEngine, kernel, systemFS } = options;
     const capabilities = createFlowCapabilities(kernel);
+    const permitted = (id: string) => !(SESSION_BLACKBOARD_TOOL_IDS as readonly string[]).includes(id) || options.canUseTool?.(id) !== false;
     const artifacts = createTaskArtifactServices(kernel.kernel, systemFS);
     const system = await initializeConversationSystem({
         executionActivity: options.executionActivity,
@@ -126,10 +128,8 @@ export async function createConversationSystem(
         workspaceManager: options.flowWorkspaceManager ? withWorkspaceScopeCleanup(options.flowWorkspaceManager, kernel, options.ensureWritable) : undefined,
         canWriteSession: options.ensureWritable,
         prepareSessionExecution: options.prepareSessionExecution,
-        resolveSessionContext: async (sessionId, userMessage) => {
-            const base = await resolveSessionSkillContext(kernel.kernel, kernel.sessions, sessionId, userMessage);
-            return {...base, skillInstructions: [base.skillInstructions, SESSION_BLACKBOARD_INSTRUCTIONS].filter(Boolean).join('\n\n')};
-        },
+        resolveSessionContext: (sessionId, userMessage) =>
+            resolveSessionSkillContext(kernel.kernel, kernel.sessions, sessionId, userMessage),
         resolveManagedSessionContext: async sessionId => options.superadmin?.()?.conversationContext(sessionId),
         resolveSessionSkills: (sessionId, ids) => resolveSessionSelectedSkills(kernel.kernel, kernel.sessions, sessionId, ids),
         resolveTools: async (sessionId, ids) => {
@@ -146,12 +146,12 @@ export async function createConversationSystem(
                         throw Object.assign(new FSError('EACCES', `Superadmin tool unauthorized: ${id}`), { remoteCode: 'SUPERADMIN_ACCESS_DENIED' });
                     }
                 }
-                return capabilities.resolveTools(sessionId, filtered);
+                return {...await capabilities.resolveTools(sessionId, filtered), ...blackboardPolicy(filtered)};
             }
-            const nextIds = ids.length ? [...new Set([...ids, ...SESSION_BLACKBOARD_TOOL_IDS])] : ids;
-            return {...await capabilities.resolveTools(sessionId, nextIds), sessionToolPermissions: !isSuperadmin};
+            if (!ids.every(permitted)) throw new FSError('EACCES', 'Session tool unauthorized');
+            return {...await capabilities.resolveTools(sessionId, ids), ...blackboardPolicy(ids), sessionToolPermissions: !isSuperadmin};
         },
-        resolveHarnessToolIds: capabilities.resolveHarnessToolIds,
+        resolveHarnessToolIds: async id => (await capabilities.resolveHarnessToolIds(id)).filter(permitted),
         resolveMCPToolIds: capabilities.resolveMCPToolIds,
     });
     const sourceExecutions = registerInputSourceExecution({commands: system.commandBus, fs: systemFS, kernel: kernel.kernel, repository: options.sessionRepository, projects: options.projects,

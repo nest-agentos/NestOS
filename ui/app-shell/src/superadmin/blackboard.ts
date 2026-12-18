@@ -9,6 +9,7 @@ const log = createModuleLogger('superadmin-blackboard');
 type View = ReturnType<typeof import('./BlackboardView').createBlackboardView>;
 
 export interface ManagementBlackboardOptions {
+    visits?: import('../projects/blackboard-visits').BlackboardVisits;
     port?: SuperadminPort;
     sessionPort?: SessionBlackboardPort;
     sessionId: string;

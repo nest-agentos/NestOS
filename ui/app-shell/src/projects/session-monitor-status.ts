@@ -62,3 +62,14 @@ export function monitorPhaseLabel(
         : phase === 'blocked' ? pending?.blocked : undefined;
     return count && count > 1 ? `${base} (${count})` : base;
 }
+
+export function monitorWaitLabel(wait: SessionMonitorPage['wait'], now = Date.now()): string {
+    if (!wait) return '';
+    if (wait.reason === 'program-unavailable') return t('workbench.monitor.programUnavailable');
+    if (wait.reason === 'effect-indeterminate') return t('workbench.monitor.resultUnknown');
+    if (!wait.since || wait.since > now) return '';
+    const minutes = Math.floor((now - wait.since) / 60000);
+    if (!minutes) return t('workbench.monitor.justWaiting');
+    return minutes < 60 ? t('workbench.monitor.waitMinutes', {minutes})
+        : t('workbench.monitor.waitHours',{hours:Math.floor(minutes/60),minutes:minutes%60});
+}

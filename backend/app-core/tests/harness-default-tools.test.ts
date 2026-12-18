@@ -1,3 +1,4 @@
+import {SESSION_BLACKBOARD_TOOL_IDS} from '@nestos/app-contracts';
 import {formatDefaultFileTitle} from '@nestos/common';
 import { afterEach, expect, it, vi } from 'vitest';
 import { MemoryBackend } from '@nestos/vfs-core';
@@ -118,19 +119,25 @@ it.each([
         }, { timeout: 10_000 });
         const [task] = await runtime.kernel.kernel.listSessionTasks(id);
         const input = task.input as { tools: Array<{ function?: { name: string }; name?: string }>; allowedToolIds: string[] };
+        const prompt = JSON.stringify(requests[0].messages);
+        expect(prompt.includes('session_blackboard_publish')).toBe(mode === 'agent' && !omitMode);
         if (mode === 'agent') {
             const progress = events.find(event => event.type === 'tool:progress'
                 && event.payload.call.progress?.message?.includes('cwd: /workspace'));
             expect(progress).toMatchObject({ payload: { call: { toolId: 'grep-mdx', name: 'Grep',
                 input: { pattern: 'mdx', path: '.' }, progress: { message: expect.stringContaining('cwd: /workspace') } } } });
             expect(task.labels?.executionMode).toBe('agent');
-            expect(input.allowedToolIds).toEqual(omitMode ? ['Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(shell ? ['Bash'] : [])]);
+            expect(input.allowedToolIds).toEqual(omitMode ? ['Grep'] : ['Read', 'Glob', 'Grep', 'Write', 'Edit', ...(shell ? ['Bash'] : []), ...SESSION_BLACKBOARD_TOOL_IDS]);
             expect(input.tools.map(tool => tool.function?.name ?? tool.name)).toEqual(expect.arrayContaining(input.allowedToolIds));
             expect(requests).toHaveLength(2);
             for (const tool of requests[0].tools) expect(tool).toMatchObject({ type: 'function', function: {
                 name: expect.any(String), description: expect.any(String), parameters: { type: 'object' },
             } });
-            expect(requests[0].tools.find((tool: any) => tool.function.name === 'Grep').function.parameters.required).toContain('pattern');
+            const projected = requests[0].tools.map((tool: any) => tool.function.name);
+            expect(projected).toContain(omitMode ? 'Grep' : 'ToolSearch');
+            expect(projected).not.toContain('session_blackboard_publish');
+            expect(input.tools.find((tool: any) => tool.function.name === 'Grep')).toMatchObject({
+                function: {parameters:{required:expect.arrayContaining(['pattern'])}}});
             const result = requests[1].messages.find((message: any) => message.role === 'tool');
             expect(requests[1].messages.find((message: any) => message.role === 'assistant')).toMatchObject({
                 tool_calls: [{ id: 'grep-mdx', type: 'function', function: { name: 'Grep' } }],
@@ -212,7 +219,10 @@ it('retains the accepted queue mode when a project conversation is switched agai
             expect(tasks).toHaveLength(3);
             expect(tasks.every(task => task.status === 'succeeded')).toBe(true);
         }, {timeout: 10_000});
-        expect(catalogs).toEqual([[], expect.arrayContaining(['Write']), []]);
+        expect(catalogs).toEqual([[], expect.arrayContaining(['ToolSearch']), []]);
+        const tasks = await runtime.kernel.kernel.listSessionTasks(id);
+        expect(tasks.find(t => t.labels?.executionMode === 'agent')?.input).toMatchObject({
+            allowedToolIds:expect.arrayContaining(['Write','session_blackboard_publish'])});
         expect(await runtime.sessionRepository.getSessionSettings(id)).toMatchObject({executionMode: 'chat'});
     } finally {releaseFirst(); await runtime.dispose();}
 });
@@ -253,8 +263,11 @@ it('answers host status and a follow-up about an older conversation through a ch
         }), {timeout: 10_000});
         expect(requests).toHaveLength(2);
         expect(requests[0].messages).toContainEqual(expect.objectContaining({role: 'system',
-            content: expect.stringContaining('NestOS management assistant')}));
-        expect(requests[0].tools?.map(tool => tool.function.name)).toEqual(expect.arrayContaining(['superadmin_list_resources', 'superadmin_read_session_history']));
+            content: expect.stringContaining('signed-in NestOS operator')}));
+        expect(requests[0].tools?.map(tool => tool.function.name)).toContain('ToolSearch');
+        const policy = await service.conversationContext(sessionId);
+        expect(policy?.managedToolIds).toEqual(expect.arrayContaining(['superadmin_list_resources', 'superadmin_read_session_history']));
+        expect(JSON.stringify(requests[0].messages).match(/session_blackboard_publish/g)).toHaveLength(1);
         expect(requests[1].messages).toContainEqual(expect.objectContaining({role: 'tool',
             content: expect.stringContaining('"status":"ready"')}));
         await vi.waitFor(async () => expect(await runtime.commandBus.execute(SessionCommand.IsGenerating)).toBe(false));
@@ -297,3 +310,64 @@ it('recovers the title and removes the inherited project workspace of a legacy s
         expect(await service.listSessions()).toContainEqual(expect.objectContaining({sessionId, title: 'Original status question'}));
     } finally {await runtime.dispose();}
 }, 18_000);
+
+it('discovers the blackboard on demand and publishes only after write approval', async () => {
+    const publish = 'session_blackboard_publish';
+    const requests: Array<{tools:{function:{name:string}}[];messages:unknown[]}> = [];
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+        requests.push(JSON.parse(options.body));
+        const action = requests.length === 1 ? {name:'ToolSearch', args:{query:'select:'+publish}}
+            : requests.length === 2 ? {name:publish, args:{mode:'document',title:'Plan',markdown:'- [ ] Ship'}} : undefined;
+        const message = action ? {role:'assistant',content:'',tool_calls:[{id:'call-'+requests.length,type:'function',
+            function:{name:action.name,arguments:JSON.stringify(action.args)}}]} : {role:'assistant',content:'Published'};
+        return Response.json({id:'completion',object:'chat.completion',model:'mock-model',
+            choices:[{index:0,message,finish_reason:action?'tool_calls':'stop'}]});
+    }));
+    const runtime = await createApplicationRuntime({backend:await backend(),ownerKind:'tauri',digitalTwinAutoStart:false});
+    try {
+        const sessionId = await runtime.sessionRepository.createSession('Notes');
+        await runtime.commandBus.execute(SessionCommand.Bind,{sessionId});
+        await runtime.commandBus.execute(SessionCommand.Send,{text:'Pin the plan',files:[],agentId:'default',
+            overrides:{executionMode:'agent',streamMode:false}});
+        const kernel = runtime.kernel.kernel;
+        const board = bindApplicationBackend(runtime).blackboard!;
+        const {task,request} = await vi.waitFor(async () => {
+            const [task] = await kernel.listSessionTasks(sessionId);
+            const request = Object.values(task?.interactions ?? {}).find(r=>r.status==='pending');
+            if (!request) throw new Error('Expected a pending publish');
+            return {task,request};
+        },{timeout:6000});
+        expect(request.payload).toMatchObject({toolPermission:{access:'write',outcome:'ask'}});
+        expect(requests[0].tools.map(t=>t.function.name)).not.toContain(publish);
+        expect(requests[1].tools.map(t=>t.function.name)).toContain(publish);
+        expect(await board.read(sessionId,'main')).toBeUndefined();
+        await (await kernel.openTask(task.id)).respond({interactionId:request.id,value:{approved:true}},{requestId:task.id+'-ok'});
+        await vi.waitFor(async () => expect((await kernel.listSessionTasks(sessionId))[0]?.status).toBe('succeeded'),{timeout:6000});
+        expect((await board.read(sessionId,'main'))?.datasets).toMatchObject([{title:'Plan',markdown:'- [ ] Ship'}]);
+        expect(JSON.stringify(requests[2].messages)).toContain('published');
+    } finally { await runtime.dispose(); }
+}, 18000);
+
+it('omits blackboard instructions and grants when the account cannot use the tools', async () => {
+    let messages: unknown;
+    vi.stubGlobal('fetch', vi.fn(async (_url, options) => {
+        messages = JSON.parse(options.body).messages;
+        return Response.json({id:'completion',object:'chat.completion',model:'mock-model',
+            choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}]});
+    }));
+    const runtime = await createApplicationRuntime({backend:await backend(),ownerKind:'tauri',digitalTwinAutoStart:false,
+        moduleAuthorization(action,id) {
+            if (action === 'tools.use' && id?.startsWith('session_blackboard_')) throw new Error('denied');
+        }});
+    try {
+        const sessionId = await runtime.sessionRepository.createSession('Restricted tools');
+        await runtime.commandBus.execute(SessionCommand.Bind,{sessionId});
+        await runtime.commandBus.execute(SessionCommand.Send,{text:'Hello',files:[],agentId:'default',
+            overrides:{executionMode:'agent',streamMode:false}});
+        const kernel = runtime.kernel.kernel;
+        await vi.waitFor(async () => expect((await kernel.listSessionTasks(sessionId))[0]?.status).toBe('succeeded'),{timeout:6000});
+        const [task] = await kernel.listSessionTasks(sessionId);
+        expect(JSON.stringify(messages)).not.toContain('session_blackboard');
+        expect(JSON.stringify(task.input)).not.toContain('session_blackboard');
+    } finally {await runtime.dispose();}
+}, 15000);

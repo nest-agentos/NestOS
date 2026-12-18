@@ -69,8 +69,8 @@ function prioritized(state: State, tools: ToolDefinition[]) {
     const recent = state.discovery!.recent.filter(item => state.exchanges - item.exchange < KEEP_EXCHANGES && byName.has(item.name));
     const requested = recent.map(item => byName.get(item.name)!);
     for (const item of recent) byName.delete(item.name);
-    const external = new Set(state.input.externalToolIds);
-    const common = [...byName.values()].filter(tool => !isMcp(tool) && !external.has(nameOf(tool))).slice(0, 6);
+    const deferred = new Set([...(state.input.externalToolIds ?? []), ...(state.input.deferredToolIds ?? [])]);
+    const common = [...byName.values()].filter(tool => !isMcp(tool) && !deferred.has(nameOf(tool))).slice(0, 6);
     return {recent, requested, common};
 }
 

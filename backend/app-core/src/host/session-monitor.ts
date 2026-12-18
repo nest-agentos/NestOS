@@ -1,3 +1,4 @@
+import {sessionBoardSummary} from '../session/blackboard';
 import {resolveBrowserTarget, sessionMonitorBatchSize} from '@nestos/app-contracts';
 import type {LocalApplicationServices, SessionMonitorActivity, SessionMonitorInterest, SessionMonitorPage, SessionMonitorPhase, SessionMonitorResult} from '@nestos/app-contracts/services';
 import type {HarnessObservation} from '@nestos/cells-driver';
@@ -170,11 +171,13 @@ async function readPage(services: LocalApplicationServices, interest: SessionMon
     if (isSuperadminSessionFolder(manifest.folder)) throw new FSError('EACCES', 'Session monitor requires a project session');
     const branch = manifest.currentBranch;
     if (before && branch !== interest.branch) throw new FSError('EINVAL', 'Session branch changed');
-    const [{headRound, headStatus, ...history}, activity] = await Promise.all([
+    const [{headRound, headStatus, ...history}, activity, blackboard] = await Promise.all([
         readOutput(new RoundLog(repository, sessionId), manifest, before),
         before ? undefined : readActivity(services.kernel.kernel, sessionId),
+        before || manifest.archivedAt !== undefined ? undefined : sessionBoardSummary(services.kernel.kernel, sessionId, branch),
     ]);
     const phase = phaseFromLocalActivity(activity, headStatus);
+    const wait = await waitingDetail(services.kernel.kernel, sessionId, headRound, phase);
     let liveActivity: SessionMonitorActivity | undefined;
     let liveAt = 0;
     if (headRound && !before && (ACTIVE_PHASES.has(phase) || headRound.status === 'running' || headRound.status === 'waiting')) {
@@ -187,10 +190,28 @@ async function readPage(services: LocalApplicationServices, interest: SessionMon
             else history.output.push({id: headRound.id, text: live.text});
         }
     }
-    const activityAt = Math.max(activity?.lastActivityAt ?? 0, liveAt, manifest.updatedAt ?? 0) || undefined;
+    const activityAt = Math.max(activity?.lastActivityAt ?? 0, liveAt, manifest.updatedAt ?? 0, blackboard?.updatedAt ?? 0) || undefined;
     const pending = pendingSummary(activity);
     return {title: manifest.title, branch, ...history, phase, ...(liveActivity ? {activity: liveActivity} : {}),
-        ...(activityAt ? {activityAt} : {}), ...(pending ? {pending} : {})};
+        ...(blackboard && {blackboard}), ...(wait && {wait}), ...(activityAt ? {activityAt} : {}), ...(pending ? {pending} : {})};
+}
+
+async function waitingDetail(kernel: Kernel, sessionId: string, round: Round | undefined,
+    phase: SessionMonitorPhase): Promise<SessionMonitorPage['wait']> {
+    if (!['blocked','waiting-input','waiting-approval'].includes(phase)) return;
+    const id = round?.executions.find(item => item.role === 'primary')?.taskId;
+    if (!id || !kernel.task) return;
+    const task = await kernel.task(sessionId, id).catch(() => undefined);
+    if (!task || ['succeeded','failed','cancelled'].includes(task.status)) return;
+    if (phase === 'blocked') {
+        if (task.blockedReason === 'program-unavailable') return {reason: 'program-unavailable'};
+        if (Object.values(task.effects).some(effect => effect.status === 'indeterminate')) return {reason: 'effect-indeterminate'};
+        return;
+    }
+    const reason = phase === 'waiting-approval' ? 'approval' : 'input';
+    const times = Object.values(task.interactions).filter(row => row.status === 'pending' && row.kind === reason)
+        .map(row => row.requestedAt).filter(time => Number.isFinite(time) && time > 0);
+    if (times.length) return {reason, since: Math.min(...times)};
 }
 
 async function readOutput(log: RoundLog, manifest: Awaited<ReturnType<LocalApplicationServices['sessionRepository']['getManifest']>>, before?: string) {

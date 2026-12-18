@@ -110,3 +110,12 @@ it('defers even small MCP schemas above ten authorized tools', () => {
     const loaded = reply(initial,'ToolSearch',{query:'select:'+names[2]});
     expect(projected(loaded).map(t => t.function?.name)).toEqual(['ToolSearch',names[2]]);
 });
+
+it('keeps deferred local tools searchable without changing their approval class', () => {
+    const local = definition('local_notes');
+    const first = start({tools:[local,...tools],allowedToolIds:['local_notes',...ids],deferredToolIds:['local_notes']});
+    expect(projected(first).map(t => t.function?.name)).toEqual(['ToolSearch']);
+    const next = reply(first,'ToolSearch',{query:'select:local_notes'});
+    expect(projected(next)).toContainEqual(local);
+    expect(reply(next,'local_notes',{id:1}).state.phase).toBe('tool');
+});

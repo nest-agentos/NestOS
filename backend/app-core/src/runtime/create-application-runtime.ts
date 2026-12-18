@@ -739,6 +739,10 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         cleanupFns.push(() => executionActivity.dispose());
         let flowInstallations: FlowInstallationService | undefined;
         const conversationOptions = {
+                canUseTool: id => {
+                    try { options.moduleAuthorization?.('tools.use', id); return true; }
+                    catch { return false; }
+                },
                 projects,
                 managedAgents,
                 executionConnections,

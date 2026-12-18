@@ -191,6 +191,18 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
         host.classList.toggle('superadmin__blackboard-collapsed', hasBoard && collapsed);
     }
 
+    const reveal = options.visits?.bind(options.sessionId, options.branch, revision => {
+        if (closed || root.hidden || !snapshot || snapshot.revision < revision || options.isActive?.() === false) return false;
+        activeTab = snapshot.datasets[0]?.id ?? PINNED_TAB;
+        collapsed = false;
+        filterText = selectedQuote = '';
+        render();
+        root.tabIndex = -1;
+        root.focus();
+        root.scrollIntoView?.({block:'nearest'});
+        return true;
+    });
+
     function applySnapshot(next: SuperadminBlackboardSnapshot | undefined): void {
         const hadData = Boolean(snapshot?.datasets.length);
         snapshot = next;
@@ -211,6 +223,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
         }
         root.hidden = false;
         render();
+        reveal?.check();
     }
 
     function currentDataset(): SuperadminBlackboardDataset | undefined {
@@ -376,6 +389,8 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
             <p class="superadmin__blackboard-feedback" role="status"${feedback ? '' : ' hidden'}${feedback?.error ? ' data-state="error"' : ''}>${escapeHTML(feedback?.text ?? '')}</p>
         </div>`;
 
+        if (snapshot && ds && ds === datasets[0] && !collapsed && options.isActive?.() !== false && !document.hidden)
+            void options.visits?.viewed(options.sessionId, options.branch, snapshot.revision);
         if (preserveFilterFocus) {
             const nextInput = root.querySelector<HTMLInputElement>('[data-bb-filter]');
             if (nextInput) {
@@ -649,6 +664,7 @@ export function createBlackboardView(host: HTMLElement, options: ManagementBlack
             root.removeEventListener('change', onChange);
             root.removeEventListener('input', onInput);
             root.removeEventListener('mouseup', onMouseUp);
+            reveal?.close();
             host.classList.remove('superadmin__has-blackboard', 'superadmin__blackboard-collapsed');
             root.remove();
         },

@@ -204,3 +204,31 @@ it('displays live activity on running cards and polls running cards until they s
         vi.useRealTimers();
     }
 });
+
+it('keeps board updates independent from waits and only clears the viewed branch revision', async () => {
+    const {BlackboardVisits} = await import('../src/projects/blackboard-visits');
+    const visits = new BlackboardVisits({});
+    const root = document.createElement('div'), list = document.createElement('div');
+    root.append(list); document.body.append(root);
+    const open = vi.fn(async () => {});
+    const show = vi.fn(() => true);
+    const binding = visits.bind('one','main',show);
+    const dispose = mountSessionMonitor(list,[{path:'/one',sessionId:'one',title:'Worker'}],async () => [{
+        sessionId:'one',page:{title:'Worker',output:[],phase:'waiting-approval',branch:'main',
+            wait:{reason:'approval',since:Date.now()-180000},blackboard:{revision:4,count:2,updatedAt:1234}},
+    }],open,()=>true,()=>()=>{},{visits});
+    try {
+        const badge = () => root.querySelector<HTMLButtonElement>('.session-monitor__board')!;
+        await vi.waitFor(()=>expect(badge()?.dataset.unread).toBe('true'));
+        expect(badge().textContent).toContain('2');
+        expect(root.querySelector('.session-monitor__wait')?.textContent).toContain('3');
+        badge().click();
+        await vi.waitFor(()=>expect(show).toHaveBeenCalledWith(4));
+        expect(open).toHaveBeenCalledWith('/one');
+        await visits.viewed('one','other',4);
+        expect(await visits.unread('one','main',4)).toBe(true);
+        await visits.viewed('one','main',4);
+        await vi.waitFor(()=>expect(badge().dataset.unread).toBe('false'));
+        expect(await visits.unread('one','main',5)).toBe(true);
+    } finally {binding.close(); dispose(); root.remove();}
+});

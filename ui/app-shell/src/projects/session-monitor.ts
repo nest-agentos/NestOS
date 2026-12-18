@@ -10,6 +10,9 @@ import {
     type MonitorCardPhase, type MonitorFilterGroup,
 } from './session-monitor-status';
 
+import type {BlackboardVisits} from './blackboard-visits';
+import {monitorWaitLabel} from './session-monitor-status';
+
 type Read = (interests: SessionMonitorInterest[]) => Promise<SessionMonitorResult[]>;
 type Observe = (changed: (sessionId?: string) => void) => () => void;
 
@@ -25,6 +28,7 @@ export interface MonitoredSession {
 }
 
 export interface SessionMonitorOptions {
+    visits?: BlackboardVisits;
     onBack?: () => void;
     onClose?: () => void;
     send?: SendMonitorInstruction;
@@ -53,6 +57,7 @@ function logCode(error: unknown) {
 }
 
 interface CardCallbacks {
+    visits?: BlackboardVisits;
     open(): Promise<void>;
     select(): void;
     retry(): void;
@@ -64,6 +69,10 @@ interface CardCallbacks {
 
 class MonitorCard {
     readonly element = document.createElement('section');
+    private readonly badge = button('', () => {void this.openBoard();}, 'session-monitor__board');
+    private readonly detail = document.createElement('span');
+    private readonly offSeen?: () => void;
+    private board?: SessionMonitorPage['blackboard'];
     private readonly status = document.createElement('span');
     private readonly statusDot = document.createElement('span');
     private readonly statusText = document.createElement('span');
@@ -101,6 +110,9 @@ class MonitorCard {
         this.older.hidden = true;
         this.latest = button(t('workbench.monitor.latest'), () => this.output.scrollToEnd(), 'session-monitor__latest');
         this.latest.hidden = true;
+        this.badge.hidden = this.detail.hidden = true;
+        this.detail.className = 'session-monitor__wait';
+        this.offSeen = callbacks.visits?.observe(() => this.syncBadge());
         this.output = this.buildLayout();
         this.bindSelection();
         this.setTimestamp(session.activityAt);
@@ -138,7 +150,12 @@ class MonitorCard {
         this.setTimestamp(page.activityAt ?? this.session.activityAt);
         const label = monitorPhaseLabel(page.phase, page.pending, page.activity);
         const tip = page.phase === 'running' && page.activity ? `${t('workbench.monitor.running')} · ${label}` : label;
-        this.applyPhase(page.phase, label, tip);
+        this.board = page.blackboard;
+        this.syncBadge();
+        const detail = monitorWaitLabel(page.wait);
+        this.detail.hidden = !detail;
+        this.detail.textContent = this.detail.title = detail;
+        this.applyPhase(page.phase, label, detail ? tip + ' · ' + detail : tip);
         this.output.setEmptyText(page.phase === 'running' ? t('workbench.monitor.waitingOutput') : t('workbench.monitor.emptyOutput'));
         if (previous === 'running' && (isAttentionPhase(page.phase) || page.phase === 'completed')) this.flash();
         this.render();
@@ -152,11 +169,39 @@ class MonitorCard {
             this.entries = [];
             this.render();
         }
+        this.board = undefined;
+        this.badge.hidden = this.detail.hidden = true;
         this.applyPhase('error', t('workbench.monitor.failedRead', {code}));
         this.callbacks.onStateChange();
     }
 
+    private syncBadge() {
+        const {board, branch, badge} = this;
+        badge.hidden = !board?.count || !branch;
+        if (!board?.count || !branch) return;
+        badge.textContent = t('workbench.monitor.board', {count:board.count});
+        badge.title = t('workbench.monitor.openBoard');
+        badge.dataset.unread = 'false';
+        badge.setAttribute('aria-label',badge.textContent + ' · ' + badge.title);
+        void this.callbacks.visits?.unread(this.session.sessionId,branch,board.revision).then(unread => {
+            if (this.board !== board || !unread) return;
+            badge.dataset.unread = 'true';
+            badge.title = t('workbench.monitor.boardUpdated');
+            badge.setAttribute('aria-label',badge.textContent + ' · ' + badge.title);
+        });
+    }
+
+    private async openBoard() {
+        const {board, branch} = this;
+        if (!board || !branch) return;
+        try {
+            await this.callbacks.open();
+            this.callbacks.visits?.reveal(this.session.sessionId,branch,board.revision);
+        } catch (error) {this.fail(error);}
+    }
+
     dispose() {
+        this.offSeen?.();
         this.output.dispose();
     }
 
@@ -177,7 +222,10 @@ class MonitorCard {
         identity.className = 'session-monitor__card-identity';
         this.meta.className = 'session-monitor__card-meta';
         this.populateMeta();
-        identity.append(this.title, this.meta);
+        const titleLine = document.createElement('div');
+        titleLine.className = 'session-monitor__title-line';
+        titleLine.append(this.title, this.badge);
+        identity.append(titleLine, this.meta, this.detail);
 
         const controls = document.createElement('div');
         controls.className = 'session-monitor__card-controls';
@@ -324,7 +372,7 @@ class SessionMonitor {
         this.densityButton.setAttribute('aria-pressed', String(this.dense));
         const selectable = !!options.send;
         this.cards = new Map(sessions.map(session => [session.sessionId, new MonitorCard(session, read, {
-            open: () => openSession(session.path),
+            visits: options.visits, open: () => openSession(session.path),
             select: () => this.selectCard(session.sessionId),
             retry: () => this.retryCard(session.sessionId),
             dismiss: () => this.dismissCard(session.sessionId),

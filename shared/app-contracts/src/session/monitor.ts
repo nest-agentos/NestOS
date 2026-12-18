@@ -36,6 +36,8 @@ export interface SessionMonitorPage {
     phase: SessionMonitorPhase;
     activity?: SessionMonitorActivity;
     activityAt?: number;
+    blackboard?: {count: number; revision: number; updatedAt: number};
+    wait?: {since?: number; reason: 'approval' | 'input' | 'program-unavailable' | 'effect-indeterminate'};
     pending?: {approval?: number; input?: number; blocked?: number};
 }
 

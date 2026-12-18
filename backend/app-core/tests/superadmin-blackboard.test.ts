@@ -218,3 +218,31 @@ describe('superadmin blackboard projection & persistence', () => {
         }
     });
 });
+
+it('reads only the requested tab range or record and confines it to the active branch', async () => {
+    const {kernel} = fakeKernel();
+    let branch = 'main';
+    const repo = {getManifest:async () => ({currentBranch:branch})} as unknown as ISessionRepository;
+    const [publish,list,remove,read] = createSessionBlackboardTools(() => kernel, () => repo);
+    const ctx = {sessionId:'a',taskId:'t',effectId:'e',abortSignal:new AbortController().signal} as never;
+    expect([publish,remove].map(t => t.meta.sideEffect)).toEqual(['local','local']);
+    expect(read.meta.sideEffect).toBe('none');
+    const markdown = '😀内容"'.repeat(1500);
+    await publish.invoke({id:'plan',title:'Plan',mode:'document',markdown},ctx);
+    expect(await list.invoke({},ctx)).not.toContain('内容');
+    const first = await read.invoke({id:'plan',limit:4096},ctx);
+    expect(new TextEncoder().encode(first).length).toBeLessThanOrEqual(8192);
+    const {text,nextOffset,revision} = JSON.parse(first);
+    expect(text).toBe(Array.from(markdown).slice(0,nextOffset).join(''));
+    const next = JSON.parse(await read.invoke({id:'plan',offset:nextOffset,limit:2,revision},ctx));
+    expect(next.text).toBe(Array.from(markdown).slice(nextOffset,nextOffset+2).join(''));
+    await publish.invoke({id:'table',title:'Results',mode:'records',items:[
+        {id:'a',title:'Row',content:'chosen'}, {id:'b',title:'Other',content:'unselected'}]},ctx);
+    await expect(read.invoke({id:'plan',revision},ctx)).rejects.toThrow('changed');
+    const info = await read.invoke({id:'table',limit:1},ctx);
+    expect(JSON.parse(info)).toMatchObject({items:[{id:'a'}],nextOffset:1});
+    expect(info).not.toMatch(/chosen|unselected/);
+    expect(JSON.parse(await read.invoke({id:'table',itemId:'a'},ctx)).text).toBe('chosen');
+    branch = 'other';
+    await expect(read.invoke({id:'table'},ctx)).rejects.toThrow('not found');
+});

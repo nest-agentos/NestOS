@@ -11,7 +11,13 @@ import {directHarnessContextIdentity} from '../contracts/context-options';
 
 import type {ChatAttachment, ExecutionTask, ExecutorConfig} from '../core/types';
 
-export interface DirectToolCatalog {definitions: ToolDefinition[]; externalIds: string[]; sessionToolPermissions?: boolean;}
+export interface DirectToolCatalog {
+    definitions: ToolDefinition[];
+    externalIds: string[];
+    sessionToolPermissions?: boolean;
+    instructions?: string;
+    deferredIds?: string[];
+}
 /** Ready context and input only; planning does not require a UI state or a running Task. */
 export interface DirectConversationInput {
     defaultHarnessConversation?: import('@nestos/kernel-adapters/contracts').ConversationSelection;
@@ -107,6 +113,7 @@ function modelTaskSpec(execution: DirectConversationInput, snapshot: ContextSnap
             tools: definitions,
             allowedToolIds,
             externalToolIds: catalog.externalIds,
+            deferredToolIds: catalog.deferredIds,
             sessionToolPermissions: sessionToolPermissions ? true : undefined,
             memoryPolicy: execution.config.memoryPolicy,
             ...(skillContexts.length ? { skillContexts } : {}),

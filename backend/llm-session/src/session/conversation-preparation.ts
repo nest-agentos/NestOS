@@ -33,12 +33,14 @@ export async function prepareDirectConversationRun(input: DirectConversationPrep
         const prepared = await prepareDirectConversation(options, execution, sessionContext?.managedToolIds);
         const builder = new ConversationContextBuilder(options, policy);
         progress.stage = 'context'; const location = await builder.resolveLocation(prepared.execution);
-        const snapshot = await builder.assemble(prepared.execution, location, prepared.skillsPrompt, true, sessionContext);
-        progress.stage = 'context-selection'; await prepareDefaultHarnessContext(options, prepared.execution, snapshot);
-        progress.tokenCount = snapshot.tokenCount; progress.stage = 'tool-catalog';
+        progress.stage = 'tool-catalog';
         const tools = directToolIds(prepared.execution.config, prepared.execution.task.input, prepared.execution.managedToolIds);
         const catalog = prepared.execution.config.execution?.kind === 'harness' ? {definitions: [], externalIds: []}
             : await options.resolveTools?.(execution.task.sessionId, tools) ?? {definitions: [], externalIds: []};
+        progress.stage = 'context';
+        const snapshot = await builder.assemble(prepared.execution, location, prepared.skillsPrompt, true, sessionContext, catalog.instructions);
+        progress.stage = 'context-selection'; await prepareDefaultHarnessContext(options, prepared.execution, snapshot);
+        progress.tokenCount = snapshot.tokenCount;
         progress.stage = 'compile';
         const definition = prepareDirectRun({execution: prepared.execution, snapshot, catalog, skills: prepared.skills, policy,
             hasProgram: options.hasProgram, translate: host.translate});

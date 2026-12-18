@@ -42,6 +42,7 @@ export function buildAgentInput(options: LlmTaskInputOptions): DurableAgentInput
         parallelReadTools: parallelReadTools && structuredClone(parallelReadTools),
         allowedToolIds: options.allowedToolIds?.slice(),
         externalToolIds: options.externalToolIds?.slice(),
+        deferredToolIds: options.deferredToolIds?.slice(),
         toolTimeoutMs: toolTimeoutMs === undefined ? undefined : resolveToolTimeoutMs(toolTimeoutMs),
         memoryPolicy: freezeMemoryPolicy(options.memoryPolicy),
     });

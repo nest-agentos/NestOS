@@ -59,6 +59,8 @@ export interface DurableAgentInput extends DurableProgramInput {
     /** Explicit capability IDs; dynamically loaded definitions must belong to this set. */
     allowedToolIds?: string[];
     externalToolIds?: string[];
+    /** Exclude these authorized tools from automatic preload during discovery. */
+    deferredToolIds?: string[];
     /** Tool name that, when called, declares sub-task payloads (completes the node). */
     subtaskTool?: string;
 }

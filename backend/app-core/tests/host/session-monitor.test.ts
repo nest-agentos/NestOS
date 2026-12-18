@@ -1,6 +1,6 @@
 import {expect, it, vi} from 'vitest';
 import {MemoryBackend} from '@nestos/vfs-core';
-import {RoundLog} from '@nestos/llm-session';
+import {RoundLog,sessionDirectoryStorage} from '@nestos/llm-session';
 import {createApplicationRuntime} from '../../src/runtime/create-application-runtime';
 import {bindLocalApplicationServices} from '../../src/host/application-services';
 import {createApplicationClient} from '../../src/host/application-client';
@@ -163,5 +163,28 @@ it('streams live updates and activity even when a running local round already ha
             sessionId,
             page: {phase: 'running', activity: 'responding', output: [{id: 'r1', text: 'Live final chunk'}]},
         }]);
+    } finally {await client.close(); await runtime.dispose();}
+});
+
+it('projects only board metadata and verified pending times from the current task', async () => {
+    const {createSessionBlackboardTools} = await import('../../src/session/blackboard');
+    const runtime = await createApplicationRuntime({backend:new MemoryBackend(),ownerKind:'cli',digitalTwinAutoStart:false});
+    const client = createApplicationClient(bindLocalApplicationServices(runtime));
+    try {
+        const sessionId = await runtime.projects.sessions.create('Monitor',null);
+        const kernel = runtime.kernel.kernel;
+        await new RoundLog(runtime.sessionRepository,sessionId).append('main',{id:'active',sessionId,historyParentIds:[],
+            status:'waiting',origin:'user',executions:[{taskId:'task',role:'primary'}],createdAt:1,input:[],output:[]});
+        await kernel.createSession({id:sessionId,storage:sessionDirectoryStorage(sessionId)});
+        const [publish] = createSessionBlackboardTools(()=>kernel,()=>runtime.sessionRepository);
+        await publish.invoke({title:'Secret title',mode:'document',markdown:'Secret body'},
+            {sessionId,taskId:'task',effectId:'publish',abortSignal:new AbortController().signal} as never);
+        vi.spyOn(kernel,'sessionActivity').mockResolvedValue({counts:{},pending:{approval:1}} as never);
+        vi.spyOn(kernel,'task').mockResolvedValue({status:'waiting',interactions:{one:{
+            kind:'approval',status:'pending',requestedAt:1000,prompt:'Private question'}}} as never);
+        vi.spyOn(kernel,'taskEventPage').mockResolvedValue({throughIndex:0,items:[]} as never);
+        const result = await client.backend.readSessionMonitor!([{sessionId}]);
+        expect(result).toMatchObject([{page:{blackboard:{count:1,revision:1},wait:{reason:'approval',since:1000}}}]);
+        expect(JSON.stringify(result)).not.toMatch(/Secret|Private/);
     } finally {await client.close(); await runtime.dispose();}
 });

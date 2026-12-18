@@ -55,6 +55,7 @@ export class ConversationContextBuilder {
         skillsPrompt?: string,
         includeMemory = true,
         sessionContext?: SessionContext,
+        toolInstructions?: string,
     ): Promise<ContextSnapshot> {
         const history = await contextHistory(this.options.engine, execution.task.sessionId, execution.log);
         const profile = (execution.task.frozen ? execution.task.frozen.contextProfile : history.manifest.branchMeta[location.branchRef]?.contextProfile)
@@ -73,6 +74,7 @@ export class ConversationContextBuilder {
         if (includeHistory && seed) plan.explicitInputs.push({ kind: 'text', content: typeof seed.value === 'string' ? seed.value : JSON.stringify(seed.value), label: 'Initial conversation material', order: 0 });
         const prompts = this.systemPrompt(execution);
         if (sessionContext?.hostInstructions) prompts.push(sessionContext.hostInstructions);
+        if (toolInstructions) prompts.push(toolInstructions);
         const result = await assembler.assemble(plan, execution.task.id, {
             id: execution.config.id,
             version,

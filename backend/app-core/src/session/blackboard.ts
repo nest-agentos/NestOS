@@ -1,3 +1,6 @@
+import {blackboardPage} from './blackboard-read';
+import {SESSION_BLACKBOARD_TOOL_ID, SESSION_BLACKBOARD_LIST_TOOL_ID,
+    SESSION_BLACKBOARD_REMOVE_TOOL_ID, SESSION_BLACKBOARD_READ_TOOL_ID} from '../presets/harness-tools';
 import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 import type {
     BlackboardItemPreview,
@@ -23,24 +26,16 @@ const keyFor = (branch: string) => 'session.blackboard.' + sha256HexSync(JSON.st
 const cache = new WeakMap<object, Map<string, SuperadminBlackboardSnapshot>>();
 const listeners = new WeakMap<object, Set<(event: SessionBlackboardChangeEvent) => void>>();
 
-export const SESSION_BLACKBOARD_TOOL_ID = 'session_blackboard_publish';
-export const SESSION_BLACKBOARD_LIST_TOOL_ID = 'session_blackboard_list';
-export const SESSION_BLACKBOARD_REMOVE_TOOL_ID = 'session_blackboard_remove';
-export const SESSION_BLACKBOARD_TOOL_IDS = [
-    SESSION_BLACKBOARD_TOOL_ID,
-    SESSION_BLACKBOARD_LIST_TOOL_ID,
-    SESSION_BLACKBOARD_REMOVE_TOOL_ID,
-] as const;
-
-export const SESSION_BLACKBOARD_INSTRUCTIONS = [
-    'When you produce important structured findings, comparison lists, action checklists, or key Markdown reports/plans worth keeping visible across turns, call session_blackboard_publish to place them on the session blackboard.',
-    'Normal replies never overwrite existing blackboard tabs. Use session_blackboard_list to inspect existing tab IDs, pass an existing id to session_blackboard_publish to update a tab in place, and use session_blackboard_remove to clear outdated or superseded tabs.',
-    'After a successful blackboard publish, give the main findings, coverage gaps and tab title. Do not reproduce the full table or report in chat unless requested.',
-    'When the user references selected blackboard items, checked task items, or highlighted Markdown excerpts, operate strictly on those selected items.',
-].join('\n');
+export {SESSION_BLACKBOARD_TOOL_IDS, SESSION_BLACKBOARD_TOOL_ID, SESSION_BLACKBOARD_LIST_TOOL_ID,
+    SESSION_BLACKBOARD_REMOVE_TOOL_ID, SESSION_BLACKBOARD_READ_TOOL_ID} from '../presets/harness-tools';
 
 type EffectTool = NonNullable<KernelAdaptersRuntimeOptions['effectTools']>[number];
 type RecordObject = Record<string, unknown>;
+
+function blackboardOperationId({sessionId, taskId, effectId}: Parameters<EffectTool['invoke']>[1]) {
+    return sha256HexSync(JSON.stringify([sessionId, taskId, effectId]));
+}
+
 const isObject = (value: unknown): value is RecordObject => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const clip = (value: unknown, max: number): string | undefined =>
     typeof value === 'string' && value.trim() ? value.trim().slice(0, max) : undefined;
@@ -102,6 +97,41 @@ export async function readSessionBlackboardSnapshot(
     }
 }
 
+type BoardSummary = {count: number; revision: number; updatedAt: number};
+function summarizeBoard(snapshot: SuperadminBlackboardSnapshot): BoardSummary {
+    return {count: snapshot.datasets.length, revision: snapshot.revision, updatedAt: snapshot.updatedAt};
+}
+
+/** Monitor reads must never fetch document bodies. */
+export async function sessionBoardSummary(kernel: BlackboardKernel, sessionId: string, branch: string) {
+    const key = keyFor(branch);
+    const cached = cacheFor(kernel).get(sessionId + ':' + key);
+    if (cached) return cached.datasets.length ? summarizeBoard(cached) : undefined;
+    try {
+        const session = await kernel.inspectSession(sessionId);
+        const info = (await session.getShared<BoardSummary>(key + '.summary'))?.value;
+        if (info && Number.isSafeInteger(info.count) && info.count > 0 && info.count <= MAX_DATASETS &&
+            Number.isSafeInteger(info.revision) && Number.isSafeInteger(info.updatedAt)) {
+            return {count: info.count, revision: info.revision, updatedAt: info.updatedAt};
+        }
+    } catch (error) {
+        if ((error as {code?: string}).code !== KernelErrorCode.SESSION_NOT_FOUND)
+            log.warn('session.blackboard.summary', {sessionId, stage:'read', result:'failure', code:'BOARD_SUMMARY_UNAVAILABLE'});
+    }
+}
+
+async function persistBoard(kernel: Kernel, key: string, next: SuperadminBlackboardSnapshot) {
+    const {sessionId, revision} = next;
+    await kernel.setShared(sessionId, key, JSON.stringify(next), {history: 'latest'});
+    cacheFor(kernel).set(sessionId + ':' + key, next);
+    try {
+        await kernel.setShared(sessionId, key + '.summary', summarizeBoard(next), {history: 'latest'});
+    } catch {
+        log.warn('session.blackboard.summary', {sessionId, revision, stage:'index', result:'failure', code:'BOARD_SUMMARY_WRITE_FAILED'});
+    }
+    emitSessionBlackboard(kernel, sessionId, revision);
+}
+
 /** Persist a new or updated dataset on the session blackboard without overwriting other tabs. */
 export async function saveSessionBlackboardDataset(
     kernel: Kernel,
@@ -119,9 +149,7 @@ export async function saveSessionBlackboardDataset(
         updatedAt: Date.now(),
         datasets: [dataset, ...rest].slice(0, MAX_DATASETS),
     };
-    await kernel.setShared(sessionId, key, JSON.stringify(next), {history: 'latest'});
-    cacheFor(kernel).set(`${sessionId}:${key}`, next);
-    emitSessionBlackboard(kernel, sessionId, next.revision);
+    await persistBoard(kernel, key, next);
     return next;
 }
 
@@ -144,9 +172,7 @@ export async function removeSessionBlackboardDataset(
         updatedAt: Date.now(),
         datasets: existing.datasets.filter(entry => entry.id !== datasetId),
     };
-    await kernel.setShared(sessionId, key, JSON.stringify(next), {history: 'latest'});
-    cacheFor(kernel).set(`${sessionId}:${key}`, next);
-    emitSessionBlackboard(kernel, sessionId, next.revision);
+    await persistBoard(kernel, key, next);
     return {removed: true, revision: next.revision};
 }
 
@@ -173,11 +199,11 @@ function parsePublishItems(raw: unknown): SuperadminBlackboardItem[] {
     return items;
 }
 
-function buildPublishedDataset(args: RecordObject): SuperadminBlackboardDataset {
+function buildPublishedDataset(args: RecordObject, operationId: string): SuperadminBlackboardDataset {
     const mode = args.mode === 'document' ? 'document' : args.mode === 'records' ? 'records' : undefined;
     const title = clip(args.title, 120);
     if (!mode || !title) throw new FSError('EINVAL', 'Provide mode (document or records) and title');
-    const id = clip(args.id, 80) ?? `bb-${randomUUID().slice(0, 8)}`;
+    const id = clip(args.id, 80) ?? `bb-${operationId.slice(0, 24)}`;
     if (mode === 'document') {
         const markdown = typeof args.markdown === 'string' ? args.markdown.trim().slice(0, MAX_MARKDOWN_CHARS) : '';
         if (!markdown) throw new FSError('EINVAL', 'Provide non-empty markdown for document mode');
@@ -218,7 +244,7 @@ export function createSessionBlackboardTools(
             id: SESSION_BLACKBOARD_TOOL_ID,
             name: SESSION_BLACKBOARD_TOOL_ID,
             description: 'Publish important Markdown documents (reports, plans, checklists) or structured records onto the persistent session blackboard without affecting existing tabs.',
-            sideEffect: 'none',
+            sideEffect: 'local',
             timeoutMs: 15_000,
             type: 'builtin',
             enabled: true,
@@ -262,13 +288,13 @@ export function createSessionBlackboardTools(
         },
         invoke: async (args, context) => {
             context.abortSignal.throwIfAborted();
-            const started = Date.now(), operationId = randomUUID();
-            const dataset = buildPublishedDataset(args);
+            const started = Date.now(), operationId = blackboardOperationId(context);
+            const dataset = buildPublishedDataset(args, operationId);
             const manifest = await getRepository().getManifest(context.sessionId);
             const snapshot = await saveSessionBlackboardDataset(getKernel(), context.sessionId, manifest.currentBranch, dataset);
             log.info('session.blackboard.publish', {
                 operation: SESSION_BLACKBOARD_TOOL_ID, operationId, sessionId: context.sessionId,
-                stage: 'persist', result: 'success', mode: dataset.view, datasetId: dataset.id,
+                stage: 'persist', result: 'success', mode: dataset.view,
                 itemCount: dataset.items.length, revision: snapshot.revision, durationMs: Date.now() - started,
             });
             return JSON.stringify({status: 'published', datasetId: dataset.id, mode: dataset.view, revision: snapshot.revision});
@@ -308,7 +334,7 @@ export function createSessionBlackboardTools(
             id: SESSION_BLACKBOARD_REMOVE_TOOL_ID,
             name: SESSION_BLACKBOARD_REMOVE_TOOL_ID,
             description: 'Remove an outdated or superseded tab from the session blackboard by its ID.',
-            sideEffect: 'none',
+            sideEffect: 'local',
             timeoutMs: 10_000,
             type: 'builtin',
             enabled: true,
@@ -330,17 +356,50 @@ export function createSessionBlackboardTools(
         },
         invoke: async (args, context) => {
             context.abortSignal.throwIfAborted();
+            const started = Date.now(), operationId = blackboardOperationId(context);
             const id = clip(args.id, 120);
             if (!id) throw new FSError('EINVAL', 'Provide a valid blackboard tab id');
             const manifest = await getRepository().getManifest(context.sessionId);
             const result = await removeSessionBlackboardDataset(getKernel(), context.sessionId, manifest.currentBranch, id);
             log.info('session.blackboard.remove', {
-                operation: SESSION_BLACKBOARD_REMOVE_TOOL_ID, sessionId: context.sessionId,
-                datasetId: id, stage: 'persist', result: result.removed ? 'success' : 'noop', revision: result.revision,
+                operation: SESSION_BLACKBOARD_REMOVE_TOOL_ID, operationId, sessionId: context.sessionId, durationMs: Date.now() - started,
+                stage: 'persist', result: result.removed ? 'success' : 'noop', revision: result.revision,
             });
             return JSON.stringify({status: result.removed ? 'removed' : 'not_found', datasetId: id, revision: result.revision});
         },
-    }];
+    }, readTool(getKernel, getRepository)];
+}
+
+function readTool(getKernel: () => Kernel, getRepository: () => ISessionRepository): EffectTool {
+    const id = SESSION_BLACKBOARD_READ_TOOL_ID;
+    const description = 'Read a published tab by id. Documents and itemId return text by character. Records list up to 20 item summaries. Continue with nextOffset and revision.';
+    const parameters = {type: 'object', additionalProperties: false, required: ['id'], properties: {
+        id: {type: 'string', minLength: 1, maxLength: 80}, itemId: {type: 'string', minLength: 1, maxLength: 120},
+        offset: {type: 'integer', minimum: 0}, limit: {type: 'integer', minimum: 1, maximum: 4096},
+        revision: {type: 'integer', minimum: 0},
+    }};
+    return {
+        meta: {id, name: id, description, sideEffect: 'none', timeoutMs: 10_000, type: 'builtin', enabled: true},
+        definition: {type: 'function', function: {name: id, description, parameters}},
+        invoke: async (args, context) => {
+            const {sessionId, abortSignal} = context;
+            const started = Date.now(), operationId = blackboardOperationId(context);
+            const fields = {operation: id, operationId, sessionId, stage: 'read'};
+            try {
+                abortSignal.throwIfAborted();
+                const {currentBranch} = await getRepository().getManifest(sessionId);
+                const snapshot = await readSessionBlackboardSnapshot(getKernel(), sessionId, currentBranch);
+                abortSignal.throwIfAborted();
+                const output = blackboardPage(snapshot, args);
+                log.debug('session.blackboard.read', {...fields, result: 'success', durationMs: Date.now() - started});
+                return output;
+            } catch (error) {
+                const code = abortSignal.aborted ? 'ABORTED' : error instanceof FSError ? error.code : 'BLACKBOARD_READ_FAILED';
+                log.warn('session.blackboard.read', {...fields, result: 'failure', code, durationMs: Date.now() - started});
+                throw error;
+            }
+        },
+    };
 }
 
 function mergeSnapshots(
