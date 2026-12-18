@@ -1,3 +1,4 @@
+import {writeVerification,publicEntry,publicBatch,entrySummaries,batchSummaries,type EntrySummary} from './verification-reads';
 import {sha256HexSync, t} from '@nestos/common';
 import type {RuntimeServiceProject,RuntimeVerificationRequest,RuntimeVerificationResult} from '@nestos/app-contracts/services';
 import type {KanbanBatchVerificationEntry,KanbanBoard,KanbanPrincipal,KanbanRecordPage,KanbanService,KanbanTaskProjection,KanbanVerificationBatch,KanbanVerificationBatchItem,KanbanVerificationCaseResult,KanbanVerificationStatus,KanbanVerificationWaiver,KanbanVerificationWaiverRequest} from '@nestos/kanban/contracts';
@@ -86,7 +87,7 @@ class VerificationCoordinator {
 
     async pendingCount(board:string):Promise<number>{
         const index=await this.readIndex(board);
-        return index.entries.length?(await this.activeEntries(board,index)).length:0;
+        return index.entries.length?(await this.activeEntries(board,index,true)).length:0;
     }
 
     async read(board:string,before?:string,batchId?:string) {
@@ -97,8 +98,8 @@ class VerificationCoordinator {
         requireValue(!batchId||index.history.includes(batchId),'BATCH_VERIFICATION_NOT_FOUND');
         const projects=index.projects??[];
         const [batches,pending,names]=await Promise.all([
-            this.journal.getMany<FrozenBatch>([...new Set(batchId?[batchId,...ids]:ids)].map(batchKey)),
-            this.activeEntries(board,index),
+            batchSummaries(this.journal,[...new Set(batchId?[batchId,...ids]:ids)]),
+            this.activeEntries(board,index,true),
             projects.length?this.readProjectNames(board,projects):undefined,
         ]);
         const activeSessions=new Map(pending.filter(row=>row.sessionResource).map(row=>[row.id,row.sessionResource!]));
@@ -118,7 +119,7 @@ class VerificationCoordinator {
         if(this.stopped)return;
         const id=digest([input.boardId,input.recordId,input.recordRevision,input.taskBoardId,input.itemId,input.projectId]);
         let accepted=false;
-        await this.journal.updateMany([
+        await writeVerification(this.journal,[
             ensureProjectTask(input.projectId,Date.now()),
             {key:entryKey(id),change:value=>{const next=registerMerge(value as BatchVerificationWork|undefined,input,id);accepted=next!==value;return next;}},
             {key:key(input.boardId),change:value=>{
@@ -176,7 +177,7 @@ class VerificationCoordinator {
         const fingerprint=digest([board,automaticRepair,timeoutSeconds]),receipt='verification-control:'+id;
         const manual=automaticRepair===undefined&&timeoutSeconds===undefined;
         let fresh=false;
-        await this.journal.updateMany([
+        await writeVerification(this.journal,[
             {key:receipt,change:old=>{requireValue(!old||old===fingerprint,'IDEMPOTENCY_CONFLICT');fresh=old===undefined;return fingerprint;}},
             manual
                 ?{key:'verification-wake:'+board,change:old=>fresh?id:old}
@@ -225,11 +226,14 @@ class VerificationCoordinator {
         return rows.filter((row):row is BatchVerificationWork=>!!row);
     }
 
-    private async activeEntries(board:string,index:BoardIndex):Promise<BatchVerificationWork[]>{
-        const active=await this.entries(index.entries);
+    private activeEntries(board:string,index:BoardIndex):Promise<BatchVerificationWork[]>;
+    private activeEntries(board:string,index:BoardIndex,summary:true):Promise<EntrySummary[]>;
+    private async activeEntries(board:string,index:BoardIndex,summary=false):Promise<EntrySummary[]>{
+        const load=(ids:string[])=>summary?entrySummaries(this.journal,ids):this.entries(ids);
+        const active=await load(index.entries);
         const slots=await this.journal.getMany<string[]>([...new Set(active.map(row=>slotKey(board,row.recordId)))]);
         const ids=new Set(index.entries),prior=[...new Set(slots.flatMap(slot=>slot??[]))].filter(id=>!ids.has(id));
-        const historical=await this.entries(prior);
+        const historical=await load(prior);
         return latestWork([...active,...historical]).filter(row=>ids.has(row.id)&&!terminal.has(row.state));
     }
 
@@ -341,7 +345,7 @@ class VerificationCoordinator {
         const known=new Set(indexed),missing=[...projects].filter(projectId=>!known.has(projectId));
         for(let start=0;start<missing.length;start+=100){
             const group=missing.slice(start,start+100),now=Date.now();
-            await this.journal.updateMany([
+            await writeVerification(this.journal,[
                 ...group.map(projectId=>ensureProjectTask(projectId,now)),
                 {key:key(board),change:old=>{
                     const index=(old as BoardIndex|undefined)??empty();
@@ -434,7 +438,7 @@ async function storePendingWaiver(journal:KanbanAutomationJournal,board:string,w
     const {operationId,entryId,actor,reason,at}=waiver;
     const fingerprint=digest([board,actor.id,null,entryId,reason,[]]);
     let fresh=false;
-    await journal.updateMany([
+    await writeVerification(journal,[
         {key:'verification-waiver:'+operationId,change:old=>{
             requireValue(!old||old===fingerprint,'IDEMPOTENCY_CONFLICT');
             fresh=old===undefined;return fingerprint;
@@ -458,7 +462,7 @@ async function storeWaiver(journal:KanbanAutomationJournal,board:string,waiver:K
     requireValue(batchId,'INVALID_VERIFICATION');
     const fingerprint=digest([board,actor.id,batchId,entryId,reason,caseIds??[]]);
     let fresh=false,settled=true;
-    await journal.updateMany([
+    await writeVerification(journal,[
         {key:receipt,change:old=>{requireValue(!old||old===fingerprint,'IDEMPOTENCY_CONFLICT');fresh=old===undefined;return fingerprint;}},
         {key:batchKey(batchId),change:old=>{
             if(!fresh)return old;
@@ -535,7 +539,7 @@ async function freeze(options:Options,board:string,target:BatchVerificationTarge
     const id='verify-'+digest([board,target,work.map(row=>[row.id,row.mergeOperationId]),at,trigger]);
     const batch={...target,id,projectId:work[0].projectId,createdAt:at,work,items:work.map(row=>({id:row.id,title:row.title}))};
     try {
-        await options.journal.updateMany([
+        await writeVerification(options.journal,[
             {key:key(board),change:value=>{const index=value as BoardIndex;requireValue(!index.open,'BATCH_VERIFICATION_BUSY');return {...index,open:id,history:[id,...index.history]};}},
             {key:batchKey(id),change:old=>old??batch},
             ...work.map(row=>({key:entryKey(row.id),change:(value:unknown)=>{const current=value as BatchVerificationWork;
@@ -616,7 +620,7 @@ async function finish(options:Options,board:string,batch:FrozenBatch,receipt:{re
         evidence:result?.evidence??(outcome==='manual'?code:undefined),
         ...(result?.cases?.length?{cases:result.cases}:{})}));
     const passed=new Set<string>();
-    await options.journal.updateMany([
+    await writeVerification(options.journal,[
         {key:batchKey(batch.id),change:old=>(old as FrozenBatch)?.completedAt?old:{...batch,items,completedAt,code:receipt.code}},
         ...outcomes.map(({row,result,code,outcome})=>({key:entryKey(row.id),change:(old:unknown)=>{
             const current=old as BatchVerificationWork;
@@ -669,7 +673,7 @@ async function acknowledgeBatchComments(journal:KanbanAutomationJournal,board:st
     const stamp=(value:FrozenBatch)=>digest(value.items.map(item=>[item.waiver?.operationId,item.cases?.map(row=>row.waiver?.operationId)]));
     const published=stamp(batch);
     let unchanged=false;
-    await journal.updateMany([
+    await writeVerification(journal,[
         {key:batchKey(batch.id),change:old=>{
             unchanged=!!old&&stamp(old as FrozenBatch)===published;
             return old;
@@ -757,7 +761,7 @@ const repairSignalId=(row:BatchVerificationWork)=>'verification-repair-'+digest(
 
 async function patch(options:Options,row:BatchVerificationWork,update:Partial<BatchVerificationWork>) {
     let changed=false;
-    await options.journal.updateMany([
+    await writeVerification(options.journal,[
         {key:entryKey(row.id),change:value=>{
             const old=value as BatchVerificationWork|undefined;
             changed=old?.mergeOperationId===row.mergeOperationId&&old.state===row.state;
@@ -767,21 +771,10 @@ async function patch(options:Options,row:BatchVerificationWork,update:Partial<Ba
     ]);
 }
 
-function publicEntry({instructions:_instructions,project:_project,serviceId:_serviceId,finding:_finding,retryAt:_retry,mergedAt:_mergedAt,repairProposal:_repairProposal,repairCounts:_counts,repairTotal:_repairTotal,recheckable:_recheckable,...row}:BatchVerificationWork){return row;}
-function publicBatch({work,project:_project,...row}:FrozenBatch,sessions?:ReadonlyMap<string,string>):KanbanVerificationBatch {
-    const byId=new Map(work?.map(entry=>[entry.id,entry]));
-    return {...row,items:row.items.map(item=>{
-        const source=byId.get(item.id),sessionResource=sessions?.get(item.id)??source?.sessionResource;
-        if(!source&&!sessionResource)return item;
-        return {...item,...(source?{boardId:source.boardId,recordId:source.recordId,taskBoardId:source.taskBoardId,itemId:source.itemId}:{}),
-            ...(sessionResource?{sessionResource}:{})};
-    })};
-}
-
 async function projectRecords(journal:KanbanAutomationJournal,board:string,page:KanbanRecordPage):Promise<KanbanRecordPage> {
     const complete=page.items.filter(row=>row.progress?.state==='completed'),slotIds=await journal.getMany<string[]>(complete.map(row=>slotKey(board,row.id)));
     const ids=[...new Set(slotIds.flatMap(rows=>rows??[]))];
-    const rows=new Map((await journal.getMany<BatchVerificationWork>(ids.map(entryKey))).flatMap(row=>row?[[row.id,row]]:[]));
+    const rows=new Map((await entrySummaries(journal,ids)).map(row=>[row.id,row]));
     const projected=new Map(complete.map((row,index)=>[row.id,latestWork((slotIds[index]??[]).flatMap(id=>rows.get(id)??[]))]));
     return {...page,items:page.items.map(row=>{
         const work=projected.get(row.id);if(!work?.length||!row.progress)return row;
@@ -792,8 +785,8 @@ async function projectRecords(journal:KanbanAutomationJournal,board:string,page:
     })};
 }
 
-function latestWork(rows:BatchVerificationWork[]):BatchVerificationWork[]{
-    const byProject=new Map<string,BatchVerificationWork>();
+function latestWork<T extends EntrySummary>(rows:T[]):T[]{
+    const byProject=new Map<string,T>();
     for(const row of rows){
         const id=JSON.stringify([row.recordId,row.taskBoardId,row.itemId,row.projectId]);
         const previous=byProject.get(id);
@@ -803,11 +796,11 @@ function latestWork(rows:BatchVerificationWork[]):BatchVerificationWork[]{
     return [...byProject.values()];
 }
 
-function verificationStatus(rows:BatchVerificationWork[]):KanbanVerificationStatus[] {
+function verificationStatus(rows:EntrySummary[]):KanbanVerificationStatus[] {
     return rows.filter(row=>row.state!=='superseded').map(({boardId,projectId,batchId,state,code,waiver})=>({boardId,projectId,batchId,state,code,...(waiver?{waiver}:{})}));
 }
 
-function projectState(rows:BatchVerificationWork[]):'waiting-verification'|'needs-action'|undefined {
+function projectState(rows:EntrySummary[]):'waiting-verification'|'needs-action'|undefined {
     if(rows.some(row=>row.state==='manual'||row.state==='failed'))return 'needs-action';
     if(rows.some(row=>!terminal.has(row.state)))return 'waiting-verification';
 }
@@ -823,7 +816,7 @@ export function batchRepairIdentity(verificationId:string):{id:string;batchId:st
 }
 
 export async function authorizeBatchRepair(journal:KanbanAutomationJournal,input:{id:string;batchId:string;boardId:string;taskBoardId:string;recordId:string;itemId:string;projectId:string;proposalId:string}):Promise<void> {
-    await journal.updateMany([{key:key(input.boardId),change:value=>{
+    await writeVerification(journal,[{key:key(input.boardId),change:value=>{
         requireValue((value as BoardIndex|undefined)?.autoRepair,'BATCH_VERIFICATION_REPAIR_DISABLED');return value;
     }},{key:entryKey(input.id),change:value=>{
         const row=value as BatchVerificationWork|undefined;
@@ -837,10 +830,11 @@ export async function authorizeBatchRepair(journal:KanbanAutomationJournal,input
 }
 
 export async function settleBatchRepair(journal:KanbanAutomationJournal,id:string,proposalId:string):Promise<void> {
-    await journal.update<BatchVerificationWork>(entryKey(id),row=>{
+    await writeVerification(journal,[{key:entryKey(id),change:value=>{
+        const row=value as BatchVerificationWork|undefined;
         requireValue(row,'BATCH_VERIFICATION_REPAIR_UNAVAILABLE');
         if(row.repairProposal!==proposalId||row.state!=='failed'||!row.finding)return row;
         const repairAttempts=(row.repairAttempts??0)+1;
         return {...row,state:'repairing',repairAttempts,repairTotal:totalRepairs(row)+1,repairCounts:{...row.repairCounts,['finding:'+row.finding]:repairAttempts},updatedAt:Date.now()};
-    });
+    }}]);
 }

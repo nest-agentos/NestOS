@@ -461,3 +461,20 @@ it('escalates an unavailable repair session without retrying the original notifi
         state:'manual',code:'MANAGEMENT_SESSION_NOT_READY',
     });
 });
+
+it('reads committed display rows without loading execution instructions and frozen work',async()=>{
+    const f=await fixture();
+    await f.batch.register({...work('one'),instructions:'PRIVATE_TEST_BODY'});
+    const reads=vi.spyOn(f.journal,'getMany');
+    const before=await f.batch.capabilities.batchVerification('board');
+    expect(before.entries).toHaveLength(1);
+    expect(JSON.stringify(before)).not.toContain('PRIVATE_TEST_BODY');
+    expect(reads.mock.calls.flatMap(([keys])=>keys).some(k=>k.startsWith('verification-entry:'))).toBe(false);
+    await f.batch.scan();
+    reads.mockClear();
+    const after=await f.batch.capabilities.batchVerification('board');
+    expect(after.batches).toHaveLength(1);
+    expect(after.batches[0].items[0].outcome).toBe('passed');
+    expect(JSON.stringify(after)).not.toContain('PRIVATE_TEST_BODY');
+    expect(reads.mock.calls.flatMap(([keys])=>keys).some(k=>k.startsWith('verification-batch:'))).toBe(false);
+});
