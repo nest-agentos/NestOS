@@ -12,11 +12,20 @@ export function projectFileSource(project: ProjectFolder, remote?: ProjectServic
 export function projectWorkspaceAccess(project: ProjectFolder, remote?: ProjectService['remoteMounts'], requested: 'ro' | 'rw' = 'rw'): 'ro' | 'rw' {
     return requested === 'ro' || remote?.list(project.project.id).some(mount => mount.at === '/' && mount.access === 'ro') ? 'ro' : 'rw';
 }
-export function projectNavigation(folders: readonly SessionFolder[], remote?: ProjectService['remoteMounts']): ProjectFolder[] {
+export function projectNavigation(folders: readonly SessionFolder[], remote?: ProjectService['remoteMounts'],
+    resolveName?: (id: string) => string | undefined): ProjectFolder[] {
+    let names: Map<string,string> | undefined;
+    const serverName = (id: string) => {
+        if (!names) {
+            names = new Map();
+            for (const item of remote?.connections() ?? []) if (!names.has(item.id)) names.set(item.id, item.name);
+        }
+        return names.get(id);
+    };
     return folders.filter((folder): folder is ProjectFolder => !!folder.project).map(folder => {
         const connection = remote?.list(folder.project.id).find(mount => mount.at === '/')?.connectionId;
-        const server = remote?.connections().find(item => item.id === connection);
-        return { ...folder, displayName: server ? `${server.name}:${folder.name}` : folder.name };
+        const name = connection ? (resolveName ?? serverName)(connection) : undefined;
+        return { ...folder, displayName: name === undefined ? folder.name : `${name}:${folder.name}` };
     });
 }
 /** Attached directories expose navigation only through a registered owning grant. */

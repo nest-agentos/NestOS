@@ -91,3 +91,15 @@ it.each([
         }));
     } finally { await f.close(); }
 });
+
+it('reads saved mount metadata without rebuilding every managed connection and still returns isolated grants', async () => {
+    const f = await fixture();
+    try {
+        const all = vi.spyOn(f.remote, 'connections');
+        const grant = f.remote.list('project')[0];
+        grant.endpoint = 'https://changed.invalid';
+        expect(f.remote.list('project')[0].endpoint).toBe(connection.endpoint);
+        expect(f.remote.connectionName(connection.id)).toBe(connection.name);
+        expect(all).not.toHaveBeenCalled();
+    } finally { await f.close(); }
+});

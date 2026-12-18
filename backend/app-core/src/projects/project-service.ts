@@ -1,6 +1,6 @@
 import {chooseSystemPath} from './system-path-opening';
 import {CellsProjectDraftStore} from './drafts/cells-store';
-import {navigationFolders, RETIRED_PROJECT_PREFIX} from './navigation-folders';
+import {navigationFolders, ProjectFolderIndex, RETIRED_PROJECT_PREFIX} from './navigation-folders';
 import {LEGACY_LOCAL_PROJECT_NAMES} from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
 import {ProjectEnvironmentStore} from './project-environment';
@@ -94,6 +94,7 @@ export class ProjectService {
     private readonly projectRepository: ProjectRepository;
     constructor(private readonly root: IFileSystem, private readonly repository: ISessionRepository,
         private readonly directories: DirectoryMountService, private readonly files: SessionFilesService, initializeDraftExecution?: (sessionId: string) => Promise<void>) {
+        this.index = new ProjectFolderIndex(repository);
         this.sessions = new ProjectSessions(repository, folders => this.navigationFolders(folders));
         this.favorites = new ProjectFavorites(new SeqProjectFavoriteStore(root), async projectId => {
             const [sessions, folders] = await Promise.all([(repository.listSummaries?.() ?? repository.list()), repository.listFolders()]);
@@ -195,7 +196,10 @@ export class ProjectService {
     /** When the caller already read the folder catalog, reuse it instead of re-reading. */
     async list(folders?: readonly SessionFolder[]): Promise<ProjectFolder[]> {
         const [navigation, projects] = await Promise.all([folders ?? this.repository.listFolders(), this.projectRepository.list()]);
-        return projects.map(project => this.projectFolder(project, navigation))
+        const byId = new Map<string,SessionFolder>();
+        for (const folder of navigation) if (folder.project && !byId.has(folder.project.id)) byId.set(folder.project.id, folder);
+        const roots = projects.map(project => this.projectFolder(project, byId.get(project.id)));
+        return projectNavigation(roots, this.remoteMounts)
             .filter(project => this.remoteMounts?.projectVisible?.(project.project.id) !== false
                 && (project.project.id !== SUPERADMIN_PROJECT_ID || this.canViewManagementProject?.()));
     }
@@ -203,18 +207,17 @@ export class ProjectService {
         return (await this.projectRepository.list()).filter(project => this.remoteMounts?.projectVisible?.(project.id) !== false)
             .map(({id,name,kind}) => ({id,name,remote:kind === 'remote'}));
     }
-    private projectFolder(project: StoredProject, folders: readonly SessionFolder[]): ProjectFolder {
-        const cached = folders.find(folder => folder.project?.id === project.id);
+    private projectFolder(project: StoredProject, cached?: SessionFolder): ProjectFolder {
         const path = `${cached?.parentPath ?? ''}/${project.navigationName ?? project.name}`;
-        const connection = this.remoteMounts?.list(project.id).find(mount => mount.at === '/')?.connectionId;
-        const server = this.remoteMounts?.connections().find(item => item.id === connection);
         const name = path === SUPERADMIN_PROJECT_PATH ? t('superadmin.title') : project.name;
-        return { protected: project.id === this.personalProject.id || path === SUPERADMIN_PROJECT_PATH, path, name,displayName:server ? `${server.name}:${name}` : name, parentPath: cached?.parentPath ?? null, updatedAt: project.createdAt,
+        return { protected: project.id === this.personalProject.id || path === SUPERADMIN_PROJECT_PATH, path, name, displayName:name, parentPath: cached?.parentPath ?? null, updatedAt: project.createdAt,
             project: { id: path === SUPERADMIN_PROJECT_PATH ? SUPERADMIN_PROJECT_ID : project.id, directory: project.directory, source: { kind: project.kind } } };
     }
     navigationFromIndex = false;
     listNavigation(folders: readonly SessionFolder[]): ProjectFolder[] {
-        return projectNavigation(folders, this.remoteMounts).flatMap(project => {
+        const remote = this.remoteMounts;
+        const name = folders.length === 1 ? remote?.connectionName?.bind(remote) : undefined;
+        return projectNavigation(folders, remote, name).flatMap(project => {
             if (this.remoteMounts?.projectVisible?.(project.project.id) === false) return [];
             if (project.path !== SUPERADMIN_PROJECT_PATH) return [{...project, protected: project.project.id === this.personalProject.id}];
             return this.canViewManagementProject?.() ? [{...project, name: t('superadmin.title'), displayName: t('superadmin.title'), protected: true, project: {...project.project, id: SUPERADMIN_PROJECT_ID}}] : [];
@@ -241,8 +244,8 @@ export class ProjectService {
         const storedProjects = await this.projectRepository.list();
         let folders = await this.repository.listFolders();
         for (const stored of storedProjects) {
-            const project = this.projectFolder(stored, folders);
             const cached = folders.find(folder => folder.project?.id === stored.id);
+            const project = this.projectFolder(stored, cached);
             if (!cached) {
                 const slot = folders.find(folder => folder.path === project.path);
                 const identity = {...project.project, id: stored.id};
@@ -292,21 +295,28 @@ export class ProjectService {
         return project;
     }
     private readonly folderReads = new Map<string | null | undefined, Promise<FolderResolution>>();
+    private readonly index: ProjectFolderIndex;
     async forFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<ProjectFolder | undefined> {
         return (await this.resolveFolder(path, folders)).project;
     }
     private resolveFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<FolderResolution> {
+        if (this.navigationFromIndex) return this.indexedFolder(path, folders);
         if (folders) return this.lookupFolder(path, folders);
         const current = this.folderReads.get(path); if (current) return current;
         const work = this.lookupFolder(path); this.folderReads.set(path, work);
         void work.finally(() => {if (this.folderReads.get(path) === work) this.folderReads.delete(path);}).catch(() => {});
         return work;
     }
+    private async indexedFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<FolderResolution> {
+        if (!path) return {};
+        const candidates = await this.index.candidates(path, folders);
+        // An index can omit conflicting roots. Never present it as a complete catalog for authorization.
+        const project = this.listNavigation(candidates)[0];
+        return {project: project && structuredClone(project)};
+    }
     private async lookupFolder(path: string | null | undefined, folders?: readonly SessionFolder[]): Promise<FolderResolution> {
-        // A navigation index may omit conflicting roots. Only the full catalog can serve the access check.
-        const catalog = this.navigationFromIndex ? undefined : await this.list(folders);
-        const projects = catalog ?? this.listNavigation(folders ?? await this.repository.listFolders());
-        const project = projects.filter(folder => path === folder.path || path?.startsWith(folder.path + '/'))
+        const catalog = await this.list(folders);
+        const project = catalog.filter(folder => path === folder.path || path?.startsWith(folder.path + '/'))
             .sort((a, b) => b.path.length - a.path.length)[0];
         return {project, catalog};
     }
@@ -339,7 +349,7 @@ export class ProjectService {
         const work = this.localCreation.catch(() => {}).then(async () => {
             const folders = await this.repository.listFolders();
             const stored = (await this.projectRepository.list()).find(project => project.navigationName === SUPERADMIN_PROJECT_PATH.slice(1));
-            const current = stored && this.projectFolder(stored, folders);
+            const current = stored && this.projectFolder(stored, folders.find(folder => folder.project?.id === stored.id));
             return current ?? this.createLocal('nestos-superadmin', null, undefined, undefined, true);
         });
         this.localCreation = work;

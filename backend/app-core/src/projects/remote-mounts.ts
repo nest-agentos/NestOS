@@ -100,6 +100,7 @@ export class ProjectRemoteMountService {
     projectSummaries?: () => Promise<Array<{id: string; name: string; remote?: boolean}>>;
     rootValidator?: (projectId: string, mount: ProjectRemoteMount) => Promise<void>;
     private catalog: Catalog = { version: 1, revision: 0, projects: {} };
+    private savedIndex?: {catalog: Catalog; ids: Map<string, RemoteFileSystemConfig>; endpoints: Map<string, RemoteFileSystemConfig>};
     private readonly views = new Map<string, Set<FileSystemSourceOwner>>();
     private readonly sources = new Map<string, Promise<FileSystemSourceOwner>>();
     private readonly missing = new Map<string, Promise<FileSystemSourceOwner>>();
@@ -226,9 +227,20 @@ export class ProjectRemoteMountService {
         const mount = this.catalog.projects[projectId]?.find(item => item.at === '/');
         return !mount || this.mountServerAllowed(mount);
     }
+    /** The catalog is replaced on every change. Managed grants still require live visibility checks. */
+    private savedConnections() {
+        if (this.savedIndex?.catalog === this.catalog) return this.savedIndex;
+        const ids = new Map<string, RemoteFileSystemConfig>(), endpoints = new Map<string, RemoteFileSystemConfig>();
+        for (const connection of this.catalog.connections ?? []) {
+            if (!ids.has(connection.id)) ids.set(connection.id, connection);
+            if (!endpoints.has(connection.endpoint)) endpoints.set(connection.endpoint, connection);
+        }
+        return this.savedIndex = {catalog:this.catalog, ids, endpoints};
+    }
     private mountServerAllowed(mount: ProjectRemoteMount): boolean {
         if (mount.protocol === 'webdav' || !this.managedCellsAccess?.allowsServer) return true;
-        const connection = this.catalog.connections?.find(item => mount.connectionId ? item.id === mount.connectionId : item.endpoint === mount.endpoint);
+        const saved = this.savedConnections();
+        const connection = mount.connectionId ? saved.ids.get(mount.connectionId) : saved.endpoints.get(mount.endpoint);
         return this.serverAllowed(mount.serverId) && this.serverAllowed(connection?.serverId);
     }
     private serverAllowed(serverId?: string): boolean {
@@ -255,7 +267,8 @@ export class ProjectRemoteMountService {
         const managedRoot = mounts.find(mount => mount.at === '/' && mount.managed === 'active' && mount.harnessProfileIds?.length);
         return structuredClone(mounts.map(mount => {
             if (mount.managed && managedRoot) return {...mount, connectionId: managedRoot.managedIdentity};
-            const connection = mount.connectionId && this.connections().find(item => item.id === mount.connectionId);
+            const connection = mount.connectionId && (this.savedConnections().ids.get(mount.connectionId)
+                ?? this.connections().find(item => item.id === mount.connectionId));
             if (connection) return { ...mount, ...(connection.protocol==='webdav'?{anonymous:connection.anonymous,authorization:undefined}:{}),
                 protocol:connection.protocol, endpoint:connection.endpoint, username:connection.username, credentialRef:connection.credentialRef,serverId:connection.serverId };
             return mount.connectionId ? { ...mount, endpoint:'',credentialRef:'' } : mount;
@@ -309,7 +322,7 @@ export class ProjectRemoteMountService {
                 :mount.at!=='/'&&!mount.serverProjectId?'directory' as const:null}));
     }
     connectionName(id: string): string | undefined {
-        return this.connections().find(connection => connection.id === id)?.name;
+        return this.savedConnections().ids.get(id)?.name ?? this.connections().find(connection => connection.id === id)?.name;
     }
     connectionDiagnostic(id: string): CellsConnectionDiagnostic {
         const configured = this.connections().map(connection => ({id: connection.id, name: connection.name, reason: 'ready' as const}));
