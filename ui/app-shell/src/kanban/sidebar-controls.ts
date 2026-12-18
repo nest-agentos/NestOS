@@ -1,4 +1,4 @@
-import {KanbanBoardSettings} from '@nestos/app-settings/board-settings';
+import type {KanbanBoardSettings} from '@nestos/app-settings/board-settings';
 import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, randomUUID, t} from '@nestos/common';
 import type {KanbanBoardSummary, KanbanClient, KanbanCommand} from '@nestos/kanban/contracts';
 
@@ -41,14 +41,20 @@ export class KanbanSidebarControls {
         const buttons = this.actions(boards, scope, state);
         this.bindState(boards, scope, state, badge, buttons);
         section.append(sectionHead, buttons, state);
-        const settings=this.settings??=new KanbanBoardSettings(this.service,this.changed,()=>this.closeSettings(),busy=>{this.busy=busy;this.dialog?.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('header button,[data-settings-scope]').forEach(input=>{input.disabled=busy;});this.render?.(this.boards);});
-        const updateSettings=()=>{void settings.select(scope.value==='*'?undefined:scope.value);};scope.addEventListener('change',updateSettings);updateSettings();
-        dialog.append(header, scopeRow, section, settings.element); document.body.append(dialog); this.dialog = dialog;
+        dialog.append(header, scopeRow, section); document.body.append(dialog); this.dialog = dialog;
         const origin = document.activeElement;
         dialog.addEventListener('cancel', event => {if (this.busy) event.preventDefault();});
-        this.releaseDialog=()=>{if(this.dialog!==dialog)return;settings.element.remove();dialog.remove();this.dialog=undefined;this.render=undefined;this.releaseDialog=undefined;if(origin instanceof HTMLElement&&origin.isConnected)origin.focus();};
+        this.releaseDialog=()=>{if(this.dialog!==dialog)return;this.settings?.element.remove();dialog.remove();this.dialog=undefined;this.render=undefined;this.releaseDialog=undefined;if(origin instanceof HTMLElement&&origin.isConnected)origin.focus();};
         dialog.addEventListener('close',this.releaseDialog,{once:true});
         dialog.showModal();
+        void this.attachSettings(dialog,scope).catch(error=>{if(this.dialog===dialog)this.report(error);});
+    }
+    private async attachSettings(dialog:HTMLDialogElement,scope:HTMLSelectElement){
+        const {KanbanBoardSettings}=await import('@nestos/app-settings/board-settings');
+        if(this.closed||this.dialog!==dialog)return;
+        const settings=this.settings??=new KanbanBoardSettings(this.service,this.changed,()=>this.closeSettings(),busy=>{this.busy=busy;this.dialog?.querySelectorAll<HTMLSelectElement|HTMLButtonElement>('header button,[data-settings-scope]').forEach(input=>{input.disabled=busy;});this.render?.(this.boards);});
+        const updateSettings=()=>{void settings.select(scope.value==='*'?undefined:scope.value);};scope.addEventListener('change',updateSettings);updateSettings();
+        dialog.append(settings.element);
     }
     private closeSettings():void {this.dialog?.close();this.releaseDialog?.();}
     private actions(boards: KanbanBoardSummary[], scope: HTMLSelectElement, state: HTMLElement): HTMLElement {

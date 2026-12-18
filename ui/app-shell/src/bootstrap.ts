@@ -64,7 +64,7 @@ import { installMobileViewport } from './navigation/mobile-viewport';
 import { installMobileShellState } from './navigation/mobile-shell-state';
 
 import { AppOptions, AppHandle, WorkspaceConfig } from './types';
-import {createDocumentChatFactory} from './browser/document-chat';
+
 import { lazyMdxEditorFactory as baseEditorFactory } from './browser/lazy-mdx';
 import { FILE_REGISTRY, EditorTypeKey } from './config/file-registry';
 import { themeService, ThemeMode } from './ThemeService';
@@ -81,6 +81,15 @@ function resourceTarget(path: string): ReturnType<typeof resolveBrowserTarget> |
         return resolveBrowserTarget(parseSessionRoute(path).path);
     } catch {return undefined;}
 }
+
+type DocumentChatFactory=typeof import('./browser/document-chat').createDocumentChatFactory;
+const createDocumentChatFactory:DocumentChatFactory=(...args)=>{
+    let create:ReturnType<DocumentChatFactory>|undefined;
+    return async (container,options)=>{
+        create??=(await import('./browser/document-chat')).createDocumentChatFactory(...args);
+        return create(container,options);
+    };
+};
 
 export async function initApp(options: AppOptions): Promise<AppHandle> {
     let diagnostics = false;

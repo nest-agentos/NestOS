@@ -1,4 +1,4 @@
-import {mountSwarmPanel} from './swarm';
+import {createModuleLogger,t} from '@nestos/common';
 import '@nestos/kanban-ui/style.css';
 import '../styles/kanban-theme.css';
 import {folderBrowserPath} from '@nestos/app-contracts';
@@ -37,7 +37,19 @@ export function createPage(host: PageHost) {
             await openChat(roomChainPath(project.project.id));
         }:undefined,
         mountGoalTool:async (...args)=>(await import('./goal-tools')).mountGoalTool(host,...args),
-        mountTaskPanel:(el,id,item)=>mountSwarmPanel(host,el,id,item),
+        mountTaskPanel:(el,id,item)=>{
+            const load=()=>void import('./swarm').then(({mountSwarmPanel})=>{
+                if(el.isConnected)mountSwarmPanel(host,el,id,item);
+            }).catch(()=>{
+                createModuleLogger('kanban').warn('Task panel unavailable',{stage:'panel.load',code:'TASK_PANEL_LOAD_FAILED'});
+                if(!el.isConnected)return;
+                const retry=document.createElement('button');
+                retry.type='button';retry.textContent=t('application.retry');
+                retry.onclick=()=>{retry.remove();load();};
+                el.hidden=false;el.append(retry);
+            });
+            load();
+        },
         referenceLink: kanbanReferenceLink(services.projects),
         openVerificationSession: async (title, inputText) => {
             const local = (await services.projects.list()).find(project => project.protected && project.project.id !== 'root');
