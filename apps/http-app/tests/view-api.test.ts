@@ -1102,6 +1102,31 @@ it('sends one query for a node batch or a sorted authorized directory page', asy
     expect(queries).toEqual([['getNodes'], ['getChildrenPage'], ['readDirectoryWindow'], ['readDirectoryWindow']]);
 });
 
+it('joins toolbox file and configuration events with a single bootstrap and replays pre-stream updates', async () => {
+    const setup = await client('toolbox-events-setup');
+    const requests: string[] = [], url = server.origin + '/api/application', clientId = 'toolbox-events';
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST') requests.push(JSON.parse(String(init.body)).kind);
+        return auth.fetcher(input, init);
+    };
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher,
+        startup: {read: {eventBaseline: true}, workspaceRoot: 'toolbox', observeToolbox: true}});
+    const peer = new HttpViewClient(clientId, url, fetcher); clients.push(peer);
+    const {initialWorkspace: workspace} = await peer.start({prepared, deferEvents: true});
+    if (workspace?.kind !== 'toolbox' || !workspace.observed) throw new Error('Missing observed toolbox');
+    const {toolbox} = workspace, file = vi.fn(), configuration = vi.fn();
+    const stop = toolbox.files.on('node:created', file), unsubscribe = toolbox.resources.subscribe(configuration);
+    const other = toolbox.resources.subscribe(vi.fn());
+    const files = await setup.services.vfs.openFileSystem('/home/admin/agents');
+    await files.driver.createFile({name: 'observed.md', parentPath: '/', content: ''});
+    await setup.services.agentService.saveAgent({id: 'observed-agent', name: 'Observer', type: 'agent', config: {}});
+    await peer.startDeferredEvents();
+    await vi.waitFor(() => {expect(file).toHaveBeenCalled(); expect(configuration).toHaveBeenCalled();});
+    expect(requests).toEqual(['bootstrap']);
+    stop(); unsubscribe(); other();
+    await toolbox.dispose();
+});
+
 it.each(['private', 'entertainment', 'toolbox'] as const)('prepares only the authorized %s root in the opening request', async workspaceRoot => {
     const requests: string[] = [], url = server.origin + '/api/application', clientId = 'root-' + workspaceRoot;
     const fetcher: typeof fetch = async (input, init) => {
@@ -1150,7 +1175,53 @@ it('prepares only authorized metadata for the requested physical file without it
     expect(JSON.stringify(auditEvents)).not.toContain(privateDocumentValue);
 });
 
+async function openText(fileWorkspace: 'notes' | 'private', filePath: string) {
+    const url = server.origin + '/api/application', clientId = 'file-text-' + fileWorkspace;
+    const requests: string[] = [], writes: string[] = [];
+    const fetcher: typeof fetch = async (input, init) => {
+        if (init?.method === 'POST') requests.push(String(input).includes('/files?') ? 'file' : JSON.parse(String(init.body)).kind);
+        const response = await auth.fetcher(input, init);
+        if (requests.length === 1) expect(response.headers.get('Cache-Control')).toBe('no-store');
+        return response;
+    };
+    const snapshots = new SnapshotCache({read: () => null, write: text => writes.push(text)});
+    const prepared = new PreparedHttpBootstrap({url, clientId, fetcher, snapshots,
+        startup: {read: {}, fileWorkspace, filePath, observeFiles: true, fileText: true}});
+    const peer = new HttpViewClient(clientId, url, fetcher); clients.push(peer);
+    const {initialWorkspace: view} = await peer.start({prepared, deferEvents: true});
+    if (!view || !('files' in view)) throw new Error('Expected file scope');
+    const {withInitialFile} = await import('../../../ui/app-shell/src/browser/initial-directory');
+    const {fs} = withInitialFile(view.files, filePath, view.metadata);
+    return {requests, writes, prepared, fs, clientId, url};
+}
+
+it.each(['notes', 'private'] as const)('opens %s text once with its write validator outside every snapshot cache', async kind => {
+    const setup = await client('text-setup'), source = await setup.services.vfs.openFileSystem(workspaceRoot(kind));
+    const content = '\uFEFF' + privateDocumentValue + '资料\r\n'.repeat(250);
+    const file = await source.driver.createFile({name: kind === 'private' ? 'one.private' : 'one.mind', parentPath: '/', content});
+    const {requests, writes, prepared, fs, clientId, url} = await openText(kind, file.path);
+    expect(await fs.driver.getNode(file.path)).toMatchObject({type: 'file'});
+    let revision: string | undefined;
+    const bytes = await fs.driver.readContent(file.path, {encoding:'binary', onRevision: value => {revision = value;}});
+    expect(requests).toEqual(['bootstrap']);
+    expect(new Uint8Array(bytes)).toEqual(new TextEncoder().encode(content));
+    expect(revision).toBeTruthy();
+    expect(JSON.stringify(await prepared.packet)).not.toContain(privateDocumentValue);
+    expect(writes.join('')).not.toContain(privateDocumentValue);
+    const fallback = await auth.fetcher(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({kind: 'bootstrap-data', version: RPC_VERSION, clientId})});
+    expect(fallback.ok).toBe(true);
+    expect(await fallback.text()).not.toContain(privateDocumentValue);
+    expect(JSON.stringify(auditEvents)).not.toContain(privateDocumentValue);
+    await source.driver.writeContent(file.path, 'changed');
+    await expect(fs.driver.writeContent(file.path, new TextEncoder().encode('local').buffer, {ifRevision: revision}))
+        .rejects.toMatchObject({code: 'ECONFLICT'});
+    expect(new TextDecoder().decode(await fs.driver.readContent(file.path, {encoding: 'binary', onRevision: vi.fn()}))).toBe('changed');
+});
+
 it.each([{workspaceRoot: '/etc'}, {notesRoot: true, workspaceRoot: 'private'}, {fileWorkspace: '/etc'},
+    {fileWorkspace: 'notes', fileText: true, filePath: '/one.md'},
+    {fileWorkspace: 'entertainment', filePath: '/one.md', fileText: true, observeFiles: true},
     {fileWorkspace: 'private', filePath: '/../notes'}, {filePath: '/notes'}, {workspaceRoot: 'toolbox', observeFiles: true},
     {fileWorkspace: 'private', notesRoot: true}])('rejects arbitrary and conflicting startup roots', async selection => {
     const url = server.origin + '/api/application', clientId = 'invalid-root';

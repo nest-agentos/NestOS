@@ -20,7 +20,7 @@ export type * from './ports/task-view';
 export type * from './ports/navigation';
 export type * from './ports/open-view';
 
-export type { HostedApplicationClient, HostedStartupRead } from './ports/hosted-application';
+export type { HostedApplicationClient, HostedStartupRead, HostedFileText, HostedFileMetadata } from './ports/hosted-application';
 
 export type * from './ports/flow-installation';
 

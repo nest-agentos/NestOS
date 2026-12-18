@@ -36,10 +36,14 @@ export class ToolboxInventory {
     constructor(private readonly servers: () => Promise<MCPServer[]>, private readonly catalog: Catalog, private readonly models?: IConnectionService, private readonly prompts?: () => Promise<SystemPromptDefinition[]>, private readonly harnesses?: () => Promise<RemoteHarnessAgent[]>, private readonly projectHealth?: (id: string) => Promise<{total: number; offline: number; unknown: number; degraded: number}>, private readonly cells?: () => ToolboxCellEntry[]) {}
     async init(): Promise<void> {
         try {
-            for (const kind of ['remoteAgents', 'cells', 'mcp', 'tools', 'providers', 'connections', 'prompts'] as const) this.owners[kind] = await createFileSystemSource({
-                backend: this.backends[kind], viewId: 'toolbox:' + kind, access: 'ro' });
+            await this.mountSources();
             await this.refresh();
         } catch (error) { await this.dispose(); throw error; }
+    }
+    /** A scoped host can install observers between mounting and reading the catalog. */
+    async mountSources(): Promise<void> {
+        for (const kind of ['remoteAgents', 'cells', 'mcp', 'tools', 'providers', 'connections', 'prompts'] as const)
+            this.owners[kind] = await createFileSystemSource({backend: this.backends[kind], viewId: 'toolbox:' + kind, access: 'ro'});
     }
     get sources() { return { cells: this.owners.cells!.fs, prompts: this.owners.prompts!.fs, mcp: this.owners.mcp!.fs, tools: this.owners.tools!.fs, providers: this.owners.providers!.fs, connections: this.owners.connections!.fs }; }
 

@@ -34,10 +34,10 @@ export function shareFileObservers(proxy: ProxyObservers): void {
     proxy.onAny = group.onAny; proxy.on = group.on;
 }
 /** The first local group adopts one authorized registration. Later groups use the live port. */
-export function prepareFileObserver(proxy: object, subscribe: Subscribe): void {
+export function prepareFileObserver(proxy: object, subscribe: Subscribe, lifetime: 'group' | 'view' = 'group'): void {
     if (!groups.has(proxy)) throw new Error('FILE_OBSERVER_UNAVAILABLE');
     prepared.set(proxy, listener => {
-        prepared.delete(proxy);
+        if (lifetime === 'group') prepared.delete(proxy);
         return subscribe(listener);
     });
 }

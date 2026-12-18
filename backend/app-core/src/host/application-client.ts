@@ -25,14 +25,11 @@ import {DocumentChatFileView} from '../document-chat/file';
 import {documentChatBacklinks} from '../document-chat/backlinks';
 import {submitSession, prepareSessionBranch} from '../session/submit-session';
 import { navigationView, warmNavigation } from './navigation-view';
-import { createNestosProviderTemplates } from '@nestos/kernel-adapters/llm/presets';
-import { createFileSystemView, FSError } from '@nestos/vfs-core';
-import { createToolboxFiles } from '../configuration/toolbox-files';
+import { FSError } from '@nestos/vfs-core';
 import { withConfigurationImport } from '../configuration/configuration-import';
 import { SettingsService } from '../settings/SettingsService';
 import { OcrService } from '../configuration/ocr-service';
 import { NestosInitialFiles } from '../presets/initial-files';
-import { createNestosFlowDrawers } from '../presets/flow-library';
 import { PrivilegedCommandService } from '../kernel/privileged-command-service';
 import {configuredToolCatalog} from '../kernel/tool-commands';
 import { createSessionSkillControls } from '@nestos/kernel-adapters';
@@ -45,10 +42,7 @@ import { exportRemoteSession } from '../session/remote-session-export';
 import { resolveProjectFavorite } from '../projects/favorites/routes';
 import { manageRemoteSession, manageRemoteSessions } from '../session/remote-session-management';
 import { unmountRemoteProject } from '../projects/unmount-project';
-import { ToolboxInventory } from '../configuration/toolbox-catalog';
 import { SkillsEngine } from '../configuration/skills-files';
-import { ToolboxResources } from '../configuration/toolbox-resources';
-import { listRemoteHarnessAgents } from '../projects/remote-agent-catalog';
 import { conversationBranches } from '@nestos/cells-driver';
 import { prepareWorkbenchView } from './workbench-view';
 import { openSessionView } from './session-view';
@@ -57,6 +51,7 @@ import { observeConnections } from './connection-observation';
 import { listPinnedWindows, readUiDocuments, setPinnedWindow, writeUiDocuments } from './ui-documents';
 import {changeDiscussionGroup, discussionGroups} from '../rooms/discussion-groups';
 import { ViewScope } from './view-scope';
+import { bindToolboxView } from './toolbox-view';
 import {ResourceWorkbench} from './conversation-workbench';
 import { taskDetails, taskEvents, sessionTasks } from './task-view';
 import { createSessionDraft } from '../session/create-session-draft';
@@ -68,7 +63,7 @@ import {managementSessionViews} from './management-session-view';
 import {managedAgentConfiguration, managedAgentFiles} from './managed-agent-access';
 import {readSessionExecution} from './session-execution-view';
 import {authorizeManagementManifestRead, authorizeManagementSessionRead, protectManagementLifecycle, protectManagementRepository} from '../superadmin/session-access';
-import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, LocalBackendOptions, RuntimeServiceProject, ToolboxView } from '@nestos/app-contracts/services';
+import type { ApplicationClient, ApplicationBackend, LocalApplicationServices, LocalBackendOptions, RuntimeServiceProject } from '@nestos/app-contracts/services';
 
 export interface ApplicationViewOptions extends LocalBackendOptions { preload?: boolean; configurationReadonly?: boolean; allowsSwarms?: () => boolean; diagnosticProjects?:readonly RuntimeServiceProject[] }
 /** Bind construction dependencies once, inside the host rather than across the UI port. */
@@ -245,7 +240,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         },
         projectSessions: async () => projects?.sessions ?? new ProjectSessions(repository),
         skillsFiles: () => scope.own(new SkillsEngine(agentService)),
-        toolboxView: () => toolboxView(services, scope),
+        toolboxView: bindToolboxView(services, scope),
         archiveExporter: async () => new WorkbenchArchiveExporter(projects, repository),
         archiveImporter: async () => new WorkbenchArchiveImporter(projects, await lifecycle(), repository),
         exportSession: id => exportSessionBundle(repository, id, canReadManifest),
@@ -283,36 +278,6 @@ function isMissingSession(error: unknown): boolean {
         visited.add(error); error = error.cause;
     }
     return false;
-}
-async function toolboxView(services: LocalApplicationServices, scope: ViewScope): Promise<ToolboxView> {
-    const { agentService, kernel, vfs, projects } = services;
-    const inventory = new ToolboxInventory(() => agentService.getMCPServers(), kernel.toolCatalog, agentService,
-        () => agentService.listSystemPrompts(), () => listRemoteHarnessAgents(projects?.remoteMounts), async () => ({total: 0, offline: 0, degraded: 0, unknown: 0}),
-        () => projects?.remoteMounts?.connections().map(node => ({
-            id: node.id, name: node.name, endpoint: node.endpoint,
-            status: projects.remoteMounts!.connectionStatus(node.id),
-            enabled: node.enabled !== false,
-            principal: node.authorization?.principalId ?? node.username,
-            serverId: node.serverId,
-        })) ?? []);
-    const resources = new ViewScope(); await resources.own(inventory);
-    try {
-        await inventory.init();
-        const agents = await resources.own(createFileSystemView({ viewId: 'toolbox:agents', mounts: [
-            { mountId: 'local', at: '/', fs: await vfs.openFileSystem('/home/admin/agents'), access: 'rw' },
-            { mountId: 'remote', at: '/@remote', fs: inventory.remoteAgentSource, access: 'ro' }] }));
-        const skills = await resources.own(new SkillsEngine(agentService));
-        const toolbox = new ToolboxResources({ ...inventory.sources, agents, skills, flows: services.flowEngine.engine },
-            agentService, services.commandBus, await vfs.openFileSystem('/etc'), inventory, createNestosFlowDrawers(), createNestosProviderTemplates(), {toolPackages: services.toolPackages, flowInstallations: services.flowInstallations},
-            listener => {
-                const remote = projects?.remoteMounts?.onChange(listener), policy = agentProjectScopes(vfs, projects).subscribe(listener);
-                return () => {remote?.(); policy();};
-            },
-            (id, projectId) => agentProjectScopes(vfs, projects).save(id, {kind: 'selected', projectIds: [projectId]}));
-        const files = await resources.own(createToolboxFiles(toolbox.sources));
-        const initial = await toolbox.navigation(false);
-        return scope.own({ inventory, resources: toolbox, files, initial, dispose: () => resources.close() });
-    } catch (error) { await resources.close(); throw error; }
 }
 async function conversationFamily(services: LocalApplicationServices, folder: string, profile: string, session: string,
     options?: import('@nestos/vfs-core').OperationOptions) {

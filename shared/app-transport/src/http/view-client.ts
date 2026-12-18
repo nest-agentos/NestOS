@@ -4,7 +4,8 @@ import {BusError} from '@nestos/appbus/core';
 import type {ApplicationViewEvent, OpenViewRequest} from '@nestos/app-contracts/services';
 import {SnapshotCache, type CachedReply} from './snapshot-cache';
 import {ApplicationObservation} from './application-observation';
-import type { HostedApplicationClient } from '@nestos/app-contracts/services';
+import {observeInitialToolbox} from './toolbox-observation';
+import type { HostedApplicationClient, HostedFileText } from '@nestos/app-contracts/services';
 import { FSError } from '@nestos/vfs-core/protocol';
 import { RpcPeer } from '../application/peer';
 import type { Reply, CallbackRequest, Call, WireValue } from '../rpc/protocol';
@@ -18,6 +19,22 @@ import {PreparedUpdateReader} from './prepared-update-reader';
 import type {PreparedHttpBootstrap} from './startup';
 
 type OrderedNotifications = {calls?: Call[]; viewEvents?: ApplicationViewEvent[]};
+
+function consumeInitialText(packet: Reply & {fileText?: HostedFileText}, prepared?: PreparedHttpBootstrap) {
+    const value = packet.fileText, target = prepared?.options.startup;
+    if (!value) return;
+    delete packet.fileText;
+    if (target?.fileText && value.kind === target.fileWorkspace && value.path === target.filePath
+        && typeof value.text === 'string' && typeof value.revision === 'string' && value.revision) return value;
+}
+
+function attachInitialText(view: HostedApplicationClient['initialWorkspace'], value?: HostedFileText) {
+    if (!value || !view || !('files' in view) || view.kind !== value.kind) return;
+    const {metadata} = view;
+    if (metadata?.node?.type === 'file' && metadata.node.path === value.path && metadata.revision === view.files.fs.revision)
+        view.metadata = {...metadata, initialText: value};
+}
+
 type NotificationPacket = Partial<CallbackRequest> & Pick<Reply, 'updates' | 'requestId'> & OrderedNotifications & {
     updatesRead?: string; fallback?: OrderedNotifications & {targets: string[]};
 };
@@ -135,10 +152,12 @@ export class HttpViewClient {
         if (!options.prepared) await snapshots.load();
         const stream = options.deferEvents?undefined:this.startEventStream(); void stream?.catch(() => {});
         const packet = await (prepared ?? this.post({kind: 'bootstrap', initialView: options.initialView, knownSnapshots: snapshots.known()}));
+        const fileText = consumeInitialText(packet, options.prepared);
         const reply = await this.expandBootstrap(packet, snapshots);
         if (reply.error) throw new Error(reply.error.message);
         this.peer.applyUpdates(reply.updates);
         const root = this.peer.decode(reply.value!) as HostedApplicationClient;
+        if (root.releaseInitialFiles) attachInitialText(root.initialWorkspace, fileText);
         this.bindInitialObservation(root);
         this.initialized();
         if(stream){await stream;await this.callbacks;}
@@ -187,6 +206,9 @@ export class HttpViewClient {
         }
     }
     private bindInitialObservation(root: HostedApplicationClient): void {
+        const workspace = root.initialWorkspace;
+        if (workspace?.kind === 'toolbox' && workspace.observed)
+            workspace.toolbox = observeInitialToolbox(workspace.toolbox, this.applicationObservation, error => this.rejectObservation(error));
         if (root.releaseInitialFiles) this.bindInitialFiles(root, root.releaseInitialFiles);
         if (!root.initialView) return;
         const remote = root.initialView.observation, observation = this.applicationObservation;
@@ -216,13 +238,14 @@ export class HttpViewClient {
                     if (event.topic === 'navigation') listener(event.value);
                 });
                 return () => {stop(); dispose();};
-            } catch (error) {
-                this.showUpdateError(error);
-                void this.close().catch(failure => this.reportPeer(failure));
-                throw error;
-            }
+            } catch (error) {return this.rejectObservation(error);}
         });
         delete root.releaseInitialFiles;
+    }
+    private rejectObservation(error: unknown): never {
+        this.showUpdateError(error);
+        void this.close().catch(failure => this.reportPeer(failure));
+        throw error;
     }
     private async post(body: {kind: string; [key: string]: unknown}, signal = this.abort.signal): Promise<Reply & { replies?: Reply[] }> {
         const calls = body.kind === 'call' ? [body.call as Call] : (body.calls ?? []) as Call[];

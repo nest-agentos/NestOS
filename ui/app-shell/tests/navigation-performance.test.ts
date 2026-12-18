@@ -37,6 +37,42 @@ it('consumes explicit metadata once for a matching path and revision and drops i
     expect(await withInitialFile(files, path, oldMount).fs.driver.getNode(path)).toBeNull();
     stop();
 });
+async function preparedNote() {
+    const {fs} = await fixture(), path = '/note.md';
+    const metadata = {node: await fs.driver.getNode(path), revision: fs.revision,
+        initialText: {kind: 'notes' as const, path, text: 'seed', revision: 'v1'}};
+    const reads = vi.spyOn(fs.driver, 'readContent');
+    const view = withInitialFile({fs, cwd: '/'}, path, metadata).fs;
+    expect(metadata).not.toHaveProperty('initialText');
+    return {source: fs, view, path, reads};
+}
+it('consumes only the first versioned whole editor read and uses live reads thereafter', async () => {
+    const {view, path, reads} = await preparedNote();
+    const onRevision = vi.fn(), read = () => view.driver.readContent(path, {encoding: 'binary', onRevision});
+    expect(new TextDecoder().decode(await read())).toBe('seed');
+    expect(onRevision).toHaveBeenCalledExactlyOnceWith('v1');
+    expect(reads).not.toHaveBeenCalled();
+    expect(new TextDecoder().decode(await read())).toBe('body');
+    expect(reads).toHaveBeenCalledOnce();
+});
+it('invalidates the versioned body on a rename before the editor reads it', async () => {
+    const {source, view, path, reads} = await preparedNote();
+    const stop = view.on('node:renamed', vi.fn());
+    await source.driver.rename(path, 'renamed.md');
+    await expect(view.driver.readContent(path, {encoding: 'binary', onRevision: vi.fn()})).rejects.toMatchObject({code: 'ENOENT'});
+    expect(reads).toHaveBeenCalledOnce();
+    stop();
+});
+it.each([{offset: 1}, {length: 2}, {ifRevision: 'v2'}, {representation: 'bytes' as const}])(
+    'routes non-editor reads to the live port and drops the pending body %o', async options => {
+        const {view, path, reads} = await preparedNote();
+        const onRevision = vi.fn();
+        reads.mockResolvedValue(new TextEncoder().encode('live').buffer);
+        await view.driver.readContent(path, {encoding: 'binary', onRevision, ...options});
+        expect(reads).toHaveBeenCalledExactlyOnceWith(path, {encoding: 'binary', onRevision, ...options});
+        expect(new TextDecoder().decode(await view.driver.readContent(path, {encoding: 'binary', onRevision}))).toBe('live');
+        expect(reads).toHaveBeenCalledTimes(2);
+    });
 it('consumes one aggregated root and UI snapshot without secondary reads or creating an editor', async () => {
     const f = await fixture();
     await f.fs.driver.createFile({ parentPath: '/', name: '.gitignore', content: 'hidden.log\n' });

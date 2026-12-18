@@ -21,6 +21,28 @@ import { ProviderTemplates } from './provider-templates';
 import { planAgentFlowExport, publishAgentFlows, rewriteAgentFlow, rewriteFlowCalls } from './agent-flow-archive';
 import type { ToolboxInventory, ToolboxNavigation } from '@nestos/app-contracts/services';
 
+/** Install related subscriptions as a group, including rollback if any source is unavailable. */
+export function subscribeToolboxSources(...sources: Array<() => (() => void) | undefined>): () => void {
+    const stops: Array<() => void> = [];
+    const release = () => {
+        const failures: unknown[] = [];
+        for (const stop of stops.splice(0).reverse()) {
+            try {stop();} catch (error) {failures.push(error);}
+        }
+        if (failures.length) throw new AggregateError(failures, 'Toolbox observation cleanup failed');
+    };
+    try {
+        for (const subscribe of sources) {
+            const stop = subscribe();
+            if (stop) stops.push(stop);
+        }
+        return release;
+    } catch (error) {
+        try {release();} catch (cleanup) {throw new AggregateError([error, cleanup], 'Toolbox observation failed');}
+        throw error;
+    }
+}
+
 /** Resource creation retains the owning services' identity and validation rules. */
 export class ToolboxResources {
     readonly toolPackages?: import('@nestos/app-contracts/services').ToolPackages;
@@ -59,7 +81,10 @@ export class ToolboxResources {
             return { directories, loadedDirectories, descriptions };
         } finally { stop(); await files.dispose(); }
     }
-    subscribe(listener: () => void): () => void { const stops = [this.agents.onChange(listener), this.remoteChanges?.(listener), this.toolPackages?.onChange?.(listener)]; return () => {for (const stop of stops) stop?.();}; }
+    subscribe(listener: () => void): () => void {
+        return subscribeToolboxSources(() => this.agents.onChange(listener), () => this.remoteChanges?.(listener),
+            () => this.toolPackages?.onChange?.(listener));
+    }
     setDefaultConnection(id: string | null): Promise<void> { return this.agents.setDefaultConnection(id); }
     setModelDefault(operation: import('@nestos/kernel-adapters/contracts').ModelOperation, id: string | null): Promise<void> { return this.agents.setModelDefault(operation, id); }
     toolGrant = toolGrant;

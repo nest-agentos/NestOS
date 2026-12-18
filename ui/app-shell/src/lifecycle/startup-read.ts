@@ -14,12 +14,15 @@ export function isFileWorkspace(slug: string): slug is NonNullable<HostedStartup
 }
 
 export function initialWorkspaceRead({slug, resource}: {slug: string; resource?: string}): Omit<HostedStartupRead, 'read'> {
-    if (slug === 'toolbox') return {workspaceRoot: slug};
+    if (slug === 'toolbox') return {workspaceRoot: slug, observeToolbox: true};
     if (!isFileWorkspace(slug)) return {};
     if (!resource) return slug === 'notes' ? {notesRoot: true, observeFiles: true} : {workspaceRoot: slug, observeFiles: true};
     const request = {fileWorkspace: slug, observeFiles: true} as const;
     if (resource.startsWith('/') && resource !== '/') {
-        try {if (normalizeVirtualPath(resource) === resource) return {...request, filePath: resource};}
+        try {
+            if (normalizeVirtualPath(resource) === resource)
+                return {...request, filePath: resource, ...(slug !== 'entertainment' && {fileText: true})};
+        }
         catch { /* The workspace reports invalid resource paths. */ }
     }
     return request;

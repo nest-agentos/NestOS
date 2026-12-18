@@ -48,7 +48,7 @@ it('retains flow preloading and skips chat on the workspace landing page', () =>
 it.each(['notes','private','entertainment'])('selects only the %s file space when opening a document', slug => {
     const detail = initialView('#/' + slug + '/document.md');
     expect(detail.workspace).toEqual({fileWorkspace: slug, observeFiles: true,
-        ...(slug !== 'entertainment' && {filePath: '/document.md'})});
+        ...(slug !== 'entertainment' && {filePath: '/document.md', fileText: true})});
     expect(detail.initialRead?.documents).toContain(slug + '-workspace.ui');
     expect(detail.deferCatalogs).toBe(true);
     expect(initialView('#/' + slug).workspace).toEqual(slug === 'notes' ? {notesRoot: true, observeFiles: true} : {workspaceRoot: slug, observeFiles: true});
@@ -59,7 +59,7 @@ it('prepares metadata only for canonical file paths', () => {
         expect(initialView('#/' + path).workspace).not.toHaveProperty('filePath');
 });
 it('prepares settings presentation only for routes that stay in settings', () => {
-    expect(initialView('#/toolbox/skills/demo').workspace).toEqual({workspaceRoot: 'toolbox'});
+    expect(initialView('#/toolbox/skills/demo').workspace).toEqual({workspaceRoot: 'toolbox', observeToolbox: true});
     const documents = (route: string) => initialView(route).initialRead?.documents;
     expect(documents('#/settings/personal-models')).toEqual([
         'theme', 'locale', 'nestos_assistant_menu_v1', 'reading-background', 'settings-workspace.ui',

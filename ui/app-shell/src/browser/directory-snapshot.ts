@@ -1,15 +1,15 @@
-import { checkOperation, createFile, type IFileSystem, type OperationOptions } from '@nestos/vfs-core';
-import type { NavigationDirectory } from '@nestos/app-contracts/services';
+import { checkOperation, createFile, type IFileSystem, type ReadOptions } from '@nestos/vfs-core';
+import type { HostedFileMetadata, NavigationDirectory } from '@nestos/app-contracts/services';
 
 type Directory = NavigationDirectory & { path: string };
-type ReadOptions = OperationOptions & { includeHidden?: boolean; fields?: string; onRevision?: unknown; encoding?: string };
-interface Seed { revision: number; stale?: boolean; value: unknown }
+type Options = ReadOptions & { includeHidden?: boolean; fields?: string };
+interface Seed { revision: number; stale?: boolean; value: unknown; validator?: string }
 const reads = ['getNode', 'getNodeType', 'getChildren', 'readContent'];
 
-/** Consume prepared metadata once; events, explicit revisions and later reads use the live port. */
-export function directorySnapshot(files: IFileSystem, initial?: Pick<NavigationDirectory, 'revision' | 'node'>) {
+/** Consume prepared reads once. Events, conditional reads and later reads use the live port. */
+export function directorySnapshot(files: IFileSystem, initial?: HostedFileMetadata) {
     const available = new Map<string, Seed>();
-    if (initial?.node) available.set('getNode:' + initial.node.path, {revision: initial.revision, value: initial.node});
+    if (initial?.node) seedFile(available, initial);
     let generation = 0;
     const invalidate = () => {available.clear(); generation++;};
     const driver = new Proxy(files.driver, { get(target, key) {
@@ -27,6 +27,17 @@ export function directorySnapshot(files: IFileSystem, initial?: Pick<NavigationD
         available.clear();
         for (const directory of directories) seedDirectory(available, directory);
     } };
+}
+function seedFile(available: Map<string, Seed>, initial: HostedFileMetadata): void {
+    const {node, revision, initialText} = initial;
+    if (!node) return;
+    available.set('getNode:' + node.path, {revision, value: node});
+    if (!initialText) return;
+    delete initial.initialText;
+    if (node.type !== 'file' || initialText.path !== node.path || !initialText.revision) return;
+    const bytes = new TextEncoder().encode(initialText.text);
+    if (bytes.byteLength === node.size)
+        available.set('readContent:' + node.path, {revision, value: bytes.buffer, validator: initialText.revision});
 }
 function seedDirectory(available: Map<string, Seed>, directory: Directory): void {
     const { path, node, nodes, revision, stale, ignore } = directory;
@@ -49,13 +60,28 @@ function observeSnapshot(target: object, key: PropertyKey, invalidate: () => voi
         return method.call(target, ...args, (...values: unknown[]) => { invalidate(); return listener(...values); });
     };
 }
+function editorRead(options?: Options): boolean {
+    return options?.encoding === 'binary' && !!options.onRevision && options.ifRevision === undefined
+        && options.offset === undefined && options.length === undefined && options.representation === undefined;
+}
+function plainRead(options?: Options): boolean {
+    return !options?.includeHidden && !options?.fields && !options?.onRevision && options?.encoding !== 'binary'
+        && options?.ifRevision === undefined && options?.offset === undefined && options?.length === undefined;
+}
 function seededRead(files: IFileSystem, key: PropertyKey, available: Map<string, Seed>) {
     const target = files.driver, method = Reflect.get(target, key, target);
-    return async (path: string, options?: ReadOptions) => {
+    return async (path: string, options?: Options) => {
         checkOperation(options);
         const id = `${String(key)}:${path}`, initial = available.get(id);
-        if (initial && !initial.stale && files.revision === initial.revision && !options?.includeHidden && !options?.fields
-            && !options?.onRevision && options?.encoding !== 'binary') {
+        if (initial?.validator) {
+            available.delete(id);
+            if (files.revision === initial.revision && editorRead(options)) {
+                await options?.onRevision?.(initial.validator);
+                return initial.value;
+            }
+            return method.call(target, path, options);
+        }
+        if (initial && !initial.stale && files.revision === initial.revision && plainRead(options)) {
             available.delete(id); return structuredClone(initial.value);
         }
         if (!method && key === 'getNodeType') { const node = await target.getNode(path, options); return node ? { type: node.type } : null; }
