@@ -54,6 +54,7 @@ import { RoundOperations } from './round-operations';
 import { BranchService } from './branch-service';
 import { ContextProfileStore } from '../persistence/context-profile-store';
 import { createContextAssembler } from '@nestos/llm-context';
+import {contextHistory} from './context-history';
 import { RoundLog } from '../persistence/round-log';
 import type { Kernel, SessionHandle } from '@nestos/durable-kernel';
 import { sessionDirectoryStorage } from '../persistence/session-directory-storage';
@@ -650,20 +651,21 @@ export class SessionManager implements ISession, SessionQuery {
     async previewContext(agentId: string, pendingText = '') {
         const { sessionId } = this.registry.ensureBound();
         const log = new RoundLog(this.registry.engine, sessionId);
-        const manifest = await log.loadManifest();
+        const {manifest, reader} = await contextHistory(this.registry.engine, sessionId, log);
         const branchRef = manifest.currentBranch || 'main';
+        const branchHead = manifest.branches[branchRef] ?? null;
         const profile = manifest.branchMeta[branchRef]?.contextProfile ?? { id: '', revision: 0 };
         const agent = await this.agentResolver.resolveForChat(agentId);
         const version = agent.agentVersion ?? 'unversioned';
         const assembler = createContextAssembler({
             log,
             profileStore: new ContextProfileStore(this.registry.engine, sessionId),
-            readRound: roundId => log.readRound(roundId, branchRef, manifest),
+            readRound: reader(branchRef, branchHead),
             loadArtifact: id => this.readSessionArtifact(sessionId, id),
         });
         return (await assembler.assemble({
             branchRef,
-            branchHead: manifest.branches[branchRef] ?? null,
+            branchHead,
             profile,
             pendingUserMessage: { role: 'user', content: pendingText || '[pending message]' },
             explicitInputs: [],

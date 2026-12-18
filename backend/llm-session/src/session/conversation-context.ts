@@ -1,4 +1,4 @@
-import { createContextAssembler, type IContextAssembler, type ContextSnapshot } from '@nestos/llm-context';
+import { createContextAssembler, type ContextAssemblerDeps, type IContextAssembler, type ContextSnapshot } from '@nestos/llm-context';
 import type {DirectConversationInput} from './direct-conversation';
 import type {ExecutionTask, ChatAttachment} from '../core/types';
 import type {RoundLog} from '../persistence/round-log';
@@ -9,7 +9,7 @@ import type {MemoryPolicy} from '@nestos/llm-tasks/contracts';
 import type { ResolvedDirectAgentPolicy } from '../contracts/direct-agent-policy';
 import { ContextProfileStore } from '../persistence/context-profile-store';
 import { directExecutionMode } from './direct-execution-mode';
-import type {RoundManifest} from '../persistence/round-types';
+import {contextHistory} from './context-history';
 import {conversationUserMessages, materializeAttachmentMessage, materializeHarnessMessage} from './conversation-attachments';
 
 export interface ConversationLocation { branchRef: string; branchHead: string | null; }
@@ -56,8 +56,8 @@ export class ConversationContextBuilder {
         includeMemory = true,
         sessionContext?: SessionContext,
     ): Promise<ContextSnapshot> {
-        const manifest = await execution.log.loadManifest();
-        const profile = (execution.task.frozen ? execution.task.frozen.contextProfile : manifest.branchMeta[location.branchRef]?.contextProfile)
+        const history = await contextHistory(this.options.engine, execution.task.sessionId, execution.log);
+        const profile = (execution.task.frozen ? execution.task.frozen.contextProfile : history.manifest.branchMeta[location.branchRef]?.contextProfile)
             ?? { id: '', revision: 0 };
         const version = execution.config.target?.version ?? execution.task.frozen?.agentVersion
             ?? execution.config.agentVersion
@@ -65,9 +65,10 @@ export class ConversationContextBuilder {
         sessionContext ??= await this.options.resolveSessionContext?.(execution.task.sessionId, execution.task.input.text);
         const pending = await this.currentMessages(execution);
         const includeHistory = execution.task.input.overrides?.includeConversationHistory !== false;
-        const assembler = this.contextAssembler(execution, location.branchRef, manifest, includeMemory && includeHistory, pending);
+        const read = history.reader(location.branchRef, location.branchHead);
+        const assembler = this.contextAssembler(execution, read, includeMemory && includeHistory, pending);
         const plan = contextPlan(execution, location, profile, pending);
-        const session = await this.options.engine.getManifest(execution.task.sessionId), seed = session.initialContext;
+        const session = history.session ?? await this.options.engine.getManifest(execution.task.sessionId), seed = session.initialContext;
         execution.title ??= session.title;
         if (includeHistory && seed) plan.explicitInputs.push({ kind: 'text', content: typeof seed.value === 'string' ? seed.value : JSON.stringify(seed.value), label: 'Initial conversation material', order: 0 });
         const prompts = this.systemPrompt(execution);
@@ -96,8 +97,7 @@ export class ConversationContextBuilder {
 
     private contextAssembler(
         execution: ConversationContextInput,
-        branchRef: string,
-        manifest: RoundManifest,
+        readRound: ContextAssemblerDeps['readRound'],
         includeMemory = true,
         pending?: import('@nestos/llm-context').ChatMessage[],
     ): IContextAssembler {
@@ -107,7 +107,7 @@ export class ConversationContextBuilder {
         return createContextAssembler({
             log: execution.log,
             profileStore: new ContextProfileStore(this.options.engine, execution.task.sessionId),
-            readRound: roundId => execution.log.readRound(roundId, branchRef, manifest),
+            readRound,
             resolveMessage: message => {
                 if (!resolved.has(message)) resolved.set(message, materialize(this.options.engine, execution.task.sessionId, message));
                 return resolved.get(message)!;

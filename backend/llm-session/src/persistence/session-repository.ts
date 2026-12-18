@@ -1,3 +1,5 @@
+import {readBranchHistory} from './branch-history-reader';
+import {seqKeys} from '@nestos/vfs-core/seq';
 import { attachChildFlags, childNavigationPrefix, resetFamilyNavigation, serializeSessionSummary, indexSessionSummary, navigationPrefix, NAVIGATION_VERSION, NAVIGATION_REVISION, NAVIGATION_SCHEMA, readRecentSummaries, recentNavigationPrefix, recentNavigationKey, sessionDeletionKey } from './session-navigation-index';
 import { sessionSettings, mergeSessionSettings } from './session-settings';
 import { SessionRelations, assertSessionAvailable, readSessionMetadata, touchSessionRelations, type DeletionRequest, type DeletionAdmission } from './session-relations';
@@ -124,7 +126,7 @@ export class SessionRepository implements ISessionRepository {
     private async validateProjectDirectory(directory: string): Promise<void> {
         if (!await this.fs.driver.exists(directory)) return;
         const children = (await this.fs.driver.getChildren(directory)).filter(child => child.type === 'directory');
-        await this.fs.meta.seq!.transaction!(async tx => {
+        await this.readSession(async tx => {
             const rows = await tx.getEntriesMany(children.map(child => ({ fileIdOrPath: `${child.path}/session.seq`, key: 'session' })));
             await validateProjectSessionStorage(tx, children, rows.map(raw => raw ? JSON.parse(raw) : null));
         });
@@ -243,11 +245,16 @@ export class SessionRepository implements ISessionRepository {
         await indexSessionSummary(tx, record, null);
         await touchSessionRelations(tx);
     }
+    /** Keep pure reads off the writer reservation while preserving a single storage snapshot. */
+    private readSession<T>(read: (tx: ISeqFileReadTransaction) => Promise<T>): Promise<T> {
+        const seq = this.fs.meta.seq!;
+        return seq.readTransaction ? seq.readTransaction(read, FOLDERS_PATH) : seq.transaction!(read);
+    }
     async getManifest(id: string): Promise<ConversationManifest> {
-        return this.fs.meta.seq!.transaction!(async tx => this.readManifestTx(tx, await this.paths(id, tx), id));
+        return this.readSession(async tx => this.readManifestTx(tx, await this.paths(id, tx), id));
     }
     async getLoadState(id: string): Promise<SessionLoadState> {
-        return this.fs.meta.seq!.transaction!(async tx => {
+        return this.readSession(async tx => {
             const p = await this.paths(id, tx);
             const rows = await tx.getEntries(p.session, ['session', 'settings']);
             const manifest = await this.readManifestTx(tx, p, id, rows.session ?? null);
@@ -264,7 +271,7 @@ export class SessionRepository implements ISessionRepository {
             if (accepting) this.pendingViews.delete(id);
             accepting = false;
         };
-        const snapshot = this.fs.meta.seq!.transaction!(tx => {
+        const snapshot = this.readSession(tx => {
             seal();
             return this.readView(tx, id, shared);
         });
@@ -299,8 +306,18 @@ export class SessionRepository implements ISessionRepository {
         this.pendingViews.get(id)?.seal();
         return this.fs.meta.seq!.transaction!(update);
     }
+    /** Resolve a frozen execution branch against the same snapshot as all of its round documents. */
+    async [readBranchHistory](id: string, branch: string, head: string | null, revision: number): Promise<SessionHistoryChain | undefined> {
+        return this.readSession(async tx => {
+            const p = await this.paths(id, tx);
+            const manifest = await this.readManifestTx(tx, p, id);
+            if (!Number.isSafeInteger(revision) || revision !== manifest.revision
+                || !Object.hasOwn(manifest.branches, branch) || manifest.branches[branch] !== head) return undefined;
+            return this.readIndexedHistoryChain(tx, p, {...manifest, currentBranch: branch, currentHead: head});
+        });
+    }
     async readHistoryChain(id: string): Promise<SessionHistoryChain> {
-        return this.fs.meta.seq!.transaction!(async tx => {
+        return this.readSession(async tx => {
             const p = await this.paths(id, tx);
             const manifest = await this.readManifestTx(tx, p, id);
             return this.readIndexedHistoryChain(tx, p, manifest);
@@ -315,7 +332,7 @@ export class SessionRepository implements ISessionRepository {
             return keys.map(key => rows[key]);
         }, selected);
     }
-    private async readManifestTx(tx: ISeqFileTransaction, p: SessionPaths, id: string,
+    private async readManifestTx(tx: ISeqFileReadTransaction, p: SessionPaths, id: string,
         sessionValue?: string | null): Promise<ConversationManifest> {
         const raw = sessionValue === undefined ? await tx.getEntry(p.session, 'session') : sessionValue;
         return this.decodeManifest(id, raw, raw && await tx.getEntry(p.history, 'index'));
@@ -331,8 +348,8 @@ export class SessionRepository implements ISessionRepository {
     }
     async pendingStorageSessionIds(): Promise<Set<string>> {
         const ids = new Set<string>();
-        if (await this.fs.driver.exists(FOLDERS_PATH)) await this.fs.meta.seq!.walkEntries(FOLDERS_PATH,
-            entry => { ids.add(entry.key.slice(7)); return true; }, { keyPrefix: 'moving/' });
+        if (await this.fs.driver.exists(FOLDERS_PATH))
+            for await (const key of seqKeys(this.fs.meta.seq!, FOLDERS_PATH, 'moving/')) ids.add(key.slice(7));
         return ids;
     }
     private async ensureNavigationIndex(version: string | null): Promise<void> {
@@ -483,8 +500,11 @@ export class SessionRepository implements ISessionRepository {
         for (const node of await this.fs.driver.getChildren('/var/lib/sessions', { fields: 'entry' })) {
             if (node.type === 'directory') candidates.push({ id: node.name, path: node.path });
         }
+        const seen = new Set(candidates.map(item => item.id));
         if (await this.fs.driver.exists(FOLDERS_PATH)) await this.fs.meta.seq!.walkEntries(FOLDERS_PATH, entry => {
-            const id = entry.key.slice(8); if (!candidates.some(item => item.id === id)) candidates.push({ id, path: entry.value }); return true;
+            const id = entry.key.slice(8);
+            if (!seen.has(id)) { seen.add(id); candidates.push({id, path: entry.value}); }
+            return true;
         }, { keyPrefix: 'storage/' });
         const pending = await this.pendingStorageSessionIds();
         const available = candidates.filter(item => !pending.has(item.id));
@@ -499,7 +519,7 @@ export class SessionRepository implements ISessionRepository {
         return result.sort((a, b) => b.updatedAt - a.updatedAt);
     }
     private readManifestBatch(ids: string[]): Promise<ConversationManifest[]> {
-        return this.fs.meta.seq!.transaction!(async tx => {
+        return this.readSession(async tx => {
             // Drain every read before the transaction commits or rolls back.
             const reads = await Promise.allSettled(ids.map(async id => this.readManifestTx(tx, await this.paths(id, tx), id)));
             const result: ConversationManifest[] = [];
@@ -527,7 +547,7 @@ export class SessionRepository implements ISessionRepository {
         });
     }
     private async assertDetachedRuntimeStorage(root: string): Promise<void> {
-        const manifest = await this.fs.meta.seq!.transaction!(tx => tx.getEntry(`${root}/session.seq`, 'session'));
+        const manifest = await this.readSession(tx => tx.getEntry(`${root}/session.seq`, 'session'));
         if (manifest !== null) {
             throw new FSError('ECONFLICT', 'Central Session storage still holds a manifest');
         }
@@ -818,7 +838,7 @@ export class SessionRepository implements ISessionRepository {
     }
     async readDocument(id: string, name: string): Promise<string | null> {
         const key = `document/${this.name(name)}`;
-        return this.fs.meta.seq!.transaction!(async tx => {
+        return this.readSession(async tx => {
             const p = await this.paths(id, tx);
             await this.readManifestTx(tx, p, id);
             return tx.getEntry(p.history, key);
@@ -868,10 +888,10 @@ export class SessionRepository implements ISessionRepository {
     }
 
     async listHistory(id: string): Promise<string[]> {
-        return this.fs.meta.seq!.transaction!(async tx => {
+        return this.readSession(async tx => {
             const p = await this.paths(id, tx), names: string[] = [];
             await this.readManifestTx(tx, p, id);
-            await tx.walkEntries(p.history, entry => { names.push(entry.key.slice('document/'.length)); return true; }, { keyPrefix: 'document/' });
+            for await (const key of seqKeys(tx, p.history, 'document/')) names.push(key.slice('document/'.length));
             return names;
         });
     }
@@ -907,7 +927,7 @@ export class SessionRepository implements ISessionRepository {
         await this.fs.meta.seq!.transaction!(async tx => {
             for (const path of paths) {
                 const keys: string[] = [];
-                await tx.walkEntries(path, entry => { keys.push(entry.key); return true; });
+                for await (const key of seqKeys(tx, path)) keys.push(key);
                 for (const key of keys) await tx.deleteEntry(path, key);
             }
         });

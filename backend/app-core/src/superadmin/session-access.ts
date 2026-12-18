@@ -81,6 +81,8 @@ async function requestProjectDeletions(ids: readonly string[], repository: ISess
 export function protectManagementRepository(repository: ISessionRepository, management?: SuperadminPort, managementProject: false | true | 'all' = false): ISessionRepository {
     if (!management) return repository;
     return new Proxy(repository, {get(target, key) {
+        // Private execution readers are not part of the authorized public repository.
+        if (typeof key === 'symbol' && typeof Reflect.get(target, key, target) === 'function') return undefined;
         const value = Reflect.get(target, key, target), method = String(key);
         if (typeof value !== 'function') return value;
         if (directoryReads.has(method)) return async (...args: unknown[]) => {

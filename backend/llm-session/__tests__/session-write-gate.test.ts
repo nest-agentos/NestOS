@@ -3,6 +3,7 @@ import { Kernel } from '@nestos/durable-kernel';
 import { createVFS, MemoryBackend } from '@nestos/vfs-core';
 import { SessionDirectoryStorageResolver } from '../src/persistence/session-directory-storage';
 import { SessionRepository } from '../src/persistence/session-repository';
+import {readBranchHistory} from '../src/persistence/branch-history-reader';
 import { SessionManager } from '../src/session/session-manager';
 
 let cleanup: Array<() => Promise<void>> = [];
@@ -211,6 +212,19 @@ it('publishes changes to the manifest independently and preserves a later local 
     await vi.waitFor(async () => expect((await runtime())?.value).toMatchObject({status: 'running'}));
     callbacks.onStatusChange(sessionId, 'completed');
     await vi.waitFor(async () => expect((await runtime())?.value).toMatchObject({status: 'completed', unreadCount: 0}));
+});
+
+it('previews a bound history with one checked snapshot and no per-round reads', async () => {
+    const {sessionManager, engine, sessionId} = await fixture(async () => false);
+    await engine.writeDocument(sessionId, 'round-r0.json', JSON.stringify({id: 'r0', historyParentIds: [],
+        input: [{role: 'user', content: 'first'}], output: [{role: 'assistant', content: 'answer'}]}));
+    await engine.updateManifest(sessionId, {branches: {main: 'r0'}, rootRoundId: 'r0', currentHead: 'r0'});
+    vi.spyOn(sessionManager['agentResolver'], 'resolveForChat').mockResolvedValue({id: 'agent'} as never);
+    const snapshot = vi.spyOn(engine, readBranchHistory), single = vi.spyOn(engine, 'readDocument');
+    const preview = await sessionManager.previewContext('agent', 'pending');
+    expect(preview.canonicalMessages.map(message => message.content)).toEqual(['first', 'answer', 'pending']);
+    expect(snapshot.mock.calls).toEqual([[sessionId, 'main', 'r0', expect.any(Number)]]);
+    expect(single).not.toHaveBeenCalled();
 });
 
 it('times each bind stage and classifies failures without logging the queue contents', async () => {

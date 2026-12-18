@@ -1,4 +1,4 @@
-import { FSError, type IFileSystem, type ISeqFileTransaction } from '@nestos/vfs-core';
+import { FSError, type IFileSystem, type ISeqFileReadTransaction, type ISeqFileTransaction } from '@nestos/vfs-core';
 import { sessionStorageRoot, storageIdentityConflict } from './session-storage-layout';
 import { resolveSessionStorageRoot } from './session-storage-locations';
 import type { SessionSummary } from './types';
@@ -30,7 +30,7 @@ export async function reserveSessionStorage(fs: IFileSystem, id: string, candida
 }
 
 /** Validate the whole batch before publishing any navigation or storage record. */
-export async function validateProjectSessionStorage(tx: ISeqFileTransaction, children: readonly Location[],
+export async function validateProjectSessionStorage(tx: ISeqFileReadTransaction, children: readonly Location[],
     sessions: readonly (SessionSummary | null)[], stored?: Record<string, string>): Promise<void> {
     const locations = stored ?? await tx.getEntries(INDEX, children.flatMap(child => [`storage/${child.name}`, `moving/${child.name}`]));
     const candidates = children.flatMap((child, index) => sessions[index] ? [{ child, session: sessions[index]! }] : []);

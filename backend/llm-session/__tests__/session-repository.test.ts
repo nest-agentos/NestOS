@@ -116,9 +116,9 @@ describe('Session data repository', () => {
     it('overlaps catalog reads while draining failures before leaving the transaction', async () => {
         await repository.createSession('One');
         await repository.createSession('Two');
-        const transaction = fs.meta.seq!.transaction!.bind(fs.meta.seq);
+        const transaction = fs.meta.seq!.readTransaction!.bind(fs.meta.seq);
         let active = 0, peak = 0;
-        const traced: NonNullable<IFileSystem['meta']['seq']>['transaction'] = operation => transaction(async tx => {
+        const traced: NonNullable<IFileSystem['meta']['seq']>['readTransaction'] = operation => transaction(async tx => {
             const getEntry = tx.getEntry.bind(tx);
             const wrapped = { ...tx, getEntry: async (path: string, key: string) => {
                 active++; peak = Math.max(peak, active);
@@ -131,7 +131,7 @@ describe('Session data repository', () => {
             try { return await operation(wrapped); }
             finally { expect(active).toBe(0); }
         });
-        const reader = new SessionRepository({ ...fs, meta: { ...fs.meta, seq: { ...fs.meta.seq!, walkEntries: fs.meta.seq!.walkEntries.bind(fs.meta.seq), transaction: traced } } });
+        const reader = new SessionRepository({ ...fs, meta: { ...fs.meta, seq: { ...fs.meta.seq!, walkEntries: fs.meta.seq!.walkEntries.bind(fs.meta.seq), readTransaction: traced } } });
         await expect(reader.list()).rejects.toThrow('Read failed');
         expect(peak).toBeGreaterThan(1);
         await reader.dispose();

@@ -1,3 +1,4 @@
+import {readBranchHistory} from '../src/persistence/branch-history-reader';
 import { SessionRegistry } from '../src/session/session-registry';
 import { BranchService } from '../src/session/branch-service';
 import { afterEach, expect, it, vi } from 'vitest';
@@ -78,7 +79,7 @@ it('loads branch-owned payloads through indexed and fallback snapshots without c
         input: [{role: 'user', content: 'Question'}], output: [{role: 'assistant', content: 'Original'}],
         executions: [], status: 'completed', createdAt: 1, origin: 'user'});
     await log.branchAfterRound(round, 'alternative'); await log.clearAssistantInRound(round);
-    const transaction = vi.spyOn(backend.records!, 'transaction');
+    const transaction = vi.spyOn(backend.records!, 'readTransaction');
     expect((await repository.loadView(id)).chain.rounds.at(-1)).toMatchObject({id: round, output: []});
     expect(transaction).toHaveBeenCalledTimes(1);
     await repository.updateManifest(id, {children: {}});
@@ -133,7 +134,7 @@ it('loads manifest, branch drafts and settings in one fresh transaction without 
     const { repository, id, backend } = await fixture();
     await repository.updateUIState(id, { branchDrafts: { other: { inputText: 'review draft' } } });
     await repository.saveSessionSettings(id, { temperature: 0.2 });
-    const transaction = vi.spyOn(backend.records!, 'transaction');
+    const transaction = vi.spyOn(backend.records!, 'readTransaction');
     expect(await repository.getLoadState(id)).toMatchObject({
         manifest: { currentBranch: 'main', uiState: { branchDrafts: { other: { inputText: 'review draft' } } } },
         settings: { temperature: 0.2 },
@@ -287,9 +288,9 @@ it('separates reads across pending document, settings and branch writes even whe
 it('does not share an active transaction, a rejected transaction or a different repository', async () => {
     const {repository, id, backend, fs, seq} = await fixture();
     const snapshots = observeSnapshots(backend);
-    const original = seq.transaction!.bind(seq);
+    const original = seq.readTransaction!.bind(seq);
     let later!: ReturnType<typeof repository.loadView>;
-    vi.spyOn(seq, 'transaction').mockImplementationOnce(work => original(async tx => {
+    vi.spyOn(seq, 'readTransaction').mockImplementationOnce(work => original(async tx => {
         const first = await work(tx);
         later = repository.loadView(id);
         return first;
@@ -302,7 +303,7 @@ it('does not share an active transaction, a rejected transaction or a different 
     await Promise.all([repository.loadView(id), other.loadView(id)]);
     expect(snapshots).toHaveLength(4);
     const error = Object.assign(new Error('unavailable'), {code: 'EIO'});
-    vi.spyOn(seq, 'transaction').mockRejectedValueOnce(error);
+    vi.spyOn(seq, 'readTransaction').mockRejectedValueOnce(error);
     const failed = await Promise.allSettled([repository.loadView(id), repository.loadView(id)]);
     expect(failed).toEqual(Array(2).fill({status: 'rejected', reason: error}));
     expect((await repository.loadView(id)).chain.chain).toEqual(['r0', 'r1']);
@@ -326,4 +327,49 @@ it('refreshes shared logical rounds when switching between branch-owned assistan
     expect(read()).toEqual(['Original']);
     await branches.switchBranch('alternative');
     expect(read()).toEqual([]);
+});
+
+
+it('loads existing session data and enumerates history keys without a writer reservation', async () => {
+    const {repository, id, backend} = await fixture();
+    const writer = vi.spyOn(backend.records!, 'transaction').mockRejectedValue(new Error('Unexpected writer reservation'));
+    const reader = vi.spyOn(backend.records!, 'readTransaction');
+    await repository.getManifest(id);
+    await repository.getLoadState(id);
+    await repository.loadView(id);
+    await repository.readHistoryChain(id);
+    expect(await repository.listHistory(id)).toContain('round-r0.json');
+    expect(await repository.readDocument(id, 'round-r0.json')).toBeTruthy();
+    expect(reader).toHaveBeenCalledTimes(6);
+    expect(writer).not.toHaveBeenCalled();
+});
+
+it('reads an explicit execution branch without switching the editor or admitting a stale head', async () => {
+    const {repository, id, backend} = await fixture();
+    const {revision} = await repository.getManifest(id);
+    const writer = vi.spyOn(backend.records!, 'transaction');
+    const reader = vi.spyOn(backend.records!, 'readTransaction');
+    const read = (branch: string, head: string | null, rev = revision!) => repository[readBranchHistory](id, branch, head, rev);
+    expect(await read('other','other')).toMatchObject({branch:'other', chain:['other'], rounds:[{id:'other'}]});
+    expect(reader).toHaveBeenCalledOnce();
+    expect(await read('other','r1')).toBeUndefined();
+    expect(await read('absent',null)).toBeUndefined();
+    expect(await read('main','r1',revision! - 1)).toBeUndefined();
+    expect((await repository.getManifest(id)).currentBranch).toBe('main');
+    expect(writer).not.toHaveBeenCalled();
+    await repository.updateManifest(id, {currentHead:'r0', branches:{main:'r0'}});
+    expect(await read('main','r1')).toBeUndefined();
+});
+
+it('avoids parsing history payloads to list keys and does not retry failed read snapshots as a writer', async () => {
+    const {repository, id, backend, seq} = await fixture();
+    const snapshots = observeSnapshots(backend);
+    const names = await repository.listHistory(id);
+    expect(names.sort()).toEqual(['round-other.json','round-r0.json','round-r1.json']);
+    expect(snapshots.flat().some(call => call[0] === 'walkRecordFields')).toBe(false);
+    const failure = Object.assign(new Error('unavailable'), {code:'EIO'});
+    vi.spyOn(seq,'readTransaction').mockRejectedValueOnce(failure);
+    const writer = vi.spyOn(seq,'transaction');
+    await expect(repository.loadView(id)).rejects.toBe(failure);
+    expect(writer).not.toHaveBeenCalled();
 });
