@@ -49,6 +49,7 @@ test('sandbox builds use the offline workspace cache and preserve pnpm failures'
         '[ "$XDG_CACHE_HOME" = "$PWD/.cache" ] || exit 21',
         '[ "$NODE_OPTIONS" = "--max-old-space-size=2304" ] || exit 22',
         '[ "$*" = "httpd:build --no-activate --receipt" ] || exit 23',
+        '[ "$NESTOS_BUILD_CONCURRENCY" = 1 ] || exit 25',
         'exit 24',
     ].join('\n'), {mode: 0o700});
     const env = {PATH:bin + ':/usr/bin:/bin', CODEMCP_OUTPUT_DIR:bin};

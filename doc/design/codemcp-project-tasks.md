@@ -26,7 +26,7 @@ NestOS 使用 CodeMCP 提供项目读取、构建、验证和运行。项目凭�
 
 任务 ID 固定映射到 scripts 下同名 .sh 文件。目录和脚本均不接受符号链接。缺失的脚本不展示。每个任务从项目根用 Bash 启动，不能通过 MCP 追加命令或参数。通用 deploy 仅适合沙箱内无参数的发布步骤，必须传 expectedRevision。需要宿主权限的部署沿用受信控制器。仅需跑测试可不提供 verify，平台不会自动重复执行 test。
 
-NestOS 的离线构建需在专用工作树预置与锁文件匹配的 .pnpm-store、.cache/pnpm 下的公开依赖元数据和 release/httpd/.build-cache/npm 中的 channel 依赖缓存。保留原生工具的可执行位。不要复制个人配置、令牌或日志。沙箱的 HOME 是临时目录，build.sh 将 XDG_CACHE_HOME 指向工作树的 .cache，供隔离安装解析可选平台依赖。
+NestOS 的离线构建需在专用工作树预置与锁文件匹配的 .pnpm-store、.cache/pnpm 下的公开依赖元数据和 release/httpd/.build-cache/npm 中的 channel 依赖缓存。保留原生工具的可执行位。不要复制个人配置、令牌或日志。沙箱的 HOME 是临时目录，build.sh 将 XDG_CACHE_HOME 指向工作树的 .cache，供隔离安装解析可选平台依赖。CodeMCP 构建默认设置 NESTOS_BUILD_CONCURRENCY=1，在小内存环境中串行编译库并依次准备生产依赖、界面、服务端和 channel。
 
 会话需要单独绑定项目 CodeMCP，Cells 会话通道本身不提供这些工具。先用 get_project_info 核对绑定，再用 list_project_tasks 查可用任务。调用 start_project_task 时传 taskId、稳定的 operationId 和目标 Git 提交 expectedRevision。服务核对配置版本、实际 HEAD、脚本已纳入 Git 和工作树清洁状态。忽略文件和依赖由运维管理。若要测试专用工作树内未提交的编辑，可显式省略 expectedRevision，仍核对 HEAD。开发 VMM 的改动不会自动同步到专用工作树。
 

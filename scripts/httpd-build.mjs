@@ -248,12 +248,15 @@ async function publishRelease(context, id, activate) {
 
 async function assembleRelease(context, source, staging, id) {
     const {releases, snapshot, stage, key, commit, dirty, operationId} = context;
-    await Promise.all([
-        deployment(context, source, staging),
-        compile(context, source, staging + '.ui', 'ui'),
-        compile(context, source, staging + '.server', 'server'),
-        compileChannel(context, source),
-    ]);
+    const steps = [
+        () => deployment(context, source, staging),
+        () => compile(context, source, staging + '.ui', 'ui'),
+        () => compile(context, source, staging + '.server', 'server'),
+        () => compileChannel(context, source),
+    ];
+    if (context.env.NESTOS_BUILD_CONCURRENCY === '1') {
+        for (const step of steps) await step();
+    } else await Promise.all(steps.map(step => step()));
     if (context.channel) stage('package-channel', () => packageChannel(source, staging));
     renameSync(staging + '.ui', path.join(staging, 'dist'));
     renameSync(staging + '.server', path.join(staging, 'server'));
