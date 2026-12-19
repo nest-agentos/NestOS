@@ -249,3 +249,7 @@ session/directory-view 在既有授权 Session 浏览器文件视图内聚合节
 kanban/call-lifecycle 只适配 Session 的 controlIndependentCall，保留旧控制 key、应用错误码与直接 submission fallback，不再拥有通用控制状态机。协调结果/提案/范围、协作检查点与 ACK 意图、决策确认和恢复准入归 @nestos/kanban；NestOS 继续核对真实用户证据、项目授权、Native 会话、部署版本、业务动作与工作树。开发产物 schema 与合并校验归 @nestos/git-delivery；Session 收尾经验校验、归属和幂等登记归 @nestos/kanban，宿主仅注入授权来源、摘要和诊断端口。
 
 Git 命令、仓库版本、提交来源与清理回执由 @nestos/git-delivery 拥有；app-core/presets 仅接入授权项目与业务事实端口，不保留原 worktree-* 或 Git 校验实现。Session 提交和已发布调用使用 llm-session 的 createSessionSubmission/createPublishedOperation/createSubmissionControl；执行树终态由 durable-kernel.taskExecutionStat 提供，原生资源约束由 cells-driver.harnessExecutionConstraints 提供，不在此重建同类判断。
+
+### 远程会话标签页
+
+标准历史窗口的 Codex 会话通过 `openConversation` 并行读取历史、草稿、模型和命令目录。目录读取沿用首次打开的超时及部分失败回退，紧凑窗口延后获取目录。打开操作不创建回合、不发送草稿。

@@ -210,6 +210,18 @@ it.each([
                     expect(coldEditor.querySelector('.workbench-tabs__panel:not([hidden])')).toBe(panel);
                 } finally {finish(); await loading;}
                 await vi.waitFor(() => expect(closeLate).toHaveBeenCalledOnce());
+                const visibility = vi.spyOn(opening, 'setVisible').mockImplementationOnce(async () => {
+                    window.dispatchEvent(new Event('nestos:http-disconnected'));
+                    throw Object.assign(new Error('offline'), {code: 'HTTP_CONNECTION_LOST'});
+                });
+                await cold.setVisible(false);
+                await cold.setVisible(true);
+                await cold.setVisible(false);
+                await cold.setVisible(true);
+                expect(visibility).toHaveBeenCalledOnce();
+                window.dispatchEvent(new Event('nestos:http-reconnected'));
+                await vi.waitFor(() => expect(visibility).toHaveBeenLastCalledWith(true));
+                expect(visibility).toHaveBeenCalledTimes(2);
             } finally {
                 sources.close(); await cold.destroy(); await opening.dispose(); coldEditor.remove(); coldSidebar.remove();
             }
@@ -410,6 +422,12 @@ it.each([
         expect(activePanel().querySelector('[data-selector-id=executorId]')?.textContent).toContain('codex');
         expect(activePanel().querySelector('[data-execution-target]')).toBeNull();
         expect(peer.create).not.toHaveBeenCalled(); expect(peer.turn).not.toHaveBeenCalled();
+        await workbench.openResource(profilePath, {preserveProject: true});
+        const folders = vi.spyOn(runtime.projects, 'sessionFolder');
+        await workbench.openResource('draft:' + project.project.id);
+        expect(workbench.getActiveResourceId()).toBe('draft:' + project.project.id);
+        expect(folders).not.toHaveBeenCalled();
+        expect(openDraft).toHaveBeenCalledTimes(2);
         await workbench.openResource(profilePath, {preserveProject: true});
         const sidebarCreate = sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
         expect(sidebarCreate.hidden).toBe(true);

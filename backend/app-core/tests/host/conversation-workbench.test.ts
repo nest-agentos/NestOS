@@ -332,3 +332,14 @@ it('only prepares the automatically opened desktop decision page and reuses the 
     expect(decisionSnapshot).toHaveBeenCalledOnce();
     await view.dispose();
 });
+
+it('includes Codex input catalogs with standard tab history without starting a turn', async () => {
+    const f = fixture(), view = await new ConversationWorkbench(f.services).initialize(f.backend, request);
+    try {
+        const opened = await view.openConversation('/folder:P/@harness/codex/next');
+        expect(opened).toMatchObject({models: {models: []}, commands: [], deferredMetadata: false});
+        expect(f.conversation.models).toHaveBeenCalledOnce();
+        expect(f.conversation.commands).toHaveBeenCalledOnce();
+        expect(f.conversation.send).not.toHaveBeenCalled();
+    } finally {await view.dispose();}
+});

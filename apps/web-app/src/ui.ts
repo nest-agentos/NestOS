@@ -16,6 +16,7 @@ function lazyEditorFactory(load: () => Promise<EditorFactory>): EditorFactory {
 
 export function createBrowserUI(library: Parameters<typeof restoreFlowLibrary>[1]): AppUI {
     return {
+        preloadNativeEditor: loadNativeEditor,
         prepareChatSubmission: async options => (await import('@nestos/llm-ui-adapter/independent')).prepareSessionChatRequest(options),
         createChatEditor: (service, deps) => {
             const chat = lazyEditorFactory(async () => (await loadChatEditor()).createLLMFactory(service, deps));

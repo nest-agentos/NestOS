@@ -190,7 +190,9 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         return this.resources.own({...session, activate, dispose: async () => {try {stop();} finally {await session.dispose();}}});
     }
     openConversation(resourceId: string, _trace?: ConversationOpenTrace, historyWindow?: 'compact'): Promise<PreparedConversation> {
-        return this.openNativeConversation(resourceId, undefined, false, historyWindow === 'compact' ? historyWindow : undefined);
+        const target = resolveBrowserTarget(resourceId);
+        const composer = target.kind === 'remote' && target.profileId === 'codex' && historyWindow !== 'compact';
+        return this.openNativeConversation(resourceId, undefined, composer, historyWindow === 'compact' ? historyWindow : undefined);
     }
     private async openNativeConversation(resourceId: string, project?: ProjectFolder | null, prepareInput?: boolean, historyWindow?: 'compact'): Promise<PreparedConversation> {
         if (this.closed) throw new FSError('EIO', 'Workbench closed');

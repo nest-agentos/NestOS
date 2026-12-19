@@ -113,6 +113,7 @@ import { FSError, createFileSystemView, searchKeywords, type FSNode, type IFileS
 
 
 
+import {workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH, SUPERADMIN_SESSIONS_FOLDER} from '@nestos/app-contracts/superadmin';
 import type {ManagementPanels} from '../superadmin/workbench-panels';
@@ -212,6 +213,7 @@ export interface SessionWorkbenchOptions {
     commandBus?: ICommandBus;
     files: SessionFilesPort;
     factory?: EditorFactory;
+    preloadNativeEditor?(): Promise<unknown>;
     createFactory?(controls?: WorkbenchChatControls): EditorFactory;
     onSelect: (id: string, mode?: 'push' | 'replace') => void;
     onBeforeNavigate?(): void;
@@ -273,6 +275,7 @@ interface RetainedEditor {
     active: string | null; branch?: string; cancel?: () => void; lease?: EditorLease;
     skills?: { sessionId: string; path: string };
     draftPath?: string;
+    draftLocation?: {project: ProjectFolder; folder: string};
     draft?: {id: string; projectId: string; remote?: import('@nestos/app-contracts/services').ProjectConversationPort};
 }
 
@@ -373,6 +376,7 @@ export class SessionWorkbench implements WorkspaceController {
     private readonly commandBus?: ICommandBus;
     private readonly files: SessionWorkbenchOptions['files'];
     private factory!: EditorFactory;
+    private readonly preloadNativeEditor?: () => Promise<unknown>;
     private readonly createFactory: SessionWorkbenchOptions['createFactory'];
     private readonly onSelect: SessionWorkbenchOptions['onSelect'];
     private readonly onBeforeNavigate: SessionWorkbenchOptions['onBeforeNavigate'];
@@ -456,6 +460,8 @@ export class SessionWorkbench implements WorkspaceController {
         if (!options.factory && !options.createFactory) throw new Error('Session workspace requires an editor factory');
         if (options.factory) this.factory = options.factory;
         this.createFactory = options.createFactory;
+        this.preloadNativeEditor = options.preloadNativeEditor;
+        if (this.opening) this.observeVisibilityConnection();
         this.onSelect = (resource, mode) => {
             this.tagDrawer?.setActiveSession(this.tabs.current?.failed ? undefined : initialSessionId(resource));
             options.onSelect(resource, mode);
@@ -1453,6 +1459,28 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
     private visible = true;
+    private visibilityOffline = false;
+    private visibilityPending = false;
+    private observeVisibilityConnection(): void {
+        const signal = this.dialogs.signal;
+        window.addEventListener('nestos:http-disconnected', () => {this.visibilityOffline = true;}, {signal});
+        window.addEventListener('nestos:http-reconnected', () => {
+            this.visibilityOffline = false;
+            if (!this.visibilityPending || this.closed || this.recoveringView) return;
+            void this.syncVisibility(this.visible).catch(error => this.report(error));
+        }, {signal});
+    }
+    private async syncVisibility(visible: boolean): Promise<void> {
+        if (this.visibilityOffline) {this.visibilityPending = true; return;}
+        this.visibilityPending = false;
+        try {await this.opening?.setVisible(visible);}
+        catch (error) {
+            if (!this.visibilityOffline || (error as {code?: string})?.code !== 'HTTP_CONNECTION_LOST') throw error;
+            if (this.visible === visible) this.visibilityPending = true;
+            return;
+        }
+        if (visible && this.visible && !this.closed) await this.resumeVisibleEditor();
+    }
     private readonly viewLoads = new LatestViewLoad();
     private pendingTarget?: { id: string; options: OpenResourceOptions; load: ViewLoad };
     private readonly readCleanup = new Set<Promise<void>>();
@@ -1491,22 +1519,21 @@ export class SessionWorkbench implements WorkspaceController {
             this.viewRefresh.pause();
             this.editor?.cancelPendingRender?.();
             try {
-                await Promise.all([transition ?? this.opening?.setVisible(false), ...this.tabs.values().map(tab => tab.value?.editor?.flushPendingSave?.())]);
+                await Promise.all([transition ?? this.syncVisibility(false), ...this.tabs.values().map(tab => tab.value?.editor?.flushPendingSave?.())]);
             }
             catch (error) { this.report(error); throw error; }
-        } else {
-            await this.opening?.setVisible(true);
-            if (!this.visible || this.closed) return;
-            this.refreshRemoteTabTitles();
-            if (this.remoteAvailabilityDirty) {this.remoteAvailabilityDirty = false; this.updateRemoteAvailability();}
-            void this.syncNavigationVisibility().catch(error => this.report(error));
-            const pending = this.pendingTarget;
-            if (pending?.load.signal.aborted) await this.openResource(pending.id, {...pending.options,navigation:{
-                operationId:pending.options.navigation?.operationId??randomUUID(),source:'visibility-resume',
-            }});
-            else if (!pending) await this.editor?.activate?.();
-            if (this.viewRefresh.dirty) void this.viewRefresh.flush().catch(error => this.report(error));
-        }
+        } else await this.syncVisibility(true);
+    }
+    private async resumeVisibleEditor(): Promise<void> {
+        this.refreshRemoteTabTitles();
+        if (this.remoteAvailabilityDirty) {this.remoteAvailabilityDirty = false; this.updateRemoteAvailability();}
+        void this.syncNavigationVisibility().catch(error => this.report(error));
+        const pending = this.pendingTarget;
+        if (pending?.load.signal.aborted) await this.openResource(pending.id, {...pending.options,navigation:{
+            operationId:pending.options.navigation?.operationId??randomUUID(),source:'visibility-resume',
+        }});
+        else if (!pending) await this.editor?.activate?.();
+        if (this.viewRefresh.dirty) void this.viewRefresh.flush().catch(error => this.report(error));
     }
     private finishReads(cleanup: Promise<void>): void {
         const tracked = cleanup.catch(error => this.report(error));
@@ -1614,6 +1641,9 @@ export class SessionWorkbench implements WorkspaceController {
             if (!current()) return;
         }
         if (resourceId.startsWith('draft:') && this.projects) {
+            const retained = this.tabs.get(resourceId)?.value;
+            if (retained?.draftLocation && retained.draftPath)
+                return this.openResource(retained.draftPath, options);
             const project = await this.projects.get(resourceId.slice(6));
             const folder = await this.projects.sessionFolder(project);
             if (!current()) return;
@@ -1642,6 +1672,8 @@ export class SessionWorkbench implements WorkspaceController {
         const conversation = target.kind === 'session' || target.kind === 'remote' && !!target.nativeSessionId;
         const retained = this.tabs.get(id);
         const pending = !retained?.value || retained.failed || options.reload;
+        if (pending && conversation && target.kind === 'remote' && this.visible)
+            void this.preloadNativeEditor?.().catch(() => {});
         const retry = conversation ? () => {
             if (this.pendingTarget?.load !== load || load.signal.aborted) return;
             void this.openResource(resourceId, {branch, reload: true}).catch(error => this.report(error));
@@ -3212,7 +3244,11 @@ export class SessionWorkbench implements WorkspaceController {
             const next = remapProjectPath(tab.id, from, to);
             if (next !== tab.id) this.tabs.rename(tab.id, next, tab.id === from ? title : tab.title);
             if (tab.value?.active) tab.value.active = remapProjectPath(tab.value.active, from, to);
-            if (tab.value?.draftPath) tab.value.draftPath = remapProjectPath(tab.value.draftPath, from, to);
+            if (tab.value?.draftPath) {
+                const path = remapProjectPath(tab.value.draftPath, from, to);
+                if (path !== tab.value.draftPath) tab.value.draftLocation = undefined;
+                tab.value.draftPath = path;
+            }
         }
         if (this.active) {
             const next = remapProjectPath(this.active, from, to);
@@ -4159,7 +4195,7 @@ export class SessionWorkbench implements WorkspaceController {
         const value = tab.value!, finish = this.presentationState?.begin?.() ?? this.uiPersistence?.begin?.();
         try {
             this.tabs.rename(tab.id, path, title); this.tabs.setIcon(path, event.remote ? harnessPresentation(value.draft?.remote?.kind ?? event.remote.profileId).icon : ENTITY_ICONS.chat);
-            value.active = path; value.branch = event.remote ? undefined : 'main'; value.draft = undefined; value.draftPath = undefined;
+            value.active = path; value.branch = event.remote ? undefined : 'main'; value.draft = undefined; value.draftPath = undefined; value.draftLocation = undefined;
             const mount = tab.panel.querySelector<HTMLElement>('.session-editor-mount')!;
             const confirming = value.editor?.commands.confirmDraft?.((createEditor?: EditorFactory) => event.remote
                 ? this.prepareRemoteDraft(tab, project!, event.draftId, {container: mount, createEditor,
@@ -4280,7 +4316,10 @@ export class SessionWorkbench implements WorkspaceController {
         preferences?: import('@nestos/llm-ui-adapter/contracts').SessionDraftPreferences, navigationCurrent?: () => boolean,
         opening?: {route?: string; remoteProfile?: string; prepared?: ProjectDraftOpening;
             projectId?: string; remoteAgents?: import('@nestos/llm-ui-adapter/contracts').RemoteAgentControls}): Promise<void> {
-        const resolvedFolder = opening?.route ? undefined : await this.creationFolder(parent);
+        const retainedLocation = !opening?.route && parent && navigationCurrent
+            ? this.tabs.values().find(tab => !tab.failed && tab.value?.draftPath === parent + '/@new')?.value?.draftLocation
+            : undefined;
+        const resolvedFolder = opening?.route || retainedLocation ? undefined : await this.creationFolder(parent);
         if (navigationCurrent && !navigationCurrent()) return;
         this.cancelViewLoad(); const load = this.viewLoads.begin();
         let receiver: IEditor | undefined;
@@ -4288,8 +4327,10 @@ export class SessionWorkbench implements WorkspaceController {
             await this.leaveEditor(); load.check();
             this.setRemoteFileAvailability(false);
             const opened = opening?.prepared ?? (opening?.route ? await this.backend.openProjectDraft!(opening.route) : undefined);
-            const folder = opened?.folder ?? resolvedFolder;
-            const project = opened?.project ?? await this.projects?.forFolder(folder);
+            const reusable = retainedLocation && this.tabs.get('draft:' + retainedLocation.project.project.id)?.value?.draftLocation === retainedLocation;
+            const location = reusable ? retainedLocation : undefined;
+            const folder = opened?.folder ?? location?.folder ?? resolvedFolder ?? (retainedLocation ? await this.creationFolder(parent) : undefined);
+            const project = opened?.project ?? location?.project ?? await this.projects?.forFolder(folder);
             load.check();
             if (!project || !this.projects || !folder) throw new Error('Project required for a draft');
             if (opening?.projectId && opening.projectId !== project.project.id) throw new Error(t('toolbox.unavailable'));
@@ -4354,6 +4395,7 @@ export class SessionWorkbench implements WorkspaceController {
             this.retainEditor(this.viewLoads.detach(load));
             if (tab.value) {
                 tab.value.draftPath = draftPath;
+                tab.value.draftLocation = {project, folder};
                 if (composer.id) tab.value.draft = {id: composer.id, projectId: project.project.id};
             }
             await this.selectPath(draftPath); this.onSelect(draftPath, 'replace');
@@ -4413,7 +4455,17 @@ export class SessionWorkbench implements WorkspaceController {
         catch { return undefined; }
     }
     resourceRoute(resource: string): string | undefined {
-        return this.tabs.get(resource)?.value?.draftPath;
+        const target = workbenchHarnessTarget(resource);
+        if (!target) return this.tabs.get(resource)?.value?.draftPath;
+        for (const tab of this.tabs.values()) {
+            const location = tab.value?.draftLocation;
+            if (!tab.failed && location?.project.project.id === target.projectId)
+                return remoteSessionPath(location.project.path, target.profileId, target.sessionId, target.archived);
+            if (tab.projectId !== target.projectId || !tab.value || tab.failed) continue;
+            const parsed = resolveBrowserTarget(tab.id);
+            if (parsed.kind === 'remote' && parsed.nativeSessionId === target.sessionId && parsed.profileId === target.profileId
+                && !!parsed.archived === target.archived) return tab.id;
+        }
     }
     getActiveResourceId(): string | null {
         return this.active && this.activeBranch !== undefined ? sessionRoute(this.active, this.activeBranch) : this.active;

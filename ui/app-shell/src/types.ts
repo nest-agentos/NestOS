@@ -91,6 +91,7 @@ export interface FlowEditorDeps {
 }
 
 export interface AppUI {
+    preloadNativeEditor?(): Promise<unknown>;
     prepareChatSubmission?(options: {commands: ICommandBus; agents: IAgentConfigService;
         choice: import('@nestos/llm-session/contracts').RootCallTarget; request: import('@nestos/llm-session/contracts').SubmissionRequest;
         files: File[]; assets?: IFileSystem; signal: AbortSignal; referenceScope?: import('@nestos/app-contracts').ResourceScope}): Promise<import('@nestos/llm-session/contracts').SubmissionRequest>;

@@ -488,7 +488,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
                 uiState.port(scope), windowState.port(scope),
             ]));
-            const module = createProjectModule({ bindExplanation,services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
+            const module = createProjectModule({ preloadNativeEditor: options.ui.preloadNativeEditor, bindExplanation,services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
                 onUnavailableResource: services.kanban ? unavailableResource(services.kanban) : undefined,
                 createLoopFromSession: services.kanban?.startRecordConversation ? boards.createLoop : undefined,
                 projectDream: services.dream && {service: services.dream,
@@ -807,7 +807,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const harness = isProjectWorkspace(workspaceId) && workbenchHarnessTarget(resourceId);
             if (harness) {
                 const prepared = revision === 1 && resourceId === startupRoute.resource ? opened?.conversationWorkbench : undefined;
-                resourceId = prepared?.resourceId ?? remoteSessionPath((await services.projects.get(harness.projectId)).path,
+                const retained = resourceId && managerCache.get(workspaceId)?.resourceRoute?.(resourceId);
+                resourceId = prepared?.resourceId ?? retained ?? remoteSessionPath((await services.projects.get(harness.projectId)).path,
                     harness.profileId, harness.sessionId, harness.archived);
                 if (closed || revision !== navigationRevision) return;
             }

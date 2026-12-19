@@ -8,7 +8,7 @@ import { setupHitlVfsBridge } from '../workspaces/hitl-bridge';
 import { createWorkspaceModule, type WorkspaceModule } from '../workspaces/module';
 import { SessionWorkbench, type SessionWorkbenchOptions } from './SessionWorkbench';
 
-interface ProjectModuleOptions extends Pick<SessionWorkbenchOptions, 'bindExplanation' | 'opening' | 'onUnavailableResource' | 'openProjectDecisions' | 'projectDream' | 'createLoopFromSession' | 'sidebar' | 'container' | 'factory' | 'createFactory' | 'fileFactory' | 'onSelect' | 'onBeforeNavigate' | 'hostContext' | 'sessionSkills' | 'onSidebarReady' | 'initialResource' | 'deferNavigation' | 'uiPersistence' | 'workbenchState' | 'windows' | 'projectSyncSetup' | 'projectSyncDirectory' | 'ownCellsProjects'> {
+interface ProjectModuleOptions extends Pick<SessionWorkbenchOptions, 'bindExplanation' | 'opening' | 'onUnavailableResource' | 'openProjectDecisions' | 'projectDream' | 'createLoopFromSession' | 'sidebar' | 'container' | 'factory' | 'preloadNativeEditor' | 'createFactory' | 'fileFactory' | 'onSelect' | 'onBeforeNavigate' | 'hostContext' | 'sessionSkills' | 'onSidebarReady' | 'initialResource' | 'deferNavigation' | 'uiPersistence' | 'workbenchState' | 'windows' | 'projectSyncSetup' | 'projectSyncDirectory' | 'ownCellsProjects'> {
     management?: SessionWorkbenchOptions['management'];
     backend: import('@nestos/app-contracts/services').ApplicationBackend;
     services: Pick<ApplicationServices, 'vfs' | 'sessionRepository' | 'sessionFiles' | 'kernel' | 'directoryMounts' | 'sessionManager' | 'flowEngine' | 'projects' | 'commandBus' | 'projectSync' | 'digitalTwin' | 'prepareSession' | 'agentService'>;
