@@ -57,7 +57,7 @@ it('migrates compact conversation rows and publishes consistent batched updates 
     try{
         const fs=await manager.openFileSystem('/'),legacy=new KanbanAutomationJournal(fs);
         await legacy.open();
-        await legacy.update('record-conversation:c',()=>({id:'c',boardId:'b',binding:{projectId:'p',directory:'PRIVATE'}}));
+        await legacy.update('record-conversation:c',()=>({id:'c',boardId:'b',initialContext:'PRIVATE',phase:'prepared',binding:{projectId:'p',directory:'PRIVATE'}}));
         await legacy.update('decision-conversation-proposal:c',()=>({record:{title:'Start',content:'PRIVATE'}}));
         const baseline=await conversationSummaries(legacy,['c']);
         const journal=new KanbanAutomationJournal(fs,{projection:deliveryProjection});
@@ -68,6 +68,8 @@ it('migrates compact conversation rows and publishes consistent batched updates 
         const reads=vi.spyOn(journal,'getMany');
         expect(await conversationSummaries(journal,['c'])).toMatchObject([{title:'Updated',sessionId:'s',binding:{projectId:'p'}}]);
         expect(reads).toHaveBeenCalledExactlyOnceWith([conversationIndexKey('c')]);
+        await journal.claim('record-conversation:c');
+        expect(await conversationSummaries(journal,['c'])).toMatchObject([{navigation:{id:'c',binding:true,phase:'submitting'}}]);
         expect(JSON.stringify(await journal.get(conversationIndexKey('c')))).not.toContain('PRIVATE');
     }finally{await manager.dispose();}
 });

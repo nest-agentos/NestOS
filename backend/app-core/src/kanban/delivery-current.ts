@@ -62,7 +62,7 @@ async function refresh(tx:Tx,path:string,target:Target,raw:string){
 
 // Only domain writes and the one-time migration maintain this read model.
 export const deliveryProjection={
-    version:'management-current/1+verification/1+conversation/1+settled/1+entry/1',
+    version:'management-current/1+verification/1+conversation/2+settled/1+entry/1',
     async publish(tx:Tx,path:string,changes:ReadonlyMap<string,unknown>){
         await publishVerification(tx,path,changes);
         await publishConversations(tx,path,changes);

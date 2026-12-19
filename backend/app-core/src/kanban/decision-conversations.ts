@@ -1,3 +1,4 @@
+import {conversationSummaries} from './conversation-index';
 import {retainedManagementChannel} from './retained-management-directory';
 import {adoptPlanningConversation,retainAnsweredRequests} from './adopt-planning-conversation';
 import {resolveKanbanPluginRequest} from './session-request-plugins';
@@ -50,7 +51,13 @@ export function decisionConversations(options:DecisionConversationOptions) {
     });
     const conversations=createRecordConversations({...options,port});
     return {adoptPlanning:adoptPlanningConversation(options,conversations.startRecordConversation),removeRecordConversations:conversations.removeRecordConversations,controlRecordConversation:conversations.controlRecordConversation,openRecordCoordination:recordCoordination(options),startRecordConversation:conversations.startRecordConversation,scan:conversations.scan,quiesce:conversations.quiesce,recordConversations:async(boardId:string)=>{
-        return decisionConversationViews(options,await conversations.recordConversations(boardId));
+        const summaries=new Map<string,Awaited<ReturnType<typeof conversationSummaries>>[number]>();
+        const rows=await conversations.recordConversations(boardId,async ids=>{
+            const entries=await conversationSummaries(options.journal,ids);
+            entries.forEach((entry,i)=>summaries.set(ids[i],entry));
+            return entries.map(entry=>entry.navigation);
+        });
+        return decisionConversationViews(options,rows,rows.map(row=>summaries.get(row.id)!));
     }};
 }
 

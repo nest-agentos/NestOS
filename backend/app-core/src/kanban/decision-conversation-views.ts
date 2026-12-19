@@ -5,8 +5,8 @@ import type {KanbanRecordConversation} from '@nestos/kanban/contracts';
 import type {DecisionConversationOptions} from './decision-conversation-ports';
 
 /** Recover known Session identities even when enqueueing failed before the public receipt was saved. */
-export async function decisionConversationViews(options:DecisionConversationOptions,rows:KanbanRecordConversation[]):Promise<KanbanRecordConversation[]> {
-    const values=await conversationSummaries(options.journal,rows.map(row=>row.id));
+export async function decisionConversationViews(options:DecisionConversationOptions,rows:KanbanRecordConversation[],prepared?:Awaited<ReturnType<typeof conversationSummaries>>):Promise<KanbanRecordConversation[]> {
+    const values=prepared??await conversationSummaries(options.journal,rows.map(row=>row.id));
     const folders=new Map<string,ReturnType<DecisionConversationOptions['projects']['get']>>();
     return Promise.all(rows.map(async(row,index)=>{
         const {title,sessionId:native,binding,proposed,cancellation,reports,proposalAt,savedAt}=values[index];
