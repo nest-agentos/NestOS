@@ -4,7 +4,6 @@ import { installViewProjections } from '@nestos/app-transport/application';
 import { APPBUS_KANBAN_DECISION_QUERY, createNestosAppBusClient, overlayAppBusKanban, QueryBatcher } from '@nestos/app-transport/http';
 import type { KanbanDecisionQuery } from '@nestos/kanban/contracts';
 import { ViewNotifications } from '@nestos/node-host/http';
-import type { ServerResponse } from 'node:http';
 import type { Call, Reply, WireValue } from '@nestos/app-transport/rpc';
 import {observeConversation} from '../../../backend/app-core/src/projects/conversation-view';
 
@@ -205,7 +204,7 @@ it('keeps a slow capability query from blocking a different capability in the sa
 });
 it('sends ordered notifications with one snapshot refresh per event batch', async () => {
     vi.useFakeTimers(); const write = vi.fn(), refresh = vi.fn(async (): Promise<WireValue[]> => []);
-    const queue = new ViewNotifications(() => ({ write, writableLength: 0, destroyed: false } as unknown as ServerResponse), refresh, error => { throw error; });
+    const queue = new ViewNotifications(() => ({ write, end: vi.fn(), destroyed: false }), refresh, error => { throw error; });
     for (let index = 0; index < 100; index++) await queue.enqueue({ target: 'listener', method: 'call', args: [index], notification: true });
     await vi.advanceTimersByTimeAsync(16);
     expect(refresh).toHaveBeenCalledTimes(1); expect(write).toHaveBeenCalledTimes(1);
@@ -217,7 +216,7 @@ it('bounds all notification batches while refresh is blocked and coalesces repea
     const blocked = new Promise<void>(resolve => { resume = resolve; });
     const stream = { write: vi.fn(), end: vi.fn(), writableLength: 0, destroyed: false };
     const refresh = vi.fn(async () => { await blocked; return []; });
-    const queue = new ViewNotifications(() => stream as unknown as ServerResponse, refresh, error => { throw error; });
+    const queue = new ViewNotifications(() => stream, refresh, error => { throw error; });
     await queue.enqueue({ target: 'event', method: 'call', args: [0] }); await vi.advanceTimersByTimeAsync(16);
     for (let index = 1; index <= 200; index++) {
         await queue.enqueue({ target: 'event', method: 'call', args: [index] }); await queue.enqueue();
@@ -232,7 +231,7 @@ it('bounds all notification batches while refresh is blocked and coalesces repea
 it('includes in-flight notification calls in the queue limit', async () => {
     vi.useFakeTimers(); let resume!: () => void;
     const stream = { write: vi.fn(), end: vi.fn(), writableLength: 0, destroyed: false };
-    const queue = new ViewNotifications(() => stream as unknown as ServerResponse, () => new Promise(resolve => { resume = () => resolve([]); }), console.error);
+    const queue = new ViewNotifications(() => stream, () => new Promise(resolve => { resume = () => resolve([]); }), console.error);
     await queue.enqueue({ target: 'event', method: 'call', args: [] }); await vi.advanceTimersByTimeAsync(16);
     for (let index = 0; index < 256; index++) { await queue.enqueue({ target: 'event', method: 'call', args: [] }); await vi.advanceTimersByTimeAsync(16); }
     expect(stream.end).toHaveBeenCalledOnce(); resume(); await vi.advanceTimersByTimeAsync(16);
@@ -306,7 +305,7 @@ it('returns a snapshot reference instead of retransmitting unchanged native hist
 it('bounds notification bytes including a blocked in-flight batch', async () => {
     vi.useFakeTimers(); let resume!: () => void;
     const stream = { write: vi.fn(), end: vi.fn(), writableLength: 0, destroyed: false };
-    const queue = new ViewNotifications(() => stream as unknown as ServerResponse, () => new Promise(resolve => { resume = () => resolve([]); }), console.error);
+    const queue = new ViewNotifications(() => stream, () => new Promise(resolve => { resume = () => resolve([]); }), console.error);
     const call = { target: 'event', method: 'call', args: ['x'.repeat(600_000)] };
     await queue.enqueue(call); await vi.advanceTimersByTimeAsync(16); await queue.enqueue(call);
     expect(stream.end).toHaveBeenCalledExactlyOnceWith('VIEW_NOTIFICATION_QUEUE_LIMIT', undefined,
