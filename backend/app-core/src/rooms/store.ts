@@ -5,7 +5,8 @@ import {roomArchiveSettled, type RoomArchiveRef} from './archive';
 import type {RoomTurnResult} from './turn-result';
 import type {WorkflowRepository,WorkflowRepositoryFactory} from './workflow-repository';
 import {interactivePlan} from './workflow-discussion';
-import {sha256HexSync} from '@nestos/common';
+import {roomErrorCode} from './turn-result';
+import {createModuleLogger,randomUUID,sha256HexSync} from '@nestos/common';
 
 export interface RoomBatchEntry {
     id: string;
@@ -108,6 +109,13 @@ function roomBranches(room?: RoomRecord): NonNullable<RoomSummary['branches']> {
         .map(({id, name, createdAt, updatedAt}) => ({id, name, createdAt, updatedAt}));
 }
 
+const log=createModuleLogger('room');
+function legacyOnly(index:RoomSummary[],db?:WorkflowRepository){
+    if(!index.length||!db)return index;
+    const adopted=db.adoptedRooms?.(index.map(row=>row.id));
+    return index.filter(row=>!(adopted?.has(row.id)??db.roomDocument(row.id)));
+}
+
 export class RoomStore {
     constructor(private readonly fs: IFileSystem,private readonly workflows?:WorkflowRepositoryFactory) {}
     async workflow(projectId:string,create=false) {
@@ -118,28 +126,42 @@ export class RoomStore {
         return `/var/lib/projects/${projectId}/rooms.seq`;
     }
     async unmanaged(projectId:string):Promise<RoomSummary[]>{
-        const legacy=await this.listLegacy(projectId);
-        if(!legacy.length)return legacy;
-        const db=await this.workflow(projectId);
-        if(!db)return legacy;
-        const adopted=db.adoptedRooms?.(legacy.map(row=>row.id));
-        return legacy.filter(row=>!(adopted?.has(row.id)??db.roomDocument(row.id)));
+        const path=this.path(projectId),index=await this.legacyIndex(path);
+        if(!index.length)return [];
+        const rows=await this.hydrateLegacy(path,index,await this.workflow(projectId));
+        return rows.sort((a,b)=>(b.updatedAt??0)-(a.updatedAt??0)||a.id.localeCompare(b.id));
     }
     async list(projectId: string): Promise<RoomSummary[]> {
-        const [legacy,db]=await Promise.all([this.listLegacy(projectId),this.workflow(projectId)]);
-        const current=db?.roomSummaries() ?? [];
-        const adopted=new Set(current.map(room=>room.id));
-        return [...legacy.filter(room=>!adopted.has(room.id) && !db?.roomDocument(room.id)),...current]
-            .sort((a,b)=>(b.updatedAt ?? 0)-(a.updatedAt ?? 0) || a.id.localeCompare(b.id));
+        const path=this.path(projectId);
+        const [index,db]=await Promise.all([this.legacyIndex(path),this.workflow(projectId)]);
+        const legacy=await this.hydrateLegacy(path,index,db);
+        const current=db?.roomSummaries()??[],adopted=new Set(current.map(room=>room.id));
+        return [...legacy.filter(room=>!adopted.has(room.id)),...current]
+            .sort((a,b)=>(b.updatedAt??0)-(a.updatedAt??0)||a.id.localeCompare(b.id));
     }
-    private async listLegacy(projectId:string):Promise<RoomSummary[]> {
-        const path = this.path(projectId);
-        if (!await this.fs.driver.exists(path)) return [];
-        const index = decode<RoomSummary[]>(await this.fs.meta.seq!.getEntry(path, 'index')) ?? [];
-        const missing = index.filter(item => !item.branches).map(item => item.id);
-        const existing = missing.length ? await this.fs.meta.seq!.getEntries(path, missing) : {};
-        return index.map(item => item.branches ? item : {...item, branches: roomBranches(decode<RoomRecord>(existing[item.id] ?? null))})
-            .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || a.id.localeCompare(b.id));
+    private async legacyIndex(path:string){
+        if(!await this.fs.driver.exists(path))return [];
+        return decode<RoomSummary[]>(await this.fs.meta.seq!.getEntry(path,'index'))??[];
+    }
+    private async hydrateLegacy(path:string,index:RoomSummary[],db?:WorkflowRepository){
+        const visible=legacyOnly(index,db),missing=visible.filter(row=>!row.branches).map(row=>row.id);
+        if(!missing.length)return visible;
+        const seq=this.fs.meta.seq!,records=await seq.getEntries(path,missing);
+        const updates=new Map(missing.filter(id=>records[id]).map(id=>[id,roomBranches(decode<RoomRecord>(records[id]))]));
+        if(updates.size&&seq.transaction){
+            const operationId=randomUUID(),start=performance.now(),stage='room.branch-index';
+            try{
+                const changed=await seq.transaction(async tx=>{
+                    const current=decode<RoomSummary[]>(await tx.getEntry(path,'index'));
+                    if(JSON.stringify(current)!==JSON.stringify(index))return false;
+                    const rows=index.map(row=>updates.has(row.id)?{...row,branches:updates.get(row.id)}:row);
+                    await tx.setEntry(path,'index',JSON.stringify(rows));
+                    return true;
+                },path);
+                log.debug(stage,{operationId,stage,result:changed?'success':'superseded',count:updates.size,durationMs:performance.now()-start});
+            }catch(error){log.warn(stage,{operationId,stage,result:'failure',code:roomErrorCode(error),durationMs:performance.now()-start});}
+        }
+        return visible.map(row=>row.branches?row:{...row,branches:updates.get(row.id)??[]});
     }
     async read({projectId, roomId}: RoomScope): Promise<RoomRecord> {
         return await this.find({projectId, roomId}) ?? fail('ROOM_NOT_FOUND');

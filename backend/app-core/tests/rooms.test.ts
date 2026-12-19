@@ -681,3 +681,19 @@ it('starts a workflow receipt timeout at dispatch and excludes settled parallel 
     expect(effectiveReason({...queued,nativeDispatch:'native',active:{...active,deadline:turnDeadline()}})).toBe('running');
     expect(effectiveReason({...queued,nativeDispatch:'native'})).toBe('unverified');
 });
+
+it('materializes legacy branch summaries once and skips already adopted rooms',async()=>{
+    const {manager}=await createVFS({rootBackend:new MemoryBackend()});
+    try{
+        const fs=await manager.openFileSystem('/'),path='/var/lib/projects/p/rooms.seq',seq=fs.meta.seq!;
+        await fs.driver.createFile({parentPath:'/var/lib/projects/p',name:'rooms.seq',type:'seqfile',recursive:true});
+        await seq.setEntry(path,'index',JSON.stringify([{id:'a',title:'A'},{id:'b',title:'B'}]));
+        await seq.setEntry(path,'a',JSON.stringify({branches:[{id:'main'},{id:'topic',name:'Topic'}],messages:['PRIVATE']}));
+        const store=new RoomStore(fs,async()=>({adoptedRooms:()=>new Set(['b'])} as never));
+        const reads=vi.spyOn(seq,'getEntries');
+        expect(await store.unmanaged('p')).toMatchObject([{id:'a',branches:[{id:'topic'}]}]);
+        expect(await store.unmanaged('p')).toMatchObject([{id:'a',branches:[{id:'topic'}]}]);
+        expect(reads.mock.calls).toEqual([[path,['a']]]);
+        expect(await seq.getEntry(path,'index')).not.toContain('PRIVATE');
+    }finally{await manager.dispose();}
+});
