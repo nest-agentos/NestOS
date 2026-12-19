@@ -8,6 +8,7 @@ import type {PageOptions as RoomPageOptions,RoomBackend,RoomPage} from '../rooms
 import {workflowList, type WorkflowList} from '../rooms/workflow-list';
 import {roomDirectoryEntries} from '../rooms/sidebar';
 import { fileWindowLabel } from '@nestos/workbench';
+import {bindSessionDocuments, sessionDocumentRoute} from './session-document';
 import {resolveSystemPath, systemLineOffset} from './system-path';
 import type {KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
 import type {SessionSubmission} from '@nestos/llm-flow/contracts';
@@ -3299,6 +3300,15 @@ export class SessionWorkbench implements WorkspaceController {
         return { context: project?.displayName ?? project?.name,
             location: target.kind === 'files' || target.kind === 'project-files' ? target.path : folder ?? '/' };
     }
+    private async openSessionDocument(mount: HTMLElement, path: string, anchor?: string): Promise<void> {
+        const source = this.active, tab = this.tabs.current, assets = this.assets;
+        if (!source || !tab?.panel.contains(mount)) return;
+        const session = assets ? {root: await this.sessionPath(source), attachments: assets.driver} : undefined;
+        const folder = session ? folderPathFromBrowserPath(session.root) : folderPathFromBrowserPath(source);
+        const route = await sessionDocumentRoute(path, folder ? folderBrowserPath(folder) : undefined, session);
+        if (this.closed || !this.visible || this.active !== source || this.tabs.current !== tab) return;
+        await this.openLinkedFile(route, anchor);
+    }
     private async editorMount(folder?: string | null, sessionId?: string, prepared?: { manifest?: ConversationManifest; project?: ProjectFolder | null }): Promise<HTMLElement> {
         const mount = document.createElement('div'); mount.className = 'session-editor-mount';
         const project = prepared && 'project' in prepared ? prepared.project : await this.projectForOpen(folder);
@@ -3312,6 +3322,8 @@ export class SessionWorkbench implements WorkspaceController {
                 ? target.path : folder ?? project?.path ?? '/');
         }
         if (sessionId && manifest) this.tabs.title(this.tabs.current!.id, manifest.title);
+        if (sessionId || !prepared?.manifest) bindSessionDocuments(mount,
+            (path, anchor) => this.openSessionDocument(mount, path, anchor), error => this.report(error));
         this.tabs.content.append(mount); return mount;
     }
     private async openProjectFile(resource: string, target: { folder: string; path: string }, load: ViewLoad, opening?: OpenResourceOptions['systemPathOpening']) {

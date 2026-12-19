@@ -113,7 +113,8 @@ it.each([
         ? {sessions:[{...native,id:'older',title:'Older native session'}],nextCursor:null}
         : {sessions:[...sessionList],nextCursor:'older/before+='}),read:vi.fn(async () => ({session:{...native},turns:[{items:[{id:'a',type:'agentMessage',text:'Remote native history'}]}]})),
         fork:vi.fn(async (_profile,id,name) => {const session={...native,id:'branched-native',title:name ?? 'Alternative',parentSessionId:id};sessionList.push(session);return {session};}),create:vi.fn(async () => {const session={...native,id:'new-native'};sessionList.push(session);return {session};}),resume:vi.fn(async () => ({session:{...native}})),turn:vi.fn(async () => ({turnId:'t'})),eventSnapshot:vi.fn(async () => ({epoch:'ev',cursor:0,gap:false,events:[],requests:[]})),respond:vi.fn(),interrupt:vi.fn(),operation:vi.fn(),close:vi.fn(async () => {})};
-    vi.mocked(peer.read).mockImplementation(async (_profile,id) => ({session:{...native,id},turns:[{items:[{id:'a',type:'agentMessage',text:'Remote native history'}]}]}));
+    const historyText = mode === 'cold' ? 'Remote native history [design](doc/design/session-swarm-kanban-event-flows.md)' : 'Remote native history';
+    vi.mocked(peer.read).mockImplementation(async (_profile,id) => ({session:{...native,id},turns:[{items:[{id:'a',type:'agentMessage',text:historyText}]}]}));
     const state = new Map<string, string>();
     const clientState: NonNullable<ProjectClient['clientState']> = async (_project, input) => {
         const value = state.get(input.key) ?? null;
@@ -171,6 +172,11 @@ it.each([
                 expect(prepareLocalChat).not.toHaveBeenCalled();
                 expect(peer.read).toHaveBeenCalledTimes(nativeReads);
                 const panel = coldEditor.querySelector('.workbench-tabs__panel:not([hidden])')!;
+                const openDocument = vi.spyOn(cold, 'openResource').mockResolvedValueOnce(undefined);
+                panel.querySelector<HTMLAnchorElement>('a[href="doc/design/session-swarm-kanban-event-flows.md"]')!.click();
+                await vi.waitFor(() => expect(openDocument).toHaveBeenCalledWith(
+                    folderBrowserPath(project.path) + '/@files/doc/design/session-swarm-kanban-event-flows.md'));
+                openDocument.mockRestore();
                 const input = panel.querySelector('.llm-chat__input');
                 expect(input).not.toBeNull();
                 await cold.setNavigationVisible(true);
