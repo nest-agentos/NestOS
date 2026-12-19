@@ -45,7 +45,7 @@ async function readTags(services:LocalApplicationServices,repository:ISessionRep
     try {
         const {signature, cursor, tokens, boundary, selection} = parseQuery(query);
         if (query.familyParent) return await readFamilyChildren(services, repository, query.familyParent, readRooms);
-        const {allowed, legacy, projectCount} = await prepareSources({services, repository, query, tokens, boundary, selection, readRooms}, projects);
+        const {allowed, legacy, projectCount} = await prepareSources({services, repository, query, tokens, boundary, selection, readRooms}, projects, operationId);
         const page = await readOrderedPage(projects.flatMap(item => item.sources), cursor, batchSize, compare);
         const failures = [...projects.flatMap(project => project.failures), ...page.errors.map(({source, error}) => failure(JSON.parse(source)[0], error))];
         const rows = await presentRows(page.nodes, services, failures, query.expandedSessionKey);
@@ -63,7 +63,7 @@ async function readTags(services:LocalApplicationServices,repository:ISessionRep
     } finally {await Promise.allSettled(projects.map(item => item.close?.()));}
 }
 
-async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectSources[]) {
+async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectSources[], operationId: string) {
     const {services, repository, query} = input;
     const [folders, fs, documents] = await Promise.all([repository.listFolders(), services.vfs.openFileSystem('/'),
         readUiDocuments(services.vfs, [RESOURCE_TAGS_DOCUMENT])]);
@@ -72,9 +72,10 @@ async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectS
         ? allowed.filter(project => input.selection.projectIds.has(project.project.id)) : allowed;
     const groups = projectSessionGroups(folders, allowed.map(project => project.path));
     const store = new SeqProjectTagStore(fs), legacy = readLegacy(documents[RESOURCE_TAGS_DOCUMENT]);
+    const roots = await firstRootWindow(input, scoped.flatMap(project => groups.get(project.path) ?? []), operationId);
     const selected = new Set(scoped.map(project => project.project.id));
     await mapConcurrent(query.cursor ? scoped : allowed, 4, async project => {
-        projects.push(await loadProject(project, groups.get(project.path) ?? [], store, {...input, legacy}, selected.has(project.project.id)));
+        projects.push(await loadProject(project, groups.get(project.path) ?? [], store, {...input, legacy, roots}, selected.has(project.project.id)));
     });
     return {allowed, legacy, projectCount: scoped.length};
 }
@@ -213,7 +214,26 @@ interface Context {
     selection: TagSelection;
     boundary?: OrderKey;
     readRooms: ReadRooms;
+    roots?: Map<string, SessionSummary[]>;
     legacy: LegacyTags;
+}
+
+async function firstRootWindow(context: Omit<Context, 'legacy'>, folders: string[], operationId: string) {
+    const started = performance.now();
+    const {query, repository, selection, tokens} = context;
+    if (query.cursor || query.archived || query.attentionOnly !== 'all' || tokens.length || selection.userTags.length
+        || selection.untagged || !['session', 'all'].includes(query.kind) || !repository.listChildSummaries) return;
+    const allowed = folders.filter(folder => !isManagementFolder(folder));
+    // Leave a candidate beyond the merged page so continuation is observable even with only local roots.
+    const rows = await repository.listActiveRootWindow?.(allowed, batchSize + 2).catch(error => {
+        log.warn('workbench.tags.page', {operationId, stage: 'root-window', result: 'fallback',
+            code: failure('', error).code, durationMs: Math.round(performance.now() - started)});
+        return undefined;
+    });
+    if (!rows) return;
+    const groups = new Map(allowed.map(folder => [folder, [] as SessionSummary[]]));
+    for (const row of rows) groups.get(row.folder!)!.push(row);
+    return groups;
 }
 
 async function loadProject(project: ProjectFolder, groups: string[], store: SeqProjectTagStore, context: Context, selected: boolean): Promise<ProjectSources> {
@@ -252,8 +272,8 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
     }
     if (includes('session')) {
         const unfiltered = idle && !wantArchived && !context.tokens.length && !selection.userTags.length && !selection.untagged;
-        result.sources.push(...groups.map(folder => unfiltered && repository.listChildSummaries && !isManagementFolder(folder)
-            ? localRootSource(repository, project, folder) : localSource(repository, project, folder)));
+        result.sources.push(...groups.filter(folder => context.roots?.get(folder)?.length !== 0).map(folder => unfiltered && repository.listChildSummaries && !isManagementFolder(folder)
+            ? localRootSource(repository, project, folder, context.roots?.get(folder)) : localSource(repository, project, folder)));
         const timeline = await new RemoteSessionProjection(services.projects, undefined, services.archivedNativeDeletion?.pending).timeline(project, undefined, batchSize, {includeControls: false, archived: wantArchived, groupFamilies: true});
         result.close = () => timeline.close();
         result.sources.push(...timeline.sources.map(source => remoteSource(project, source, wantArchived)));
@@ -330,8 +350,9 @@ function localSource(repository: ISessionRepository, project: ProjectFolder, fol
     }};
 }
 
-function localRootSource(repository: ISessionRepository, project: ProjectFolder, folder: string): Source {
+function localRootSource(repository: ISessionRepository, project: ProjectFolder, folder: string, initial?: SessionSummary[]): Source {
     return {id: sourceId(project, 'roots:' + folder), cursorAfter: item => item.after!, async read(cursor) {
+        if (initial && !cursor) return {nodes: initial.map(item => localRow(project, item))};
         const {items, nextCursor} = await repository.listSummaryPage(folder, {cursor, limit: batchSize, rootsOnly: true, includeParentTitles: false});
         return {nodes: items.map(item => localRow(project, item)), nextCursor};
     }};

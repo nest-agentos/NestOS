@@ -69,6 +69,10 @@ async function indexParent(tx: ISeqFileTransaction, id: string, summary?: Sessio
 // Read navigation, relocation fences and child counts from one snapshot, bounded by the page.
 export async function readRecentSummaries(tx:ISeqFileReadTransaction,query:SeqKeyQuery,roots:boolean){
     const {keys,values,hasMore}=await recentWindow(tx,query);
+    return {rows: await readNavigationKeys(tx, keys, roots, values), hasMore};
+}
+
+export async function readNavigationKeys(tx: ISeqFileReadTransaction, keys: string[], roots: boolean, values?: string[]) {
     const ids=keys.map(key=>key.slice(key.lastIndexOf('/')+1));
     const fields=ids.flatMap(id=>roots?['moving/'+id,countKey(id)]:['moving/'+id]);
     const request=values?fields:keys.concat(fields);
@@ -78,7 +82,7 @@ export async function readRecentSummaries(tx:ISeqFileReadTransaction,query:SeqKe
         if(raw===undefined)throw new FSError('EIO','Missing recent Session summary in snapshot');
         return {raw,id,moving:Object.hasOwn(entries,'moving/'+id),hasChildren:Number(entries[countKey(id)]??0)>0};
     });
-    return {rows,hasMore};
+    return rows;
 }
 
 async function recentWindow(tx:ISeqFileReadTransaction,query:SeqKeyQuery){

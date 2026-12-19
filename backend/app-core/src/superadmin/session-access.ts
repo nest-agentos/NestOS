@@ -95,6 +95,10 @@ export function protectManagementRepository(repository: ISessionRepository, mana
             const authorized = await managementRows(management, rows);
             return managementProject === 'all' ? [...rows.filter(row => !isManagementFolder(row.folder ?? row.path)), ...authorized] : authorized;
         };
+        if (key === 'listActiveRootWindow') return async (folders: string[], limit: number) => {
+            if (managementProject === true || folders.some(folder => isManagementFolder(folder))) return;
+            return target.listActiveRootWindow!(folders, limit);
+        };
         if (key === 'listSummaryPage') return async (folder: string | null, options: Parameters<ISessionRepository['listSummaryPage']>[1]) => {
             const managed = isManagementFolder(folder);
             if (managementProject !== 'all' && managed !== managementProject) return {items: []};

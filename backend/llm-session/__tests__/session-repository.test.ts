@@ -489,3 +489,24 @@ it('reads relocation fences and child flags for only the selected navigation win
     expect(scan).not.toHaveBeenCalled();
     await fs.meta.seq!.deleteEntry('/var/lib/sessions/folders.seq','moving/'+other);
 });
+
+it('maintains the active root window across folder moves, archive, deletion and reopening', async () => {
+    await repository.createFolder('/One');
+    await repository.createFolder('/Two');
+    const root = await repository.createSession('Root', '/One');
+    await repository.createSession('Child', '/One', root);
+    const other = await repository.createSession('Other', '/Two');
+    const read = () => repository.listActiveRootWindow(['/One'], 10);
+    expect(await read()).toMatchObject([{id: root, hasChildren: true}]);
+    await repository.updateManifest(other, {folder: '/One'});
+    expect(await read()).toHaveLength(2);
+    await repository.updateManifest(other, {archivedAt: Date.now()});
+    expect(await read()).toMatchObject([{id: root}]);
+    await repository.updateManifest(other, {archivedAt: undefined});
+    await repository.deleteSession(other);
+    const reopened = new SessionRepository(fs);
+    try {
+        await reopened.init();
+        expect(await reopened.listActiveRootWindow(['/One', '/Two'], 10)).toMatchObject([{id: root}]);
+    } finally {await reopened.dispose();}
+});

@@ -33,6 +33,7 @@ it('filters older sessions in each project, merges bounded pages and excludes ac
     const read = (query: WorkbenchTagQuery) => readWorkbenchTags(bindLocalApplicationServices(appRef), appRef.sessionRepository, query, async () => []);
     const summaryPage = vi.spyOn(app.sessionRepository, 'listSummaryPage');
     const unfiltered = await read(filters);
+    expect(summaryPage).not.toHaveBeenCalled();
     expect(unfiltered.rows).toHaveLength(50);
     expect(unfiltered.cursor).toEqual(expect.any(String));
     expect(unfiltered.facets?.tags).toContain('Archive review');

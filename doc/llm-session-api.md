@@ -178,6 +178,7 @@ class SessionRepository implements ISessionRepository {
     list(): Promise<ConversationManifest[]>;
     listSummaries(): Promise<SessionSummary[]>;
     walkSummaries(visit: (summary: SessionSummary) => boolean | void | Promise<boolean | void>): Promise<void>;
+    listActiveRootWindow?(folders: string[], limit: number): Promise<SessionSummary[] | undefined>;
     listSummaryPage(folder: string | null, options: {cursor?: string; limit: number; agentId?: string}): Promise<{items: SessionSummary[]; nextCursor?: string}>;
     deleteSession(sessionId: string): Promise<void>;
 
@@ -878,6 +879,8 @@ initializeConversationSystem 在已配置独立调用宿主时返回 independent
 ### 提取助手正文
 
 `assistantResponseText(round)` 从 `@nestos/llm-session/contracts` 导出，只拼接 assistant 的文本内容，不包含 reasoning/thinking、工具、图片或用户输入。生成回填与应用层的 `ApplicationBackend.sessionResponse` 共用此实现，后者提供按分支、轮次或提交操作选择结果的只读 API。
+
+工作台默认首屏使用 `listActiveRootWindow`。支持结构化 SeqFile 的后端在 `folders.seq` 的 `session-roots/` 上维护目录、归档时间和修改时间两组复合索引。首次定义时回填，以后随导航摘要同事务维护。查询只接受宿主已授权的普通目录，SQL 先排除归档并按修改时间倒序取候选，再在同一快照读取摘要、迁移标记和子项计数。50 行首屏最多取 53 个索引键、52 个摘要，未限制 SQLite 内部扫描量。遇到边界同时间、迁移中、超过 100 个目录或后端不支持时沿用逐目录分页。总管目录独立鉴权，续页沿用原目录游标。远端和蜂群保留各自的授权来源。
 
 `listSummaryPage` 使用 navigation-version=4 的目录/来源/修改时间有序摘要索引，在底层限制返回行数；不加载 history、UI 草稿或完整 manifest。索引随权威摘要原子维护，升级时重建。仅为可见项按需批量补充 `parentTitle`；完整组织检查仍使用原有仓储接口。
 

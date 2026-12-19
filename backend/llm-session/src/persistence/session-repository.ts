@@ -1,3 +1,4 @@
+import {prepareRootWindow, readRootWindow} from './session-root-window';
 import {readBranchHistory} from './branch-history-reader';
 import {seqKeys} from '@nestos/vfs-core/seq';
 import { attachChildFlags, childNavigationPrefix, resetFamilyNavigation, serializeSessionSummary, indexSessionSummary, navigationPrefix, NAVIGATION_VERSION, NAVIGATION_REVISION, NAVIGATION_SCHEMA, readRecentSummaries, recentNavigationPrefix, recentNavigationKey, sessionDeletionKey } from './session-navigation-index';
@@ -55,6 +56,7 @@ export class SessionRepository implements ISessionRepository {
         await this.ensureFolderRecord();
         const navigationVersion = await this.fs.meta.seq!.getEntry(FOLDERS_PATH, NAVIGATION_VERSION);
         await this.ensureNavigationIndex(navigationVersion);
+        this.rootIndex = await prepareRootWindow(this.fs);
     }
     async dispose(): Promise<void> {
         this.closed = true;
@@ -414,6 +416,23 @@ export class SessionRepository implements ISessionRepository {
             seq.readTransaction ? seq.readTransaction(read, FOLDERS_PATH) : seq.transaction!(read)]);
         return rows.filter(row => !moving.has(row.id)).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     }
+    private rootIndex = false;
+    async listActiveRootWindow(folders: string[], limit: number) {
+        if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
+        if (!this.rootIndex) return;
+        if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new FSError('EINVAL', 'Invalid window size');
+        const seq = this.fs.meta.seq!;
+        const read = (tx: ISeqFileReadTransaction) => readRootWindow(tx, folders, limit);
+        const rows = await (seq.readTransaction ? seq.readTransaction(read, FOLDERS_PATH) : seq.transaction!(read));
+        const allowed = new Set(folders);
+        return rows?.map(({raw, id, hasChildren}) => {
+            const item = decodeNavigationSummary(raw);
+            if (item.id !== id || !item.folder || !allowed.has(item.folder) || item.parentSessionId || item.archivedAt !== undefined)
+                throw new FSError('EIO', 'Invalid Session root projection');
+            return {...item, hasChildren};
+        });
+    }
+
     async listSummaryPage(folder: string | null, options: Parameters<ISessionRepository['listSummaryPage']>[1]) {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
         const limit = options.limit, normalized = normalizeFolderPath(folder);
