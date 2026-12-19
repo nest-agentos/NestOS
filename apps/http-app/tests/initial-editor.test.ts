@@ -116,3 +116,9 @@ it.each([false, true])('opens a management conversation before reading the sideb
         expect(view).toEqual(initialView('#/workbench/root/sessions/management-session'));
     } finally { vi.unstubAllGlobals(); }
 });
+
+it.each(['#/workbench/x1/session/harness/codex/s1', '#/workbench/' + encodeURIComponent('/folder:x1/@harness/codex/s1')])(
+    'requests the visible desktop Codex controls within bootstrap for %s', hash => {
+        expect(initialView(hash).request?.initialPage).toMatchObject({sidebar: true, composer: true});
+        expect(initialView(hash.replace('codex', 'agy')).request?.initialPage?.composer).toBe(false);
+    });

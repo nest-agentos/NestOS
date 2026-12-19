@@ -42,6 +42,9 @@ export default defineConfig({
     },
     // Isolated releases retain previous hashed assets after compilation.
     // Keep cyclic CommonJS imports deterministic when cached transforms finish out of order.
-    build: { target: 'esnext', emptyOutDir: false, commonjsOptions: {strictRequires: true} },
+    build: { target: 'esnext', emptyOutDir: false,
+        // Coalesce small shared modules while retaining lazy entry points.
+        rollupOptions: {output: {experimentalMinChunkSize: 4 * 1024}},
+        commonjsOptions: {strictRequires: true} },
     optimizeDeps: { exclude: workspaceExcludes() },
 });

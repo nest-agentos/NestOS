@@ -19,7 +19,9 @@ export function initialViewRequest(documents: string[], resource?: string): Open
         if (harness || target?.kind === 'remote' && target.nativeSessionId) {
             if (harness) initialResource = resource;
             const compact = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches;
-            initialPage = {sidebar: !compact, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`,
+            const remote = harness ?? (target?.kind === 'remote' ? target : undefined);
+            const composer = !compact && remote?.profileId === 'codex' && !remote.archived;
+            initialPage = {sidebar: !compact, composer, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`,
                 ...(compact && {historyWindow: 'compact' as const})};
         }
     } catch { /* The normal resource loader owns malformed-route diagnostics. */ }
