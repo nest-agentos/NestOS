@@ -28,7 +28,8 @@ async function indexRecent(tx: ISeqFileTransaction, session: SessionSummary, bef
     const location = `recent-location/${session.id}`, keys = recentKeys(session);
     const old: string[] = before ? recentKeys(before) : JSON.parse(await tx.getEntry(NAVIGATION_PATH, location) ?? '[]');
     for (const key of old) if (!keys.includes(key)) await tx.deleteEntry(NAVIGATION_PATH, key);
-    for (const key of keys) await tx.setEntry(NAVIGATION_PATH, key, serializeRecentSummary(session));
+    const encoded = serializeRecentSummary(session);
+    for (const key of keys) await tx.setEntry(NAVIGATION_PATH, key, encoded);
     await tx.setEntry(NAVIGATION_PATH, location, JSON.stringify(keys));
 }
 export const navigationPrefix = (folder: string | null) => `navigation/${encodeURIComponent(folder ?? '')}/`;
@@ -65,20 +66,31 @@ async function indexParent(tx: ISeqFileTransaction, id: string, summary?: Sessio
     await tx.setEntry(NAVIGATION_PATH, childNavigationPrefix(parent) + id, serializeRecentSummary(summary));
 }
 
-/** Read one recent-summary window from the active storage snapshot. */
-export async function readRecentSummaries(tx: ISeqFileReadTransaction, query: SeqKeyQuery): Promise<{rows: string[]; hasMore: boolean}> {
-    if (tx.keyPages && tx.ioctl) {
-        const page = await tx.ioctl(NAVIGATION_PATH, 'seq.keys.page.v1', query) as SeqKeyPage;
-        const entries = await tx.getEntries(NAVIGATION_PATH, page.keys);
-        const rows = page.keys.map(key => {
-            if (!Object.hasOwn(entries, key)) throw new FSError('EIO', 'Missing recent Session summary in snapshot');
-            return entries[key]!;
-        });
-        return {rows, hasMore: !!page.next};
+// Read navigation, relocation fences and child counts from one snapshot, bounded by the page.
+export async function readRecentSummaries(tx:ISeqFileReadTransaction,query:SeqKeyQuery,roots:boolean){
+    const {keys,values,hasMore}=await recentWindow(tx,query);
+    const ids=keys.map(key=>key.slice(key.lastIndexOf('/')+1));
+    const fields=ids.flatMap(id=>roots?['moving/'+id,countKey(id)]:['moving/'+id]);
+    const request=values?fields:keys.concat(fields);
+    const entries=request.length?await tx.getEntries(NAVIGATION_PATH,request):{};
+    const rows=keys.map((key,i)=>{
+        const id=ids[i]!,raw=values?.[i]??entries[key];
+        if(raw===undefined)throw new FSError('EIO','Missing recent Session summary in snapshot');
+        return {raw,id,moving:Object.hasOwn(entries,'moving/'+id),hasChildren:Number(entries[countKey(id)]??0)>0};
+    });
+    return {rows,hasMore};
+}
+
+async function recentWindow(tx:ISeqFileReadTransaction,query:SeqKeyQuery){
+    if(tx.keyPages&&tx.ioctl){
+        const page=await tx.ioctl(NAVIGATION_PATH,'seq.keys.page.v1',query) as SeqKeyPage;
+        return {keys:page.keys,hasMore:!!page.next,values:undefined};
     }
-    const rows: string[] = [];
-    await tx.walkEntries(NAVIGATION_PATH, entry => {rows.push(entry.value); return true;}, {...query, order: 'key', limit: query.limit + 1});
-    return {rows: rows.slice(0, query.limit), hasMore: rows.length > query.limit};
+    const keys:string[]=[],values:string[]=[];
+    await tx.walkEntries(NAVIGATION_PATH,entry=>{
+        keys.push(entry.key);values.push(entry.value);return true;
+    },{...query,order:'key',limit:query.limit+1});
+    return {keys:keys.slice(0,query.limit),values,hasMore:keys.length>query.limit};
 }
 
 export function serializeSessionSummary(session: SessionSummary): string {

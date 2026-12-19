@@ -101,9 +101,9 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         return owned ? owned.own(configuration) : configuration;
     };
     const listProjectRooms = projects && vfs
-        ? async (project: import('@nestos/app-contracts/services').ProjectFolder) =>
+        ? async (project: import('@nestos/app-contracts/services').ProjectFolder,selection?:'unmanaged') =>
             options.allowsSwarms?.() === false ? [] :
-                services.roomBackend?.listRooms?.(project.project.id) ?? roomSummaries(new RoomStore(await vfs.openFileSystem('/')), kernel.kernel, project.project.id)
+                services.roomBackend?.listRooms?.(project.project.id,selection) ?? roomSummaries(new RoomStore(await vfs.openFileSystem('/')), kernel.kernel, project.project.id)
         : undefined;
     const createWorkbench = (request: Parameters<NonNullable<ApplicationBackend['openWorkbench']>>[0]) =>
         new ResourceWorkbench(services, () => prepareChat()).initialize(backend, request);

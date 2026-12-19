@@ -477,3 +477,15 @@ it('isolates failing observers from successful writes and later listeners', asyn
     expect((await repository.getManifest(id)).title).toBe('Renamed');
     expect(received).toHaveBeenCalledTimes(2);
 });
+
+it('reads relocation fences and child flags for only the selected navigation window',async()=>{
+    const parent=await repository.createSession('parent');
+    await repository.createSession('child',null,parent);
+    const other=await repository.createSession('moving');
+    const scan=vi.spyOn(repository,'pendingStorageSessionIds');
+    await fs.meta.seq!.setEntry('/var/lib/sessions/folders.seq','moving/'+other,'pending');
+    const page=await repository.listSummaryPage(null,{limit:50,rootsOnly:true});
+    expect(page.items.map(row=>[row.id,row.hasChildren])).toEqual([[parent,true]]);
+    expect(scan).not.toHaveBeenCalled();
+    await fs.meta.seq!.deleteEntry('/var/lib/sessions/folders.seq','moving/'+other);
+});

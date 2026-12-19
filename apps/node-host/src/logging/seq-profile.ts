@@ -16,6 +16,9 @@ setSeqReadMetricProvider(()=>scope.getStore()?record:undefined);
 function category(path:string){
     if(path.endsWith('/info.seq'))return 'metadata';
     if(path.endsWith('/favorites.seq'))return 'favorites';
+    if(path.endsWith('/rooms.seq'))return 'rooms';
+    if(path.endsWith('/sessions/folders.seq'))return 'navigation';
+    if(path.includes('/kernel/'))return 'kernel';
     if(path.includes('/sessions/'))return 'sessions';
     if(path.includes('/projects/'))return 'projects';
     if(path.includes('/kanban/'))return 'kanban-extra';

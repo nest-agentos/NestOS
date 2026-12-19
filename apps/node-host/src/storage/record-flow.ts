@@ -2,6 +2,7 @@ import {AsyncLocalStorage} from 'node:async_hooks';
 import {performance} from 'node:perf_hooks';
 
 type Point={path:string;field:string};
+const sessionKeys=['session-roots','session-child-count','moving','recent','navigation','storage'];
 const prefixes=[
     ['list-read-version/','epoch'],['board-view/','view'],['board/','head'],['lists/','list'],
     ['decision-index/','decision'],['record-conversation:','links'],['conversation-index/','inbox'],
@@ -16,8 +17,10 @@ export const profileFlow=<T>(run:()=>T)=>flows.run({start:performance.now(),even
 
 // Capture only fixed categories for point batches. Neither dynamic keys nor payloads leave the driver.
 function family({path,field}:Point){
-    if(!path.startsWith('/var/lib/kanban/')||!field.startsWith('__vfs_seq__:'))return;
+    if(!field.startsWith('__vfs_seq__:'))return;
     const key=field.slice(12);
+    if(path==='/var/lib/sessions/folders.seq')return sessionKeys.find(prefix=>key.startsWith(prefix+'/'))??'folders';
+    if(!path.startsWith('/var/lib/kanban/'))return;
     return prefixes.find(([prefix])=>key.startsWith(prefix))?.[1]??'other';
 }
 

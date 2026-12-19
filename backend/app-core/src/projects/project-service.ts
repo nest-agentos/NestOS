@@ -193,7 +193,14 @@ export class ProjectService {
     }
     dispose(): void { this.projectRepository.dispose(); }
     chooseDirectory() { return this.directories.chooseDirectory(); }
-    listReadContext?:{getStore():object|undefined};
+    listReadContext?:{getStore():object|undefined;run<T>(token:object,read:()=>Promise<T>):Promise<T>};
+    async withNavigationSnapshot<T>(read:()=>Promise<T>):Promise<T>{
+        const context=this.listReadContext;
+        if(!context)return read();
+        const token={};
+        try{return await context.run(token,read);}
+        finally{this.scopedFolders.delete(token);}
+    }
     private readonly scopedFolders=new WeakMap<object,Promise<SessionFolder[]>>();
     private scopedListFolders(){
         const token=this.listReadContext?.getStore();

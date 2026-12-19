@@ -424,17 +424,16 @@ export class SessionRepository implements ISessionRepository {
         let parsing = false;
         try {
             const seq = this.fs.meta.seq!, keyPrefix = recentNavigationPrefix(normalized, options.agentId, options.rootsOnly);
-            const read = async (tx: ISeqFileReadTransaction) => {
-                const page = await readRecentSummaries(tx, {keyPrefix, after, limit});
-                parsing = true;
-                const rows = page.rows.map(decodeNavigationSummary);
-                parsing = false;
-                return {...page, items: options.rootsOnly ? await attachChildFlags(tx, rows) : rows};
-            };
-            const [moving, page] = await Promise.all([this.pendingStorageSessionIds(),
-                seq.readTransaction ? seq.readTransaction(read, FOLDERS_PATH) : seq.transaction!(read)]);
-            const rows = page.items;
-            const last = rows.at(-1), items = rows.filter(row => !moving.has(row.id));
+            const read = (tx:ISeqFileReadTransaction) => readRecentSummaries(tx,{keyPrefix,after,limit},!!options.rootsOnly);
+            const page=await (seq.readTransaction?seq.readTransaction(read,FOLDERS_PATH):seq.transaction!(read));
+            parsing=true;
+            const rows=page.rows.map(({id,raw,hasChildren})=>{
+                const row=decodeNavigationSummary(raw);
+                if(row.id!==id)throw new FSError('EIO','Invalid session navigation identity');
+                return options.rootsOnly?{...row,hasChildren}:row;
+            });
+            parsing=false;
+            const last=rows.at(-1),items=rows.filter((_,i)=>!page.rows[i]!.moving);
             const nextCursor = last && page.hasMore ? JSON.stringify([last.updatedAt, last.id]) : undefined;
             const result = {items: options.includeParentTitles === false ? items : await this.withParentTitles(items), nextCursor};
             this.logger?.debug('session.navigation', {...metadata, result: 'success', count: result.items.length,

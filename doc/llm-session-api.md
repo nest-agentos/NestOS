@@ -879,7 +879,7 @@ initializeConversationSystem 在已配置独立调用宿主时返回 independent
 
 `assistantResponseText(round)` 从 `@nestos/llm-session/contracts` 导出，只拼接 assistant 的文本内容，不包含 reasoning/thinking、工具、图片或用户输入。生成回填与应用层的 `ApplicationBackend.sessionResponse` 共用此实现，后者提供按分支、轮次或提交操作选择结果的只读 API。
 
-`listSummaryPage` 使用 navigation-version=2 的目录/来源/修改时间有序摘要索引，在底层限制返回行数；不加载 history、UI 草稿或完整 manifest。索引随权威摘要原子维护，升级时重建。仅为可见项按需批量补充 `parentTitle`；完整组织检查仍使用原有仓储接口。
+`listSummaryPage` 使用 navigation-version=4 的目录/来源/修改时间有序摘要索引，在底层限制返回行数；不加载 history、UI 草稿或完整 manifest。索引随权威摘要原子维护，升级时重建。仅为可见项按需批量补充 `parentTitle`；完整组织检查仍使用原有仓储接口。
 
 智能体定义目录完整加载，不以交互搜索默认 50 条作为注册边界。优先在注入的定义文件视图中遍历元数据；仅支持搜索的视图读取全部分页。正文读取最多八路并发，坏记录单独分类并脱敏记录，扫描完成后统一替换内存索引；发布身份继续读取既有修订存储。队列接纳前的精确目标解析失败携带 `executionOutcome: not-started`，不得将该确定拒绝归为提交回执未知；接纳后的传输或执行结果未知仍沿原身份核对，不重发。
 
@@ -902,3 +902,7 @@ initializeConversationSystem 在已配置独立调用宿主时返回 independent
 `createSessionSubmission` 由宿主注入 contexts、repository、Kernel inspection 和可选 writer 准入，只发送正式 Session Submit 并观察同身份 Round/Task。`createPublishedOperation` 复用 IndependentCallService 的 prepare/submit/inspect，读取已发布 Flow 的正式 Return。二者不另建队列，unknown 只观察，不重发原输入；Round 结算未追上已结束 Task 时继续报告 running。执行树的结算/不确定性归 Kernel 的 taskExecutionStat。原 app-core/run 的实现已删除，调用方直接使用 llm-session 公开入口。
 
 `createSubmissionControl` 在原 Session 中控制原 Round 的 primary Task，复用 Kernel 执行树事实和 Flow 正式控制命令；队列撤回以持久回执确认，丢失响应只查询原请求，不重发。
+
+### 导航页的存储快照
+
+会话目录按逆序时间和会话 ID 定位一页键，在同一只读快照批取该页摘要和 moving 标记。仅根会话页同时取子项计数。迁移中的会话不显示，续页游标仍按本次读到的最后一个存储键推进。普通分页不扫描全部迁移记录，也不打开会话历史。无键分页能力时，按有序范围读取至多一页加一条，再批量核对标记。

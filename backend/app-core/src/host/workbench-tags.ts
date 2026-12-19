@@ -18,7 +18,7 @@ const batchSize = WORKBENCH_TAG_PAGE_SIZE;
 
 type Candidate = Omit<WorkbenchTagRow, 'children'> & {orderKey: string; sessionId?: string; after?: string; children?: Candidate[]};
 type Failure = WorkbenchTagPage['failures'][number];
-type ReadRooms = (project: ProjectFolder) => Promise<RoomSummary[]>;
+type ReadRooms = (project: ProjectFolder,selection?:'unmanaged') => Promise<RoomSummary[]>;
 type LegacyTags = {items: Record<string, string[]>; pinned: string[]};
 type Page = Awaited<ReturnType<OrderedSource<Candidate>['read']>>;
 type TagReader = Awaited<ReturnType<SeqProjectTagStore['reader']>>;
@@ -34,6 +34,12 @@ const phaseLabels = ['waiting-approval', 'waiting-input', 'blocked', 'waiting', 
 
 export async function readWorkbenchTags(services: LocalApplicationServices, repository: ISessionRepository, query: WorkbenchTagQuery,
     readRooms: ReadRooms): Promise<WorkbenchTagPage> {
+    const projects=services.projects as {withNavigationSnapshot?:<T>(read:()=>Promise<T>)=>Promise<T>};
+    const read=()=>readTags(services,repository,query,readRooms);
+    return projects.withNavigationSnapshot?.(read)??read();
+}
+
+async function readTags(services:LocalApplicationServices,repository:ISessionRepository,query:WorkbenchTagQuery,readRooms:ReadRooms){
     const started = performance.now(), operationId = randomUUID();
     const projects: ProjectSources[] = [];
     try {
@@ -234,7 +240,7 @@ async function projectSources(result: ProjectSources, groups: string[], reader: 
     }
     if (!wantArchived && includes('file') && idle) result.sources.push(fileSource(project, reader));
     if (!wantArchived && includes('dream') && idle && services.dream) result.sources.push(singlePage(project, 'dream', async () => [dream(project)]));
-    if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project))
+    if (includes('swarm') && idle) result.sources.push(singlePage(project, 'swarm', async () => (await readRooms(project,services.roomWorkflows?'unmanaged':undefined))
         .filter(room=>!room.managed || !services.roomWorkflows).map(room => swarm(project, room))));
     if (includes('swarm') && idle && services.roomWorkflows) {
         const workflows=services.roomWorkflows;
