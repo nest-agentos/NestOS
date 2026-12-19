@@ -1,5 +1,7 @@
 # 核心事件流
 
+跨会话、蜂群和看板的交接、派发与恢复见[项目事件流与合并评估](design/session-swarm-kanban-event-flows.md)。
+
 独立 llm-ui 的 Chat/Flow 通过宿主 source 发布事实、actions 提交意图，操作结果进入宿主持有的 OperationLedger；视图关闭只释放 UI。以下原产品的 Session/Kernel 接线与编辑器兼容实现位于 llm-ui-adapter。
 
 > Kernel journal、持久 reducer 输入、onChanged 唤醒和诊断回调是不同通道；业务流式事件可嵌入 journal 的 `agent.event` payload。独立内核的顺序、补读及已知限制见[事件契约](../libraries/durable-kernel/docs/events.md)，对照其他 harness 的结论见[接口审查](./design/durable-kernel-interface-review.md)。

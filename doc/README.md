@@ -38,7 +38,7 @@
 | 会话归档 | [账号 YAML 快照、恢复与到期清理](design/account-session-archive.md) |
 | 项目与会话授权 | [项目默认、会话覆盖和工具调用询问（独立 RFC）](design/session-authorization-policy.md) |
 | 工作台总管 | [httpd 资源管理、会话工具与定时执行（设计提案）](design/workbench-superadmin.md) |
-| 会话与看板交接 | [黑板提案、蜂群派发与验收指南](design/session-swarm-kanban.md)、[Kanban 列表查询读取瘦身与排序缓存设计](design/kanban-seqfile.md) |
+| 会话与看板交接 | [会话、蜂群与 Kanban 的项目事件流及合并评估](design/session-swarm-kanban-event-flows.md)、[黑板提案、蜂群派发与验收指南](design/session-swarm-kanban.md)、[Kanban 列表查询读取瘦身与排序缓存设计](design/kanban-seqfile.md) |
 | 助手入口 | [事件数、前三项待处理与个人快捷访问](design/assistant-menu.md) |
 | 导航与编辑器 | [项目导航](design/project-session-navigation.md)、[工具箱](design/toolbox-navigation.md)、[浏览器边界](design/vfs-ui-boundary-review.md)、[编辑器生命周期](design/ui-lifecycle-refactoring.md) |
 | LLM 能力 | [Tool / Skill / MCP](design/tool-skill-mcp-capabilities.md)、[Skill](design/skill-design.md)、[Context GC](design/context-gc.md) |
