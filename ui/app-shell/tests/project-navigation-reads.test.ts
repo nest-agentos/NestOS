@@ -340,7 +340,8 @@ it('hides an accepted deletion from navigation and shows retry only after cleanu
     const root = await manager.openFileSystem('/');
     const repository = new SessionRepository(root); await repository.init();
     const style = document.createElement('style');
-    style.textContent = readFileSync('src/styles/workspace.css', 'utf8'); document.head.append(style);
+    style.textContent = readFileSync('src/styles/workspace.css', 'utf8')
+        + readFileSync('src/styles/project-sidebar.css', 'utf8'); document.head.append(style);
     const { projects, mounts, files } = await projectServices(root, repository);
     const navigation = new ProjectNavigation(projects, () => undefined, actions());
     document.body.append(navigation.header, navigation.context);

@@ -1,0 +1,365 @@
+/* More 按钮激活态 */
+.llm-input__btn--more.active {
+    background-color: var(--llm-bg-tertiary);
+    color: var(--llm-text-primary);
+}
+
+.llm-input__btn {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    border: none;
+    border-radius: var(--llm-radius-md);
+    background: transparent;
+    color: var(--llm-text-secondary);
+    cursor: pointer;
+    transition: all var(--llm-transition-normal);
+    position: relative;
+}
+
+.llm-input__btn:hover {
+    background-color: var(--llm-bg-tertiary);
+    color: var(--llm-text-primary);
+}
+
+.llm-input__btn:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+
+.llm-input__btn--settings.active {
+    background-color: var(--llm-color-primary-bg);
+    color: var(--llm-color-primary);
+}
+
+.llm-input__btn--websearch {
+    position: relative;
+}
+
+.llm-input__btn--settings.has-overrides::after {
+    content: '';
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    width: 6px;
+    height: 6px;
+    background: var(--llm-color-warning);
+    border-radius: 50%;
+    border: 1px solid white;
+}
+
+.llm-input__btn--send {
+    background-color: var(--llm-color-primary);
+    color: white;
+    border-radius: 50%;
+    width: 34px;
+    height: 34px;
+}
+
+.llm-input__btn--send:hover {
+    background-color: var(--llm-color-primary-hover);
+    color: white;
+}
+
+.llm-input__btn--send:disabled {
+    background-color: #93c5fd;
+    cursor: not-allowed;
+}
+
+.llm-input__btn--stop {
+    background-color: var(--llm-color-error);
+    color: white;
+    border-radius: 50%;
+    width: 34px;
+    height: 34px;
+}
+
+.llm-input__btn--stop:hover {
+    background-color: var(--llm-color-error-hover);
+    color: white;
+}
+
+/* ≤768px：平板适配 */
+@media (max-width: 768px) {
+    .llm-input__textarea {
+        min-height: calc(1lh + 8px);
+        max-height: min(160px, calc(var(--app-visible-height, 100dvh) * 0.22));
+        font-size: 16px;
+    }
+    /* Agent meta 隐藏，降低噪音 */
+    .llm-input__agent-meta { display: none; }
+
+    /* 设置面板限高 */
+    .llm-input__settings-panel,
+    .llm-input__help-panel {
+        max-height: 60vh;
+        overflow-y: auto;
+    }
+}
+
+/* ≤480px：手机激进优化 */
+@media (max-width: 480px) {
+    /* 主输入区内边距缩小 */
+    .llm-input__main { padding: 8px 8px 4px; }
+
+    /* 所有输入操作按钮满足 44px 触摸目标（工具栏按钮除外） */
+    .llm-input__btn--send,
+    .llm-input__btn--stop {
+        width: 44px;
+        height: 44px;
+    }
+
+    /* Agent 名称截断，meta 隐藏 */
+    .llm-input__agent-name { max-width: 72px; }
+
+    /* 附件 chips：横向单行滚动，避免纵向堆叠占屏幕空间 */
+    .llm-input__attachments {
+        flex-wrap: nowrap;
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding-bottom: 4px;
+    }
+    .llm-input__attachments::-webkit-scrollbar { display: none; }
+
+    /* 设置面板和帮助面板：底部 Sheet 模式 */
+    .llm-input__settings-panel,
+    .llm-input__help-panel {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        max-height: 65vh;
+        border-radius: 16px 16px 0 0;
+        border: none;
+        box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.15);
+        z-index: 200;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    /* 拖拽指示条 */
+    .llm-input__settings-panel::before,
+    .llm-input__help-panel::before {
+        content: '';
+        display: block;
+        width: 36px;
+        height: 4px;
+        margin: 10px auto 6px;
+        border-radius: 2px;
+        background: var(--llm-border-color);
+        flex-shrink: 0;
+    }
+}
+
+/* =========================================
+   Help Panel (moved from ChatInputView inline CSS)
+   ========================================= */
+.llm-input__btn--help { opacity: 0.6; font-size: 13px; }
+.llm-input__btn--help:hover, .llm-input__btn--help.active { opacity: 1; }
+
+.llm-input__help-panel {
+    border-radius: 8px 8px 0 0;
+    border: 1px solid var(--border-color, #e0e0e0);
+    border-bottom: none;
+    background: var(--bg-primary, #fff);
+    max-height: 420px;
+    overflow-y: auto;
+    box-shadow: 0 -4px 16px rgba(0,0,0,.08);
+}
+.llm-input__help-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 14px 8px;
+    border-bottom: 1px solid var(--border-color, #e0e0e0);
+    position: sticky;
+    top: 0;
+    background: var(--bg-primary, #fff);
+    z-index: 1;
+}
+.llm-input__help-title { font-weight: 600; font-size: 13px; color: var(--text-primary, #333); }
+.llm-input__help-close {
+    background: none; border: none; cursor: pointer;
+    font-size: 18px; line-height: 1; color: var(--text-secondary, #888);
+    padding: 0 2px;
+}
+.llm-input__help-close:hover { color: var(--text-primary, #333); }
+.llm-input__help-body { padding: 4px 0 8px; }
+
+.llm-input__help-section { padding: 8px 14px 4px; }
+.llm-input__help-section + .llm-input__help-section {
+    border-top: 1px solid var(--border-color-subtle, #f0f0f0);
+}
+.llm-input__help-section-title {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+    color: var(--text-tertiary, #aaa);
+    margin: 0 0 6px;
+}
+.llm-input__help-section-desc {
+    font-size: 12px;
+    color: var(--text-secondary, #666);
+    margin: 0 0 6px;
+}
+
+.llm-input__help-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+}
+.llm-input__help-table tr { vertical-align: top; }
+.llm-input__help-table td {
+    padding: 2px 6px 2px 0;
+    color: var(--text-primary, #333);
+    white-space: nowrap;
+}
+.llm-input__help-table td:last-child { white-space: normal; color: var(--text-secondary, #666); }
+.llm-input__help-group {
+    font-size: 10px;
+    font-weight: 600;
+    text-transform: uppercase;
+    color: var(--text-tertiary, #bbb);
+    padding-top: 8px !important;
+    padding-bottom: 2px !important;
+}
+
+.llm-input__help-panel kbd {
+    display: inline-block;
+    padding: 1px 5px;
+    font-size: 11px;
+    font-family: monospace;
+    background: var(--bg-secondary, #f5f5f5);
+    border: 1px solid var(--border-color, #ddd);
+    border-radius: 3px;
+    color: var(--text-primary, #333);
+    white-space: nowrap;
+}
+.llm-input__help-panel code {
+    font-size: 11px;
+    font-family: monospace;
+    background: var(--bg-secondary, #f5f5f5);
+    padding: 1px 4px;
+    border-radius: 3px;
+}
+
+.llm-input__help-hint {
+    font-size: 11px;
+    color: var(--text-tertiary, #aaa);
+    margin: 4px 0 0;
+}
+.llm-input__help-hint code { background: none; padding: 0; }
+.llm-input__help-dim { font-size: 10px; color: var(--text-tertiary, #aaa); }
+
+.llm-input__help-footer {
+    font-size: 11px;
+    color: var(--text-tertiary, #aaa);
+    padding: 6px 14px 4px;
+    border-top: 1px solid var(--border-color-subtle, #f0f0f0);
+    margin: 0;
+}
+
+/* ── Skill panel (chat settings) ─────────────────────────────────────────── */
+.llm-input__skill-section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.llm-input__skills-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    max-height: 220px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+}
+
+.llm-input__skills-empty {
+    display: block;
+    padding: 8px 0;
+    font-size: 12px;
+    color: var(--llm-text-muted);
+}
+
+.llm-input__skills-refresh {
+    align-self: flex-start;
+    padding: 4px 10px;
+    border: 1px solid var(--llm-border-color);
+    border-radius: var(--llm-radius-sm, 4px);
+    background: transparent;
+    color: var(--llm-text-secondary);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.llm-input__skills-refresh:hover {
+    background: var(--llm-bg-hover);
+    color: var(--llm-text-primary);
+}
+
+.llm-input__skill-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 8px;
+    border: 1px solid var(--llm-border-color);
+    border-radius: var(--llm-radius-md, 6px);
+    background: var(--llm-bg-primary);
+}
+
+.llm-input__skill-item--loaded {
+    border-color: var(--llm-color-primary);
+    background: var(--llm-color-primary-bg, var(--llm-bg-secondary));
+}
+
+.llm-input__skill-icon {
+    flex-shrink: 0;
+    font-size: 14px;
+    line-height: 1;
+}
+
+.llm-input__skill-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 13px;
+    color: var(--llm-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.llm-input__skill-desc {
+    flex-shrink: 1;
+    min-width: 0;
+    font-size: 11px;
+    color: var(--llm-text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.llm-input__skill-toggle {
+    flex-shrink: 0;
+}
+
+.llm-input__skill-btn {
+    /* Visually hidden: the .llm-input__toggle-slider renders the switch. */
+    position: absolute;
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.llm-input__help-panel { position: absolute; bottom: calc(100% + 8px); left: 0; right: 0; z-index: 40; background: var(--llm-bg-primary); border-color: var(--llm-border-color); }
+
+.llm-input__btn--send,
+.llm-input__btn--stop { flex-shrink: 0; }
+
+@media (max-width: 480px) {
+    .llm-input__help-panel { position: fixed; bottom: 0; left: 0; right: 0; max-height: 65vh; border-radius: 16px 16px 0 0; }
+}

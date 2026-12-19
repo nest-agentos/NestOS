@@ -2,6 +2,8 @@
 
 NestOS 对独立 llm-ui 的适配与原产品编辑器兼容入口。通用 Chat 和 Flow 位于 `../../libraries/llm-ui`。适配层通过 `loadChatRendering` 在渲染正文或打印时加载 `@nestos/mdxeditor/render`。
 
+工作台宿主预先加载 `ui-common` 的导航和组件样式。源码入口 `/session-editor` 与 `/conversation` 在装配聊天正文前引入共享的 `@nestos/llm-ui/chat.css` 和宿主控件样式。旧版编辑器、Flow 工作台、设置开关和 AI 菜单分别随对应模块加载。独立使用发布包时请显式导入 `@nestos/llm-ui-adapter/style.css` 获取完整样式。
+
 新的 Session/native ChatView 绑定通过 /independent 导出，宿主保留其 source、台账和连接生命周期。原 /chat、/conversation、/settings、/startup 入口继续保留项目草稿、配置、Flow 业务表单、导航及原编辑器行为。
 
 纯文本草稿、普通附件和缩放偏好使用轻量契约，无需加载 `@nestos/image-parser`。恢复带图片编辑信息的草稿时按需加载 `/processing`，校验整批记录后才读取附件。首次处理图片时加载图片源和处理器，打开编辑对话框时再加载图片编辑界面及样式。图片处理中或加载失败时暂停发送，移除图片或关闭视图后丢弃迟到的加载结果。

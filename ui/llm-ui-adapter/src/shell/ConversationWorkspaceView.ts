@@ -1,3 +1,4 @@
+import '../styles/legacy';
 import {formatDateTime} from '@nestos/ui-common';
 import {type EditorOptions} from '../contracts';
 import type {ConversationSnapshot} from '../contracts';

@@ -4,7 +4,7 @@ import type {RetainedWorkspaceHandoff} from './shell/drafts/workspace-handoff';
 import {normalizeEditorOptions} from '@nestos/ui-common-adapter';
 // @file: llm-ui/index.ts
 
-import './styles/index.css';
+import './styles/chat';
 
 import type { LLMEditorOptions } from './shell/session-editor-options';
 import type { ISessionRepository } from '@nestos/llm-session/contracts';

@@ -1,4 +1,5 @@
 import { VFS_DOM_EVENTS } from '@nestos/vfs-ui/events';
+import { observeSidebarStyles } from './sidebar-styles';
 
 function hasEditorContent(editor: HTMLElement): boolean {
     if (editor.classList.contains('workbench-tabs') && editor.dataset.workbenchView)
@@ -33,5 +34,6 @@ export function setupMobileWorkspaceView(layout: HTMLElement, sidebar: HTMLEleme
     const showDetail = () => { layout.dataset.mobileView = 'detail'; };
     sidebar.addEventListener(VFS_DOM_EVENTS.resourceActivated, showDetail);
     sync();
-    return () => { observer.disconnect(); sidebar.removeEventListener(VFS_DOM_EVENTS.resourceActivated, showDetail); };
+    const stopStyles = observeSidebarStyles(layout, sidebar);
+    return () => { stopStyles(); observer.disconnect(); sidebar.removeEventListener(VFS_DOM_EVENTS.resourceActivated, showDetail); };
 }

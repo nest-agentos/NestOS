@@ -1,17 +1,18 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
-import {startupChunk} from '../startup-chunks.mjs';
+import {startupPlan, startupOutputs} from '../startup-chunks.mjs';
 import {preloadShell} from '../preload-shell.mjs';
 
-const handler = preloadShell({
+const routes = {
     defaultSlug: 'start',
     fallback: ['/client/shell.ts'],
     nativeConversation: ['/client/conversation.ts'],
     projectDraft: ['/client/draft.ts'],
     workbenchRoot: ['/client/workbench.ts'],
     routes: {start: ['/client/direct.ts', '/client/start.ts'], emails: ['/client/direct.ts', '/client/mail.ts']},
-}).transformIndexHtml.handler;
+};
+const handler = preloadShell(routes).transformIndexHtml.handler;
 
 function chunk(fileName, facadeModuleId, imports = [], dynamicImports = []) {
     return {type: 'chunk', fileName, facadeModuleId, imports, dynamicImports};
@@ -38,14 +39,15 @@ const bundle = {
     'mail.js': chunk('mail.js', '/client/mail.ts', ['shared.js']),
 };
 
-function preloaded(hash, context = {bundle}) {
+function preloaded(hash, context = {bundle}, mobileDetail = false) {
     const script = handler('', context)?.[0];
     assert.equal(script?.tag, 'script');
     const links = [];
     const document = {
+        documentElement: {hasAttribute: () => mobileDetail},
         createElement: () => ({}), createDocumentFragment: () => ({append: link => links.push(link)}), head: {append() {}},
     };
-    runInNewContext(script.children, {location: {hash}, document});
+    runInNewContext(script.children, {location: {hash}, document, matchMedia: () => ({matches: mobileDetail})});
     return links.map(({href, rel, as}) => [href, rel, as]);
 }
 
@@ -122,13 +124,55 @@ test('a merged optional implementation in shared startup assets is a build error
     }
 });
 
-test('startup helpers coalesce without bundling the optional features into those groups', () => {
-    const chunkFor = (path, exports = []) => startupChunk(path, {getModuleInfo: () => ({exports})});
-    assert.equal(chunkFor('/shared/common/src/utils/digest.ts'), 'core-base');
-    assert.equal(chunkFor('/ui/app-shell/src/navigation/page-history.ts'), 'shell-navigation');
-    assert.equal(chunkFor('/ui/app-shell/src/navigation/assistant-dialog.ts'), undefined);
-    assert.equal(chunkFor('/node_modules/@nestos/ui-common/dist/chunk-Fixture.js', ['SettingsBaseEditor']), 'settings-base');
-    assert.equal(chunkFor('/node_modules/js-yaml/dist/js-yaml.mjs'), 'js-yaml');
-    assert.equal(chunkFor('/node_modules/yaml/browser/index.js'), 'yaml');
-    assert.equal(chunkFor('/libraries/image-parser/src/processing.ts'), undefined);
+test('coalesces only the linked dependencies for the selected routes, preserving late feature boundaries', () => {
+    const linked = {...bundle, 'optional.js': chunk('optional.js', '/features/optional.ts')};
+    for (const [name, part] of Object.entries(linked)) {
+        linked[name] = {...part, modules: {...part.modules, [name]: {renderedLength: 20}}};
+    }
+    linked['draft.js'].imports = ['rpc.js', 'chat.js', 'workbench.js'];
+    linked['editor.js'].imports = ['rpc.js', 'chat.js', 'workbench.js'];
+    linked['draft.js'].dynamicImports = ['optional.js'];
+    linked['chat.js'] = {...chunk('chat.js', '/chat.ts'), modules: {'/chat.ts': {renderedLength: 0}}};
+    const plan = startupPlan(linked, routes);
+    assert.equal(plan.get('entry.js'), 'startup');
+    assert.equal(plan.get('appbus.js'), 'startup');
+    assert.equal(plan.get('shell.js'), 'shell');
+    assert.equal(plan.get('workbench.js'), 'workbench');
+    assert.equal(plan.get('/chat.ts'), 'chat');
+    assert.equal(plan.get('draft.js'), 'draft');
+    assert.equal(plan.get('editor.js'), 'conversation');
+    assert.equal(plan.has('optional.js'), false);
+    assert.equal(plan.has('mail.js'), false);
+});
+
+test('discards the planning output but retains independently emitted worker files and assets', () => {
+    const [probe, final] = startupOutputs(routes);
+    const asset = {type: 'asset'};
+    const first = {...bundle, 'worker.js': asset, 'font.woff2': asset, 'index.html': asset, 'shell.css': asset};
+    probe.plugins[0].generateBundle.handler({}, first);
+    assert.deepEqual(Object.keys(first), ['worker.js', 'font.woff2']);
+    assert.equal(final.manualChunks('/client/shell.ts'), 'shell');
+    const info = {getModuleInfo: () => ({importers: ['/ui/llm-ui-adapter/src/styles/chat.ts']})};
+    assert.equal(final.manualChunks('/ui/app-shell/src/styles/workspace.css', info), 'startup');
+    assert.equal(final.manualChunks('/libraries/llm-ui/dist/chat.css', info), 'chat-content');
+});
+
+test('only the minimal startup dictionary may block the initial data request', () => {
+    const modules = {'/shared/common/src/i18n/zh-CN.ts': {renderedLength: 10}};
+    const merged = name => ({bundle: {...bundle, [name]: {...bundle[name], modules}}});
+    assert.throws(() => handler('', merged('appbus.js')), /Bootstrap waits for full locale/);
+    assert.doesNotThrow(() => handler('', merged('rpc.js')));
+});
+
+test('preloads the separate sidebar style only on routes showing a list', () => {
+    const css = 'assets/workspace-sidebar-Q3KY1bnw.css';
+    const context = {bundle: {...bundle, [css]: {type: 'asset'}}};
+    const sidebar = (path, mobileDetail = false) => preloaded(path, context, mobileDetail)
+        .some(([href, rel, as]) => href === './' + css && rel === 'preload' && as === 'style');
+    assert.ok(sidebar('#/workbench'));
+    assert.ok(sidebar('#/workbench/x1/draft'));
+    assert.ok(!sidebar('#/workbench/x1/draft', true));
+    assert.ok(!sidebar('#/workbench/x1/session/harness/codex/key', true));
+    assert.ok(!sidebar('#/emails/inbox/thread', true));
+    assert.ok(!sidebar('#/start'));
 });

@@ -1,3 +1,4 @@
+import '../../styles/legacy';
 import {type OcrControls} from '@nestos/app-contracts/services';
 import {type EditorOptions} from '../../contracts';
 import type {SessionDraftPreferences} from '../../contracts';

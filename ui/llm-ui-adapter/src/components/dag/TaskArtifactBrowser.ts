@@ -1,3 +1,4 @@
+import '../../styles/artifacts.css';
 import {escapeHTML, randomUUID, t} from '@nestos/common';
 import {ArtifactCommand, type ExecutionArtifactDescriptor, type ExecutionArtifactPage, type ExecutionArtifactScope} from '@nestos/app-contracts';
 import type {ICommandBus} from '@nestos/llm-session/contracts';

@@ -1,3 +1,5 @@
+import './styles/variables.css';
+import './styles/settings-toggle.css';
 import {AgentConfigEditor,SkillSettingsEditor,type AgentCapabilityOptions} from './settings/bindings';
 export * from './settings/bindings';
 import type { IAgentManagementService } from '@nestos/kernel-adapters/contracts';

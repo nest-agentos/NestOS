@@ -777,36 +777,9 @@
 .llm-ui-thought:not(.llm-ui-thought--collapsed) .llm-ui-thought__label > svg:last-child { transform: rotate(180deg); }
 .llm-ui-node:focus-within .llm-ui-actions { opacity: 1; }
 
-/* Transcript provenance is supporting information, separate from answer headings. */
-.llm-ui-transcript-note { margin-block: 10px; }
-.llm-ui-transcript-note > summary { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; list-style: none; }
-.llm-ui-transcript-note > summary::-webkit-details-marker { display: none; }
-.llm-ui-transcript-note > summary > svg { width: 14px; height: 14px; flex-shrink: 0; color: var(--llm-text-muted); }
-.llm-ui-transcript-note[open] > summary > svg { transform: rotate(180deg); }
-.llm-ui-transcript-note__label { flex-shrink: 0; padding: 2px 7px; border-radius: 5px; background: var(--llm-system-bg); color: var(--llm-system-text); font-size: 12px; font-weight: 500; }
-.llm-ui-transcript-note__preview { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--llm-text-secondary); }
-.llm-ui-transcript-note__content { margin-top: 6px; padding: 8px 12px; border-left: 2px solid var(--llm-system-bg); color: var(--llm-text-secondary); font: inherit; font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
-.llm-ui-transcript-tool { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 8px; margin-block: 8px; font-size: 12px; line-height: 1.65; color: var(--llm-text-secondary); }
-.llm-ui-transcript-tool__label { display: inline-flex; align-items: center; gap: 4px; padding: 1px 6px; border-radius: 5px; background: var(--llm-bg-tertiary); color: var(--llm-text-secondary); }
-.llm-ui-transcript-tool__label svg { width: 13px; height: 13px; }
-.llm-ui-transcript-tool__name { font-weight: 500; overflow-wrap: anywhere; }
-.llm-ui-transcript-tool__targets { font-family: monospace; overflow-wrap: anywhere; min-width: 0; }
-.llm-ui-transcript-tool__targets code { background: transparent; padding: 0; color: inherit; font-size: inherit; }
 .llm-ui-session--origin-system .llm-ui-session__origin-label { background: var(--llm-system-bg); color: var(--llm-system-text); }
 .llm-ui-node__name[data-actor-kind="input"],
 .llm-ui-node__name[data-actor-kind="approval"] { color: var(--llm-text-primary); background: var(--llm-color-warning-bg); border-radius: 5px; padding: 2px 6px; }
-.llm-ui-transcript-note > summary:focus-visible { outline: 2px solid var(--llm-color-primary); outline-offset: 2px; border-radius: 5px; }
-.llm-ui-transcript-context { margin-block: 6px; font-size: 12px; color: var(--llm-text-secondary); }
-.llm-ui-transcript-context > summary { display: flex; align-items: center; gap: 6px; min-height: 32px; cursor: pointer; list-style: none; }
-.llm-ui-transcript-context > summary::-webkit-details-marker { display: none; }
-.llm-ui-transcript-context > summary > svg { width: 14px; height: 14px; flex-shrink: 0; transform: rotate(-90deg); }
-.llm-ui-transcript-context[open] > summary > svg { transform: none; }
-.llm-ui-transcript-context > summary:focus-visible { outline: 2px solid var(--llm-color-primary); outline-offset: 2px; border-radius: 5px; }
-.llm-ui-transcript-context__body { padding: 6px 0 6px 12px; border-left: 2px solid var(--llm-border-color); }
-.llm-ui-transcript-context__copy { display: inline-flex; align-items: center; gap: 4px; padding: 3px 6px; margin-bottom: 6px; border: 0; border-radius: 4px; background: var(--llm-bg-tertiary); color: var(--llm-text-secondary); font: inherit; cursor: pointer; }
-.llm-ui-transcript-context__copy svg { width: 14px; height: 14px; }
-.llm-ui-transcript-context__content { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
-
 @media (hover: none), (pointer: coarse) {
     .llm-ui-message-footer .llm-icon-btn,
     .llm-ui-message-more > summary { width: 36px; height: 36px; }

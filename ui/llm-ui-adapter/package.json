@@ -98,7 +98,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "vite build && vite build --config vite.startup.config.ts && vite build --config vite.entries.config.ts",
+    "build": "vite build && vite build --config vite.startup.config.ts && vite build --config vite.entries.config.ts && vite build --config vite.styles.config.ts",
     "dev": "vite build --watch",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",

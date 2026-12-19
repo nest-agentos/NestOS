@@ -1,18 +1,3 @@
-.dag-workbench,
-.dag-dialog {
-    --dag-bg-primary: var(--vscode-editor-background, var(--llm-bg-primary, #ffffff));
-    --dag-bg-secondary: var(--vscode-sideBar-background, var(--llm-bg-secondary, #f9fafb));
-    --dag-bg-tertiary: var(--vscode-editorWidget-background, var(--llm-bg-tertiary, #f3f4f6));
-    --dag-bg-hover: var(--vscode-list-hoverBackground, var(--llm-bg-hover, #e5e7eb));
-    --dag-text-primary: var(--vscode-foreground, var(--llm-text-primary, #333333));
-    --dag-text-secondary: var(--vscode-descriptionForeground, var(--llm-text-secondary, #666666));
-    --dag-text-muted: var(--vscode-disabledForeground, var(--llm-text-muted, #9ca3af));
-    --dag-border: var(--vscode-panel-border, var(--llm-border-color, #e5e7eb));
-    --dag-input-bg: var(--vscode-input-background, var(--llm-bg-primary, #ffffff));
-    --dag-input-text: var(--vscode-input-foreground, var(--llm-text-primary, #333333));
-    --dag-focus: var(--vscode-focusBorder, var(--llm-color-primary, #3b82f6));
-}
-
 .dag-workbench {
     display: flex;
     flex-direction: column;
@@ -51,8 +36,6 @@
     background: var(--dag-bg-secondary);
 }
 
-.flow-run-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: color-mix(in srgb, var(--llm-color-success, #10b981) 65%, var(--llm-text-primary, #333333)); }
-.flow-run-icon svg { display: block; width: 18px; height: 18px; }
 .dag-inspector button.dag-run-button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; margin-left: auto; min-height: 36px; font-weight: 600; border-color: color-mix(in srgb, var(--llm-color-success, #10b981) 45%, var(--dag-border)); background: color-mix(in srgb, var(--llm-color-success, #10b981) 12%, var(--dag-bg-primary)); }
 .dag-inspector button.dag-run-button:hover:not(:disabled) { background: color-mix(in srgb, var(--llm-color-success, #10b981) 20%, var(--dag-bg-primary)); }
 .dag-inspector button.dag-run-button:focus-visible { outline: 2px solid var(--dag-focus); outline-offset: 2px; }
@@ -293,38 +276,6 @@
 }
 
 .dag-validation.has-errors,
-.dag-dialog__error {
-    color: var(--llm-color-error, #ef4444);
-}
-
-.dag-dialog__image { object-fit: contain; }
-
-.dag-dialog {
-    margin: auto;
-    padding: 20px;
-    box-sizing: border-box;
-    width: min(680px, 90vw);
-    max-height: 85vh;
-    overflow: auto;
-    border: 1px solid var(--dag-border);
-    border-radius: 10px;
-    color: var(--dag-text-primary);
-    background: var(--dag-bg-primary);
-}
-
-.dag-dialog fieldset {
-    margin: 14px 0;
-    padding: 12px;
-    border: 1px solid var(--dag-border);
-    border-radius: 7px;
-}
-
-.dag-dialog legend {
-    padding: 0 6px;
-    color: var(--dag-text-secondary);
-    font-weight: 600;
-}
-
 .dag-inspector__overview .dag-badge {
     display: inline-block;
     margin: 2px 2px 2px 0;
@@ -335,70 +286,6 @@
     background: var(--dag-bg-tertiary);
     font-size: .72rem;
 }
-
-.dag-dialog form {
-    display: grid;
-    gap: 8px;
-}
-
-.dag-dialog label {
-    display: grid;
-    gap: 4px;
-    margin: 9px 0;
-}
-
-.dag-dialog input,
-.dag-dialog select,
-.dag-dialog textarea {
-    box-sizing: border-box;
-    width: 100%;
-    padding: 7px;
-    border: 1px solid var(--dag-border);
-    border-radius: 5px;
-    color: var(--dag-input-text);
-    background: var(--dag-input-bg);
-    caret-color: var(--dag-input-text);
-}
-
-.dag-dialog menu {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-}
-
-.dag-dialog button {
-    padding: 6px 10px;
-    border: 1px solid var(--dag-border);
-    border-radius: 5px;
-    color: var(--dag-text-primary);
-    background: var(--dag-bg-secondary);
-}
-
-.dag-dialog button:hover,
-.dag-toolbar button:hover,
-.dag-inspector button:hover {
-    background: var(--dag-bg-hover);
-}
-
-.dag-dialog input::placeholder,
-.dag-dialog textarea::placeholder,
-.dag-inspector input::placeholder,
-.dag-inspector textarea::placeholder {
-    color: var(--llm-text-placeholder, #9ca3af);
-}
-
-.dag-dialog input:focus-visible,
-.dag-dialog select:focus-visible,
-.dag-dialog textarea:focus-visible,
-.dag-inspector input:focus-visible,
-.dag-inspector select:focus-visible,
-.dag-inspector textarea:focus-visible {
-    border-color: var(--dag-focus);
-    outline: 1px solid var(--dag-focus);
-    outline-offset: 1px;
-}
-
-.dag-dialog::backdrop { background: rgba(15, 23, 42, .32); }
 
 .flow-parameter-dialog { width: min(760px, calc(100vw - 40px)); max-height: min(880px, calc(var(--app-visible-height, 100dvh) - 48px)); padding: 0; overflow: hidden; border-radius: 14px; }
 .flow-parameter-dialog form { display: flex; flex-direction: column; max-height: min(880px, calc(var(--app-visible-height, 100dvh) - 48px)); min-height: 0; gap: 0; }
@@ -620,46 +507,6 @@
 .dag-output__summary { font-weight: 600; }
 .dag-output__scores { width: 100%; border-collapse: collapse; }
 .dag-output__scores th, .dag-output__scores td { padding: 6px; text-align: left; border-bottom: 1px solid var(--dag-border, #ddd); }
-.dag-output-dialog { width: min(1100px, 94vw); max-height: 90vh; overflow: hidden; }
-.dag-output-dialog[open] { display: flex; flex-direction: column; }
-.dag-output-dialog > header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.dag-output-dialog > header select { max-width: 45%; }
-.dag-output-dialog__body { height: 70vh; min-height: 0; overflow: auto; }
-.dag-output-dialog__body > .dag-workbench[data-mode="run"] { height: auto; overflow: visible; }
-.dag-output-dialog > header, .dag-output-dialog > [data-error] { flex-shrink: 0; }
-
-.dag-artifacts {
-    display: grid;
-    gap: 8px;
-    margin-block: 8px;
-}
-
-.dag-artifacts__item {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    padding: 8px;
-    border: 1px solid var(--dag-border, var(--llm-border-color, #e5e7eb));
-    border-radius: 4px;
-}
-
-.dag-artifacts__item > pre,
-.dag-artifacts__item > img,
-.dag-artifacts__item > p {
-    flex-basis: 100%;
-    max-width: 100%;
-    overflow: auto;
-}
-
-/* Anchor the wider artifact menu to the reply footer so it cannot overflow to the left. */
-.llm-ui-message-more:has([data-history-artifacts]) { position: static; }
-.llm-ui-message-more__items:has([data-history-artifacts]) { flex-wrap: wrap; width: min(320px, calc(100vw - 32px), 100%); max-height: min(60dvh, 480px); overflow: auto; white-space: normal; }
-.llm-ui-message-more__items [data-history-artifacts] { flex-basis: 100%; min-width: 0; }
-.llm-ui-message-more__items .dag-artifacts { margin: 0; }
-.llm-ui-message-more__items [data-artifacts-load] { width: 100%; min-height: 36px; text-align: start; }
-@media (max-width: 768px) { .llm-ui-message-more__items [data-artifacts-load] { min-height: 44px; } }
-
 .flow-steps { display: grid; gap: 12px; padding: 16px; }
 .flow-steps summary { cursor: pointer; padding: 10px; }
 .flow-steps details { border: 1px solid var(--dag-border); border-radius: 8px; }

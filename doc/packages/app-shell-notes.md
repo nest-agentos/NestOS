@@ -280,7 +280,7 @@ HTTP 断线时合并工作台可见性变化，收到重连通知后只同步最
 
 ### 公共样式与工作台样式
 
-跨宿主控件和导航规则由 ui-common 的 components.css、navigation.css 提供。完整应用在 app-shell/navigation.css 引入一次，工作台内部样式只定义自身布局。独立编辑器通过公开的 app-shell/workspace.css 保留完整公共样式。Web 宿主通过 UI 模块与会话编辑器共享 llm-ui-adapter/style.css，避免 HTML 全局样式再次展开相同规则。
+跨宿主控件和导航规则由 ui-common 的 components.css、navigation.css 提供。完整应用在 app-shell/navigation.css 引入一次，工作台内部样式只定义自身布局。独立编辑器通过公开的 app-shell/workspace.css 保留完整公共样式。Web 与 Tauri 宿主通过会话和草稿编辑器加载聊天正文样式，初始列表仅使用基础和侧栏样式。聊天正文复用已有的公共控件与导航规则。
 
 工作台请求通过 `incrementalStatuses` 声明能接收远程状态增量。客户端仅以同一项目的事件快照作基线，侧栏筛选结果不参与增量计算。基线缺失或游标中断时通过 `readNavigation` 请求重置，继续以完整状态通知原有组件。
 

@@ -1,4 +1,3 @@
-import '@nestos/llm-ui-adapter/style.css';
 import {moduleLoader} from '@nestos/app-shell/startup';
 import type { AppUI } from '@nestos/app-shell';
 import type { ChatEditorOptions } from '@nestos/llm-ui-adapter/contracts';

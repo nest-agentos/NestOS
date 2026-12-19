@@ -1,3 +1,4 @@
+import '../styles/flow';
 import {voiceOptions} from '@nestos/ui-common-adapter';
 import {syncConnectionParameters} from './FlowConnectionParameters';
 import {groupFlowParameterFields} from './FlowParameterPresentation';

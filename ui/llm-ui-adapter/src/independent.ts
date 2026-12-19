@@ -1,3 +1,4 @@
+import './styles/chat';
 import {diagnoseDictation} from './shell/dictation-diagnostics';
 export { createSessionChatBinding, createSessionChatView } from './independent/session';
 export type {SessionChatView} from './independent/session';

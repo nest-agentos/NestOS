@@ -1,3 +1,4 @@
+import '../styles/flow-run-icon.css';
 import { ACTION_ICONS, t } from '@nestos/common';
 import { Toast, type ContextMenuConfig } from '@nestos/ui-common-adapter';
 import type { FlowLauncher, FlowRunOptions } from './run-flow';

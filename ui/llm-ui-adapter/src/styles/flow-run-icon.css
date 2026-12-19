@@ -1,0 +1,2 @@
+.flow-run-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: color-mix(in srgb, var(--llm-color-success, #10b981) 65%, var(--llm-text-primary, #333333)); }
+.flow-run-icon svg { display: block; width: 18px; height: 18px; }

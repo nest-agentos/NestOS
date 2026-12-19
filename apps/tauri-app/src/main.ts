@@ -272,7 +272,7 @@ async function bootstrap(): Promise<void> {
     const ui: AppUI = {
         prepareChatSubmission: async options => (await import('@nestos/llm-ui-adapter/independent')).prepareSessionChatRequest(options),
         createChatEditor: (agents, deps) => lazyEditorFactory(async () =>
-            (await import('@nestos/llm-ui-adapter/chat')).createLLMFactory(agents, {
+            (await import('@nestos/llm-ui-adapter/session-editor')).createLLMFactory(agents, {
                 ...deps, onLoadMetrics: metrics => { void recordDiagnostic('session.load.ready', metrics); },
             })),
         createAgentEditor: (agents, capabilities) => lazyEditorFactory(async () =>

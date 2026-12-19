@@ -1,3 +1,4 @@
+import '../styles/flow-dialog.css';
 import { createModuleLogger, escapeHTML, randomUUID, t } from '@nestos/common';
 import { type ICommandBus } from '@nestos/llm-session/contracts';
 import { SessionCommand } from '@nestos/llm-session/contracts';

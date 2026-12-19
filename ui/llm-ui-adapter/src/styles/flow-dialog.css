@@ -1,0 +1,118 @@
+.dag-workbench,
+.dag-dialog {
+    --dag-bg-primary: var(--vscode-editor-background, var(--llm-bg-primary, #ffffff));
+    --dag-bg-secondary: var(--vscode-sideBar-background, var(--llm-bg-secondary, #f9fafb));
+    --dag-bg-tertiary: var(--vscode-editorWidget-background, var(--llm-bg-tertiary, #f3f4f6));
+    --dag-bg-hover: var(--vscode-list-hoverBackground, var(--llm-bg-hover, #e5e7eb));
+    --dag-text-primary: var(--vscode-foreground, var(--llm-text-primary, #333333));
+    --dag-text-secondary: var(--vscode-descriptionForeground, var(--llm-text-secondary, #666666));
+    --dag-text-muted: var(--vscode-disabledForeground, var(--llm-text-muted, #9ca3af));
+    --dag-border: var(--vscode-panel-border, var(--llm-border-color, #e5e7eb));
+    --dag-input-bg: var(--vscode-input-background, var(--llm-bg-primary, #ffffff));
+    --dag-input-text: var(--vscode-input-foreground, var(--llm-text-primary, #333333));
+    --dag-focus: var(--vscode-focusBorder, var(--llm-color-primary, #3b82f6));
+}
+
+.dag-dialog__error {
+    color: var(--llm-color-error, #ef4444);
+}
+
+.dag-dialog__image { object-fit: contain; }
+
+.dag-dialog {
+    margin: auto;
+    padding: 20px;
+    box-sizing: border-box;
+    width: min(680px, 90vw);
+    max-height: 85vh;
+    overflow: auto;
+    border: 1px solid var(--dag-border);
+    border-radius: 10px;
+    color: var(--dag-text-primary);
+    background: var(--dag-bg-primary);
+}
+
+.dag-dialog fieldset {
+    margin: 14px 0;
+    padding: 12px;
+    border: 1px solid var(--dag-border);
+    border-radius: 7px;
+}
+
+.dag-dialog legend {
+    padding: 0 6px;
+    color: var(--dag-text-secondary);
+    font-weight: 600;
+}
+
+.dag-dialog form {
+    display: grid;
+    gap: 8px;
+}
+
+.dag-dialog label {
+    display: grid;
+    gap: 4px;
+    margin: 9px 0;
+}
+
+.dag-dialog input,
+.dag-dialog select,
+.dag-dialog textarea {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 7px;
+    border: 1px solid var(--dag-border);
+    border-radius: 5px;
+    color: var(--dag-input-text);
+    background: var(--dag-input-bg);
+    caret-color: var(--dag-input-text);
+}
+
+.dag-dialog menu {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+.dag-dialog button {
+    padding: 6px 10px;
+    border: 1px solid var(--dag-border);
+    border-radius: 5px;
+    color: var(--dag-text-primary);
+    background: var(--dag-bg-secondary);
+}
+
+.dag-dialog button:hover,
+.dag-toolbar button:hover,
+.dag-inspector button:hover {
+    background: var(--dag-bg-hover);
+}
+
+.dag-dialog input::placeholder,
+.dag-dialog textarea::placeholder,
+.dag-inspector input::placeholder,
+.dag-inspector textarea::placeholder {
+    color: var(--llm-text-placeholder, #9ca3af);
+}
+
+.dag-dialog input:focus-visible,
+.dag-dialog select:focus-visible,
+.dag-dialog textarea:focus-visible,
+.dag-inspector input:focus-visible,
+.dag-inspector select:focus-visible,
+.dag-inspector textarea:focus-visible {
+    border-color: var(--dag-focus);
+    outline: 1px solid var(--dag-focus);
+    outline-offset: 1px;
+}
+
+.dag-dialog::backdrop { background: rgba(15, 23, 42, .32); }
+
+.dag-output-dialog { width: min(1100px, 94vw); max-height: 90vh; overflow: hidden; }
+.dag-output-dialog[open] { display: flex; flex-direction: column; }
+.dag-output-dialog > header { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.dag-output-dialog > header select { max-width: 45%; }
+.dag-output-dialog__body { height: 70vh; min-height: 0; overflow: auto; }
+.dag-output-dialog__body > .dag-workbench[data-mode="run"] { height: auto; overflow: visible; }
+.dag-output-dialog > header, .dag-output-dialog > [data-error] { flex-shrink: 0; }

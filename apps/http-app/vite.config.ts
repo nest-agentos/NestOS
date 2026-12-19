@@ -1,6 +1,6 @@
 import {STARTUP_ZH, STARTUP_EN} from '../../shared/common/src/i18n/startup-strings';
 import { moduleSeparationPlugin } from '../../scripts/check-module-separation.mjs';
-import {startupChunk} from '../../scripts/startup-chunks.mjs';
+import {startupOutputs} from '../../scripts/startup-chunks.mjs';
 import {deferredUI} from '../../scripts/deferred-ui.mjs';
 import {preloadShell} from '../../scripts/preload-shell.mjs';
 import {firstPaintStyles} from '../../scripts/first-paint.mjs';
@@ -12,6 +12,21 @@ import { workspaceAliases, workspaceExcludes } from '../../scripts/workspace-sou
 
 const resolveEntry = createRequire(import.meta.url).resolve;
 const entry = (specifier: string) => normalizePath(resolveEntry(specifier));
+
+const startupRoutes = {
+    defaultSlug: 'start',
+    fallback: ['/client/browser-appbus.ts', '/client/hosted-application.ts'],
+    nativeConversation: [entry('@nestos/llm-ui-adapter/conversation'), entry('@nestos/app-shell/projects'),
+        '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
+    projectDraft: [entry('@nestos/llm-ui-adapter/session-editor'), '/shell/drafts/ChatDraftEditor.ts', entry('@nestos/app-shell/projects'),
+        '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
+    workbenchRoot: [entry('@nestos/app-shell/projects')],
+    routes: {
+        start: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-start'), entry('nestos-web/workspaces')],
+        emails: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-mail')],
+        kanban: ['/client/browser-appbus.ts', '/client/hosted-application.ts', entry('@nestos/app-shell/kanban')],
+    },
+};
 
 export default defineConfig({
     base: './',
@@ -32,20 +47,7 @@ export default defineConfig({
                 .replace('src/styles/index.css', './src/style.css')
                 .replace(/\s*<link rel="(?:manifest|apple-touch-icon)"[^>]+>/g, '');
         } },
-    }, firstPaintStyles(), preloadShell({
-        defaultSlug: 'start',
-        fallback: ['/client/browser-appbus.ts', '/client/hosted-application.ts'],
-        nativeConversation: [entry('@nestos/llm-ui-adapter/conversation'), entry('@nestos/app-shell/projects'),
-            '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
-        projectDraft: [entry('@nestos/llm-ui-adapter/session-editor'), '/shell/drafts/ChatDraftEditor.ts', entry('@nestos/app-shell/projects'),
-            '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
-        workbenchRoot: [entry('@nestos/app-shell/projects')],
-        routes: {
-            start: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-start'), entry('nestos-web/workspaces')],
-            emails: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-mail')],
-            kanban: ['/client/browser-appbus.ts', '/client/hosted-application.ts', entry('@nestos/app-shell/kanban')],
-        },
-    }), httpBuildGraph()],
+    }, firstPaintStyles(), preloadShell(startupRoutes), httpBuildGraph()],
     resolve: {
         alias: workspaceAliases(__dirname),
         dedupe: ['@codemirror/state', '@codemirror/view'],
@@ -53,13 +55,10 @@ export default defineConfig({
     // Isolated releases retain previous hashed assets after compilation.
     // Keep cyclic CommonJS imports deterministic when cached transforms finish out of order.
     build: { target: 'esnext', emptyOutDir: false,
-        // Coalesce small shared modules while retaining lazy entry points.
-        rollupOptions: {treeshake: {moduleSideEffects: id =>
-            !id.includes('/node_modules/yaml/') && deferredUI(id) !== 'settings-base'}, output: {
-            experimentalMinChunkSize: 2 * 1024,
-            onlyExplicitManualChunks: true,
-            manualChunks: startupChunk,
-        }},
+        rollupOptions: {
+            treeshake: {moduleSideEffects: id => !id.includes('/node_modules/yaml/') && deferredUI(id) !== 'settings-base'},
+            output: startupOutputs(startupRoutes),
+        },
         commonjsOptions: {strictRequires: true} },
     optimizeDeps: { exclude: workspaceExcludes() },
 });

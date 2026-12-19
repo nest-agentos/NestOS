@@ -1,3 +1,6 @@
+import '../styles/workspace-context.css';
+import '../styles/history-flow.css';
+import '../styles/flow-invocations.css';
 import {executionSettings} from '../independent/text-settings';
 import {projectReference} from './project-reference';
 import {reportChatDispatchFailure} from './chat-dispatch-diagnostics';

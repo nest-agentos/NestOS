@@ -1,3 +1,4 @@
+import '../styles/legacy';
 import {resourceSuggestions} from '../flows/resource-suggestions';
 import {SessionRunsPanel} from '../flows/SessionRunsPanel';
 import {workspaceMessagePlugins} from '../independent/message-markdown';

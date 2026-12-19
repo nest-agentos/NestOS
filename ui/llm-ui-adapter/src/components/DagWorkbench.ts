@@ -1,3 +1,4 @@
+import '../styles/flow';
 import {mountFlowSteps} from './dag/FlowSteps';
 import type {OperationLedger} from '@nestos/llm-ui';
 import {ControlOperations} from '../flows/control-operations';

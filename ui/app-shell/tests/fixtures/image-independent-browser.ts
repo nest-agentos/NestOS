@@ -7,6 +7,12 @@ async function waitFor(test: () => boolean) {
     for (let i = 0; i < 300; i++) {if (test()) return; await new Promise(resolve => setTimeout(resolve, 30));}
     throw new Error('Independent image flow did not converge');
 }
+async function assertPrepared(blob: Blob) {
+    const bitmap = await createImageBitmap(blob);
+    try {
+        if (bitmap.width !== 1024 || bitmap.height !== 683) throw new Error('Expected the prepared 1024px editing source');
+    } finally {bitmap.close();}
+}
 async function checks() {
     const assets = new Map<string, Blob>(), metadata = new Map<string, ImageAssetMetadata>(); let serial = 0;
     const sent: NonNullable<Parameters<ConversationControls['send']>[1]>[] = [];
@@ -32,14 +38,15 @@ async function checks() {
         const file = await new Promise<File>(resolve => canvas.toBlob(blob => resolve(new File([blob!], 'photo.png', {type: 'image/png'}))));
         await view.addFiles([file]); view.setText('Inspect');
         const ref = view.getDraft().attachments[0].file, preserved = metadata.get(ref.id)!;
-        const bitmap = await createImageBitmap(assets.get(ref.id)!);
-        if (bitmap.width !== 1024 || !assets.has(preserved.original.id)) throw new Error('Preprocessing or original association missing'); bitmap.close();
+        if (assets.size !== 1 || preserved.original.id !== ref.id) throw new Error('Only the processed file may be uploaded and retained');
+        await assertPrepared(assets.get(ref.id)!);
         resize = {mode: 'original'}; policyListeners.forEach(listener => listener());
         await waitFor(() => view.getDraft().attachments[0].file.id !== ref.id);
-        const full = await createImageBitmap(assets.get(view.getDraft().attachments[0].file.id)!);
-        if (full.width !== 2400) throw new Error('Policy change did not rebuild from the original'); full.close();
+        const refreshed = view.getDraft().attachments[0].file;
+        if (metadata.get(refreshed.id)?.original.id !== ref.id) throw new Error('Resize lost its prepared source');
+        await assertPrepared(assets.get(refreshed.id)!);
         resize = {mode: 'max-edge', maxEdge: 1024}; policyListeners.forEach(listener => listener());
-        await waitFor(() => !host.querySelector<HTMLButtonElement>('[type=submit]')!.disabled);
+        await waitFor(() => view.getDraft().attachments[0].file.id !== refreshed.id && !host.querySelector<HTMLButtonElement>('[type=submit]')!.disabled);
         const beforeEdit = view.getDraft().attachments[0].revision ?? 0;
         const edit = [...host.querySelectorAll<HTMLButtonElement>('[data-attachment-id] button')].find(button => button.textContent === '编辑')!;
         if (!edit) throw new Error('Image edit action missing'); edit.click();
@@ -47,9 +54,14 @@ async function checks() {
         document.querySelector<HTMLButtonElement>('[data-tool=rect]')!.click(); await waitFor(() => !!document.querySelector('.image-editor__rect'));
         [...document.querySelectorAll<HTMLButtonElement>('.llm-image-dialog header button')].find(button => button.dataset.action === 'finish-images')!.click();
         await waitFor(() => !document.querySelector('.llm-image-dialog') && view.getDraft().attachments[0].revision === beforeEdit + 1);
+        const edited = view.getDraft().attachments[0].file;
+        if (metadata.get(edited.id)?.original.id !== ref.id) throw new Error('Crop lost its prepared source');
+        const cropped = await createImageBitmap(assets.get(edited.id)!);
+        try {if (cropped.width >= 1024 || cropped.height >= 683) throw new Error('Crop did not reduce the image');}
+        finally {cropped.close();}
         await view.submit();
         if (sent.length !== 1 || !sent[0][0].content.startsWith('data:image/png;base64,') || view.getDraft().attachments.length) throw new Error('Native submit or acceptance cleanup failed');
-        return ['independent factory image assembly', 'original metadata association', 'policy change rebuilds original', 'independent crop replacement', 'native image send and acceptance'];
+        return ['independent factory image assembly', 'single prepared upload', 'original mode keeps prepared dimensions', 'independent crop replacement', 'native image send and acceptance'];
     } finally {await view.destroy(); binding.dispose();}
 }
 Object.assign(window, {runImageChecks: checks});

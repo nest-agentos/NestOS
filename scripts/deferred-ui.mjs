@@ -1,5 +1,6 @@
 // Match source and packaged modules before Rollup renames or merges chunks.
 const implementations = [
+    ['syntax-highlighting', /\/@codemirror\/legacy-modes\/mode\//],
     ['image-parser', /\/image-parser\/(?:src|dist)\//],
     ['ocr', /\/ocr\/(?:src|dist)\//],
     ['ocr', /\/llm-ui\/(?:src|dist)\/ocr-session(?:-[\w-]+)?\.[jt]s$/],
@@ -25,12 +26,14 @@ export function deferredUI(id, exports = []) {
 }
 
 /** Fail the build if a re-export or chunk merge puts optional implementations in a cold route. */
-export function checkStartupAssets(bundle, assets) {
+export function checkStartupAssets(bundle, assets, entryAssets) {
     for (const [name, kind] of assets) {
         if (kind !== 'module') continue;
         const chunk = bundle[name];
         for (const [id, module] of Object.entries(chunk.modules ?? {})) {
             if (module.renderedLength === 0) continue;
+            if (entryAssets.has(name) && /\/common\/src\/i18n\/(?:zh-CN|en)\.ts$/.test(id))
+                throw new Error(`Bootstrap waits for full locale through ${name}: ${id}`);
             const feature = deferredUI(id, module.renderedExports);
             if (feature) throw new Error(`Startup imports deferred ${feature} through ${name}: ${id}`);
         }
