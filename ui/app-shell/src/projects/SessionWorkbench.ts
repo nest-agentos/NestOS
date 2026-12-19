@@ -78,7 +78,6 @@ import type { SessionOpenView, WorkbenchChatControls, ProjectFolder, ProjectNavi
 import type { ConversationManifest } from '@nestos/llm-session/contracts';
 import { EditorLease } from '../browser/editor-lease';
 import { openProjectFileEditor, localizeRemoteWriteError, type ProjectFileEditorOptions } from './project-file-editor';
-import { openProjectFileResourceEditor } from './project-file-resource-editor';
 import {decodeEditorFileText, encodeEditorFileText} from '../browser/file-text';
 import { fileContentFormat } from '../browser/file-format';
 import { ViewLoad, ViewLoadCancelled, LatestViewLoad } from '../lifecycle/view-load';
@@ -3360,7 +3359,9 @@ export class SessionWorkbench implements WorkspaceController {
         try {
             const route = (path: string) => folderBrowserPath(target.folder) + '/@files' + projectRelativePath(path);
             const [opened, info] = await Promise.all([
-                openProjectFileResourceEditor(this.backend.projectFiles!, target.path, load, {...options, route}), project,
+                load.read(() => import('./project-file-resource-editor')).then(({openProjectFileResourceEditor}) =>
+                    openProjectFileResourceEditor(this.backend.projectFiles!, target.path, load, {...options, route})),
+                project,
             ]);
             if (opened.data.kind === 'directory') {
                 stop(); await load.read(() => this.showDirectory(resource, {signal: load.signal})); return;

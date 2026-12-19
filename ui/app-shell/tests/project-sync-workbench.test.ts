@@ -26,7 +26,10 @@ it('shows stale sync bindings on real project icons without disrupting local nav
     const workbench = createTestWorkbench({ sidebar, container: main, repository: runtime.sessionRepository, files: runtime.sessionFiles,
         projects: runtime.projects, projectSync: service, kernel: runtime.kernel.kernel, factory, fileFactory: factory, onSelect() {}, hostContext: undefined});
     try {
-        await workbench.start(); await workbench.openResource('/');
+        await workbench.start();
+        sidebar.querySelector<HTMLButtonElement>('[data-sidebar-view=navigation]')!.click();
+        await workbench.setNavigationVisible(true);
+        await workbench.openResource('/');
         await vi.waitFor(() => expect(sidebar.querySelector('.project-sync-icon')).not.toBeNull());
         expect(sidebar.querySelector('.project-sync-icon')?.getAttribute('title')).toContain(t('project.sync.issue.connectionMissing'));
         expect(main.textContent).not.toContain('ENOENT'); expect(resolve).not.toHaveBeenCalled();

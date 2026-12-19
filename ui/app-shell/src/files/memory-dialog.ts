@@ -1,3 +1,4 @@
+import './memory-dialog.css';
 import { t } from '@nestos/common';
 import type { MemoryEntry, SessionMemoryControls } from '@nestos/llm-session/contracts';
 import { showMemorySharingDialog } from './memory-sharing-dialog';

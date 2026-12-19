@@ -1,5 +1,6 @@
 // @file: llm-ui/components/templates/LayoutTemplates.ts
 import { ACTION_ICONS, escapeHTML, t } from '@nestos/common';
+import {collapseIcon} from './chat-icons';
 
 export const LayoutTemplates = {
 
@@ -122,12 +123,7 @@ export const LayoutTemplates = {
         </div>
     `,
 
-    collapseIcon: () => {
-        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <polyline points="4 14 10 14 10 20"></polyline>
-            <polyline points="20 10 14 10 14 4"></polyline>
-        </svg>`;
-    },
+    collapseIcon,
 
     expandIcon: () => {
         return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

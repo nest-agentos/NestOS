@@ -1,6 +1,7 @@
 import {CHAT_ICONS, ENTITY_ICONS, getLocale, t} from '@nestos/common';
 import {PopupPanel, type ChatView, type MountedToolbar} from '@nestos/llm-ui';
-import {ChatInputTemplates} from '../components/templates/ChatInputTemplates';
+import {helpIcon} from '../components/templates/chat-icons';
+import {renderHelpPanel} from '../components/templates/chat-help';
 import {HelpPanel} from '../components/input/HelpPanel';
 import type {ChatInputSettings} from '../domain/ports/IChatInputPresenter';
 
@@ -29,7 +30,7 @@ class ChatInputMenu implements MountedToolbar {
     constructor(private root: HTMLElement, private options: Options) {
         this.host.className = 'llm-chat__menu-actions'; this.helpHost.className = 'llm-chat__help-host';
         this.lowFreqHost.className = 'llm-chat__menu-actions llm-chat__menu-actions--inline';
-        this.helpHost.innerHTML = ChatInputTemplates.renderHelpPanel();
+        this.helpHost.innerHTML = renderHelpPanel();
         this.helpHost.querySelector<HTMLButtonElement>('.llm-input__help-close')!.type = 'button';
         options.view.inputContext().container.prepend(this.helpHost);
         const settingsDisclosure = root.querySelector<HTMLElement>('[data-chat-settings]');
@@ -41,7 +42,7 @@ class ChatInputMenu implements MountedToolbar {
         }});
         this.prompts = action(this.host, 'prompts', t('chatInput.prompts'), CHAT_ICONS.edit, () => this.showPrompts());
         this.configure = action(this.lowFreqHost, 'configure-agent', t('chatInput.configureAgent'), ENTITY_ICONS.agent, () => this.configureAgent());
-        action(this.lowFreqHost, 'help', t('chatInput.help'), ChatInputTemplates.helpIcon(), event => this.showHelp(event));
+        action(this.lowFreqHost, 'help', t('chatInput.help'), helpIcon(), event => this.showHelp(event));
         document.addEventListener('keydown', this.escape); this.update();
     }
     private available(): boolean {return !this.closed && this.options.available();}

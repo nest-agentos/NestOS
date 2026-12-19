@@ -133,11 +133,11 @@ const factory = factories[strategyType] ?? defaultEditorFactory;
 
 运行: `pnpm --filter @nestos/app-shell test`（vitest，另有 `test:watch`）
 
-Files 页 Memory 管理使用固定 Session controls；冲突保留草稿并支持比较最新版本后显式重提。memory-sharing-dialog 经宿主 controls 管理资源、授权与审计，不从 UI 直接修改 SeqFile。
+Files 页打开记忆管理时才加载对话框和专用样式，使用固定 Session controls；冲突保留草稿并支持比较最新版本后显式重提。memory-sharing-dialog 经宿主 controls 管理资源、授权与审计，不从 UI 直接修改 SeqFile。
 
 - 项目导航的纯列表展示策略位于 `projects/navigation-policy.ts`。异步收藏解析/远程探测属于导航请求，过期结果不得覆盖新的页面。
 
-- `projects/sync` 提供项目同步菜单、预览与状态 UI；命令交给 ProjectSyncService，首次绑定经 AppOptions.projectSyncSetup 注入。面板不直接访问 HTTP 或 SeqFile，不把无在途操作显示为已同步；冲突选侧先生成新预览再确认执行。
+- `projects/sync` 提供项目同步菜单、预览与状态 UI；命令交给 ProjectSyncService，首次绑定经 AppOptions.projectSyncSetup 注入。面板不直接访问 HTTP 或 SeqFile，不把无在途操作显示为已同步；冲突选侧先生成新预览再确认执行。工作台点击同步操作时才加载预览界面。加载完成前关闭工作台不会发起预览。
 - `showProjectSyncSetup` 通过注入端口列出服务器的同步项目目录或新建目录；切换服务器使原列表失效。目录探测可关闭面板，绑定提交仍保存恢复依据；同步目录不是 export 路径。
 
 - `digital-twin/` 按需装配 `@nestos/digital-twin-ui` 的工作台和来源对话框。来源菜单将项目与远程会话路由转换成稳定来源身份。工作台由宿主注入侧栏展示、助手快捷项和工具箱表单。多个页面共享按需打开的工具箱视图和订阅，关闭工作区时统一释放。扫描规则、知识审核和页面恢复归[数字分身界面](../../ui/digital-twin-ui/AGENTS.md)。
@@ -278,12 +278,20 @@ WorkbenchSidebar 只适配 WorkbenchSnapshot 与 vfs-ui SidebarState，页签 DO
 
 HTTP 断线时合并工作台可见性变化，收到重连通知后只同步最后一个值。过期视图由宿主重新建立，待保存的编辑与提交保留独立回执流程。
 
+### 笔记附件与会话链接
+
+笔记中的 `@asset/文件名` 由当前文档的资产端口读取。MDX 插件在浏览器挂载 DOM 前暂存这些地址。编辑器先显示正文，接近可视区域的图片再按需读取，同一渲染块内的相同引用共用读取。验收应滚动检查图片是否显示，同时确认没有请求站点根路径下的 `/@asset/`。审核日志中的 `getAsset` 数量和请求写出时间可辅助定位慢批次，日志不包含正文及附件名。
+
+会话内的相对文件链接由编辑器挂载节点上的点击委托接管。验证时需点击链接，检查工作台路由和目标内容。附件优先，确实缺失时才按项目文件解析，权限失败不得回退。
+
 ### 公共样式与工作台样式
 
-跨宿主控件和导航规则由 ui-common 的 components.css、navigation.css 提供。完整应用在 app-shell/navigation.css 引入一次，工作台内部样式只定义自身布局。独立编辑器通过公开的 app-shell/workspace.css 保留完整公共样式。Web 与 Tauri 宿主通过会话和草稿编辑器加载聊天正文样式，初始列表仅使用基础和侧栏样式。聊天正文复用已有的公共控件与导航规则。
+跨宿主控件和导航规则由 ui-common 的 components.css、navigation.css 提供。完整应用在 app-shell/navigation.css 引入一次，工作台内部样式只定义自身布局。独立编辑器通过公开的 app-shell/workspace.css 保留完整公共样式。Web 与 Tauri 宿主通过会话和草稿编辑器加载聊天正文样式，初始列表仅使用基础和侧栏样式。聊天正文复用已有的公共控件与导航规则。标题栏的标题字体、裁切和图标按钮尺寸由 ui-common 维护。项目导航、标签抽屉和目录工具栏在各自的样式入口内共用控件规则，保留触屏和精细指针各自的点击区域。
 
 工作台请求通过 `incrementalStatuses` 声明能接收远程状态增量。客户端仅以同一项目的事件快照作基线，侧栏筛选结果不参与增量计算。基线缺失或游标中断时通过 `readNavigation` 请求重置，继续以完整状态通知原有组件。
 
 ### 会话中的相对文档链接
+
+通过 AppBus 打开项目文件时才加载文件编辑器，模块加载和项目查询并行。等待期间仍观察文件变更，导航取消后停止观察。
 
 点击会话中的相对文件链接时，工作台先在会话附件视图（`/attachments`）按完整相对路径查找文件，未命中再从所属项目文件根目录打开。原生 Harness 会话没有挂载附件视图，直接使用项目文件。附件读取失败时提示错误，不切换到同名项目文件。仅点击时查询，保留文档锚点，拒绝路径越界。显式 `@asset/`、绝对系统路径和外部链接仍由各自原有流程处理。

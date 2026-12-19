@@ -1,8 +1,10 @@
 # @nestos/llm-ui-adapter
 
-NestOS 对独立 llm-ui 的适配与原产品编辑器兼容入口。通用 Chat 和 Flow 位于 `../../libraries/llm-ui`。适配层通过 `loadChatRendering` 在渲染正文或打印时加载 `@nestos/mdxeditor/render`。
+NestOS 对独立 llm-ui 的适配与原产品编辑器兼容入口。通用 Chat 和 Flow 位于 `../../libraries/llm-ui`。适配层通过 `loadChatRendering` 在渲染正文或打印时并行加载 `@nestos/mdxeditor/render` 与 `@nestos/mdxeditor/render.css`。两者都就绪后才渲染，空白草稿不请求这两份资源。
 
 工作台宿主预先加载 `ui-common` 的导航和组件样式。源码入口 `/session-editor` 与 `/conversation` 在装配聊天正文前引入共享的 `@nestos/llm-ui/chat.css` 和宿主控件样式。旧版编辑器、Flow 工作台、设置开关和 AI 菜单分别随对应模块加载。独立使用发布包时请显式导入 `@nestos/llm-ui-adapter/style.css` 获取完整样式。
+
+聊天正文通过 `components/templates/chat-icons` 和 `chat-help` 的命名导出复用按钮图标和帮助内容。新入口直接引用所需函数，旧版编辑器继续使用 `ChatInputTemplates` 和 `LayoutTemplates`。路由测试检查构建后的静态依赖，保证旧版完整模板只随兼容编辑器加载。
 
 新的 Session/native ChatView 绑定通过 /independent 导出，宿主保留其 source、台账和连接生命周期。原 /chat、/conversation、/settings、/startup 入口继续保留项目草稿、配置、Flow 业务表单、导航及原编辑器行为。
 

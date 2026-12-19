@@ -3,7 +3,6 @@ import {WorkbenchSources} from './workbench-sources';
 import {t} from '@nestos/common';
 import type { ApplicationServices } from '@nestos/app-contracts/services';
 import type { AppUI } from '../types';
-import { showMemoryDialog } from '../files/memory-dialog';
 import { setupHitlVfsBridge } from '../workspaces/hitl-bridge';
 import { createWorkspaceModule, type WorkspaceModule } from '../workspaces/module';
 import { SessionWorkbench, type SessionWorkbenchOptions } from './SessionWorkbench';
@@ -33,7 +32,12 @@ export function createProjectModule(options: ProjectModuleOptions): WorkspaceMod
                 await services.agentService.saveAgent({...agent, name});
             }, remove: id => services.agentService.deleteAgent(id)},
         manageTwin: services.digitalTwin ? async id => { await options.hostContext?.navigate({ target: 'twin', resourceId: '/overview/' + encodeURIComponent(id) }); } : undefined,
-        manageMemory: async (id, signal) => showMemoryDialog(await sessionManager.memory.forSession(id), await sessionManager.getAvailableAgents(), signal),
+        manageMemory: async (id, signal) => {
+            const [{showMemoryDialog}, controls] = await Promise.all([
+                import('../files/memory-dialog'), sessionManager.memory.forSession(id),
+            ]);
+            if (!signal.aborted) await showMemoryDialog(controls, await sessionManager.getAvailableAgents(), signal);
+        },
         flows: { fs: services.flowEngine.engine, menu: options.createFlowContextMenu({ commands: services.commandBus,
             navigate: id => options.hostContext?.navigate({ target: 'chat', resourceId: id }) ?? Promise.resolve() }) },
     });

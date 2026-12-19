@@ -2,7 +2,7 @@
 // 内嵌帮助面板：展示键盘快捷键 / slash 命令 / @mention 用法 / Agent Mode 命令。
 // 从 ChatInputView 抽出，自包含（渲染/显隐/外部点击关闭），不持有 ChatInput 状态。
 
-import { ChatInputTemplates } from '../templates/ChatInputTemplates';
+import {renderHelpContent} from '../templates/chat-help';
 
 export interface HelpPanelDeps {
     /** 是否注册了文件请求回调（决定帮助里是否展示 @mention 说明）。 */
@@ -37,7 +37,7 @@ export class HelpPanel {
 
     show(): void {
         if (this.visible) return;
-        this.body.innerHTML = ChatInputTemplates.renderHelpContent(this.deps.hasFiles());
+        this.body.innerHTML = renderHelpContent(this.deps.hasFiles());
         this.panel.style.display = 'block';
         this.visible = true;
         this.deps.onCloseSettings();

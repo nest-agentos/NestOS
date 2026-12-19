@@ -1,6 +1,8 @@
 // @file: llm-ui/components/templates/ChatInputTemplates.ts
 
 import { escapeHTML, t, ENTITY_ICONS, ACTION_ICONS, CHAT_ICONS } from '@nestos/common';
+import {sliderIcon, attachIcon, addIcon, sendIcon, stopIcon, helpIcon} from './chat-icons';
+import {renderHelpPanel, renderHelpContent} from './chat-help';
 import { ExecutorOption, ConnectionOption } from '../../domain/types';
 
 export const ChatInputTemplates = {
@@ -377,102 +379,8 @@ export const ChatInputTemplates = {
         `;
     },
 
-    /**
-     * 帮助面板骨架（挂载在 .llm-input 根节点内）。
-     *
-     * 内容由 ChatInputView.renderHelpContent() 动态写入 .llm-input__help-body。
-     */
-    renderHelpPanel(): string {
-        return `
-            <div class="llm-input__help-panel" style="display:none;" role="dialog" aria-label="ChatInput help">
-                <div class="llm-input__help-header">
-                    <span class="llm-input__help-title">How to use</span>
-                    <button class="llm-input__help-close" title="Close help (Esc)">×</button>
-                </div>
-                <div class="llm-input__help-body"></div>
-            </div>
-        `;
-    },
-
-    /**
-     * 帮助面板内容（动态注入）。
-     *
-     * @param hasFiles    是否注入了 onRequestFiles（决定是否显示 @ 分区）
-     */
-    renderHelpContent(hasFiles: boolean): string {
-        const fileSection = hasFiles ? `
-            <section class="llm-input__help-section">
-                <h3 class="llm-input__help-section-title">@ File References</h3>
-                <table class="llm-input__help-table">
-                    <tr><td><kbd>@filename</kbd></td><td>Type @ to open file picker</td></tr>
-                    <tr><td>Select a file</td><td>Inserts <code>[file.md](./path)</code> → AI reads its content</td></tr>
-                    <tr><td>Images</td><td>Inserts <code>![img.png](./path)</code> → sent as vision attachment</td></tr>
-                </table>
-            </section>` : '';
-
-        return `
-            <section class="llm-input__help-section">
-                <h3 class="llm-input__help-section-title">⌨ Keyboard Shortcuts</h3>
-                <table class="llm-input__help-table">
-                    <tr><td><kbd>Enter</kbd></td><td>Send message</td></tr>
-                    <tr><td><kbd>Shift+Enter</kbd></td><td>New line</td></tr>
-                    <tr><td><kbd>↑</kbd> <span class="llm-input__help-dim">(empty input)</span></td><td>Browse prompt history</td></tr>
-                    <tr><td><kbd>Ctrl+R</kbd></td><td>Search prompt history</td></tr>
-                    <tr><td><kbd>Esc</kbd></td><td>Close active panel</td></tr>
-                    <tr><td><kbd>Cmd+K</kbd></td><td>Toggle navigation panel</td></tr>
-                    <tr><td><kbd>Cmd+↑↓</kbd></td><td>Navigate between messages</td></tr>
-                </table>
-            </section>
-
-            <section class="llm-input__help-section">
-                <h3 class="llm-input__help-section-title">/ Slash Commands</h3>
-                <p class="llm-input__help-section-desc">Type <kbd>/</kbd> to open the command picker.</p>
-                <table class="llm-input__help-table">
-                    <tr><th colspan="2" class="llm-input__help-group">Chat</th></tr>
-                    <tr><td><kbd>/add-dir</kbd> &lt;dir&gt; [r|w]</td><td>挂载目录，默认读写；r 只读，w 读写</td></tr>
-                    <tr><td><kbd>/set-home</kbd> &lt;dir&gt;</td><td>设置默认目录，不自动挂载</td></tr>
-                    <tr><td><kbd>/new</kbd> [title]</td><td>Start a new chat</td></tr>
-                    <tr><td><kbd>/retry</kbd></td><td>Regenerate last response</td></tr>
-                    <tr><td><kbd>/continue</kbd></td><td>Continue generation</td></tr>
-                    <tr><td><kbd>/reedit</kbd></td><td>Re-edit last message</td></tr>
-                    <tr><td><kbd>/delete</kbd></td><td>Delete last message pair</td></tr>
-                    <tr><td><kbd>/clear</kbd></td><td>Clear conversation</td></tr>
-
-                    <tr><th colspan="2" class="llm-input__help-group">Refine</th></tr>
-                    <tr><td><kbd>/shorter</kbd> <kbd>/longer</kbd></td><td>Adjust response length</td></tr>
-                    <tr><td><kbd>/simplify</kbd></td><td>Simplify last response</td></tr>
-                    <tr><td><kbd>/summarize</kbd></td><td>Summarize last response</td></tr>
-
-                    <tr><th colspan="2" class="llm-input__help-group">View</th></tr>
-                    <tr><td><kbd>/fold</kbd> <kbd>/foldall</kbd></td><td>Fold current / all messages</td></tr>
-                    <tr><td><kbd>/top</kbd> <kbd>/bottom</kbd></td><td>Scroll to top / bottom</td></tr>
-                    <tr><td><kbd>/nav</kbd></td><td>Toggle navigation panel</td></tr>
-
-                    <tr><th colspan="2" class="llm-input__help-group">Export</th></tr>
-                    <tr><td><kbd>/copy</kbd></td><td>Copy all as Markdown</td></tr>
-                    <tr><td><kbd>/export</kbd></td><td>Export conversation</td></tr>
-
-                    <tr><th colspan="2" class="llm-input__help-group">Branch</th></tr>
-                    <tr><td><kbd>/branch</kbd></td><td>Create branch</td></tr>
-                    <tr><td><kbd>/switch</kbd> &lt;name&gt;</td><td>Switch branch</td></tr>
-                    <tr><td><kbd>/branchprev</kbd> <kbd>/branchnext</kbd></td><td>Cycle branches</td></tr>
-                    <tr><td><kbd>/branches</kbd></td><td>List all branches</td></tr>
-
-                    <tr><th colspan="2" class="llm-input__help-group">Settings</th></tr>
-                    <tr><td><kbd>/agent</kbd> &lt;id&gt;</td><td>Switch agent</td></tr>
-                    <tr><td><kbd>/model</kbd> &lt;id&gt;</td><td>Override model</td></tr>
-                    <tr><td><kbd>/context-length</kbd> &lt;n&gt;</td><td>Set context length (0 = none, -1 = all)</td></tr>
-                    <tr><td><kbd>/fresh</kbd></td><td>Clear context (fresh start)</td></tr>
-                </table>
-            </section>
-
-            ${fileSection}
-
-            <p class="llm-input__help-footer">
-                Tip: type <kbd>/</kbd> in the input to browse all commands interactively.
-            </p>
-        `;
-    },
+    renderHelpPanel,
+    renderHelpContent,
 
     // ================================================================
     // 动态内容渲染
@@ -605,56 +513,13 @@ export const ChatInputTemplates = {
         </svg>`;
     },
 
-    sliderIcon(): string {
-        return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <line x1="4" y1="21" x2="4" y2="14"></line>
-            <line x1="4" y1="10" x2="4" y2="3"></line>
-            <line x1="12" y1="21" x2="12" y2="12"></line>
-            <line x1="12" y1="8" x2="12" y2="3"></line>
-            <line x1="20" y1="21" x2="20" y2="16"></line>
-            <line x1="20" y1="12" x2="20" y2="3"></line>
-            <line x1="1" y1="14" x2="7" y2="14"></line>
-            <line x1="9" y1="8" x2="15" y2="8"></line>
-            <line x1="17" y1="16" x2="23" y2="16"></line>
-        </svg>`;
-    },
-
-    attachIcon(): string {
-        return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"></path>
-        </svg>`;
-    },
-
+    sliderIcon,
+    attachIcon,
     /** "+" add-source trigger icon (plus in circle). */
-    addIcon(): string {
-        return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"></circle>
-            <line x1="12" y1="8" x2="12" y2="16"></line>
-            <line x1="8" y1="12" x2="16" y2="12"></line>
-        </svg>`;
-    },
-
-    sendIcon(): string {
-        return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <line x1="22" y1="2" x2="11" y2="13"></line>
-            <polygon points="22 2 15 22 11 13 2 9 22 2"></polygon>
-        </svg>`;
-    },
-
-    stopIcon(): string {
-        return `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
-        </svg>`;
-    },
-
-    helpIcon(): string {
-        return `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="10"></circle>
-            <path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"></path>
-            <line x1="12" y1="17" x2="12.01" y2="17"></line>
-        </svg>`;
-    },
-
+    addIcon,
+    sendIcon,
+    stopIcon,
+    helpIcon,
     moreIcon(): string {
         return `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round">
             <circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"></circle>

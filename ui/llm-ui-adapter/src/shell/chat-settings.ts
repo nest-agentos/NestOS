@@ -1,7 +1,7 @@
 import {CHAT_ICONS, ENTITY_ICONS, t} from '@nestos/common';
 export {chatSettings} from '../independent/text-settings';
 import type {ChatView, SelectorView} from '@nestos/llm-ui';
-import {ChatInputTemplates} from '../components/templates/ChatInputTemplates';
+import {sliderIcon} from '../components/templates/chat-icons';
 import type {ChatInputSettings} from '../domain/ports/IChatInputPresenter';
 import type {ConnectionOption} from '../domain/types';
 
@@ -163,7 +163,7 @@ function mountLowFrequencySettings(settings: () => ChatInputSettings,
     const details = document.createElement('details'), summary = document.createElement('summary'), body = document.createElement('div');
     const feedback = document.createElement('p'), actions = document.createElement('div');
     details.className = 'llm-chat__host-menu llm-chat__settings-disclosure'; details.dataset.chatSettings = '';
-    summary.className = 'llm-chat__menu-action'; summary.innerHTML = ChatInputTemplates.sliderIcon();
+    summary.className = 'llm-chat__menu-action'; summary.innerHTML = sliderIcon();
     const title = document.createElement('span'); title.textContent = t('chatSettings.title'); summary.append(title);
     body.className = 'llm-chat__settings-form'; feedback.className = 'llm-chat__settings-feedback'; feedback.setAttribute('role', 'alert');
     actions.className = 'llm-chat__settings-actions'; actions.dataset.chatSettingsActions = '';

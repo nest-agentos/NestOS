@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { t } from '@nestos/common';
-import type { ProjectSyncService } from '@nestos/app-core';
+import type { ProjectSyncService } from '@nestos/app-contracts/services';
 import type { StoredFilePlan, SyncState } from '@nestos/vfs-sync';
 import { ProjectSyncMenu } from '../src/projects/sync/menu';
 import { showSyncPreview } from '../src/projects/sync/preview';
@@ -80,6 +80,31 @@ it('opens status before a slow query and displays a query error inside the dialo
     expect(menu.items('p').some(item => item.type !== 'separator' && item.id === 'project-sync-setup')).toBe(false);
     controller.abort();
 });
+it('skips the preview request if its menu is closed during module loading', async () => {
+    const controller = new AbortController();
+    const service = {status: vi.fn(async () => state()), preview: vi.fn(async () => prepared())} as unknown as ProjectSyncService;
+    const menu = new ProjectSyncMenu({service}, controller.signal, vi.fn(), vi.fn());
+    await menu.refresh('p');
+    action(menu, 'now').onClick?.({} as never);
+    controller.abort();
+    await vi.dynamicImportSettled();
+    expect(service.preview).not.toHaveBeenCalled();
+    expect(document.querySelector('dialog')).toBeNull();
+});
+it('loads a single preview for repeated clicks without starting synchronization', async () => {
+    const controller = new AbortController(), report = vi.fn();
+    const service = {status: vi.fn(async () => state()), preview: vi.fn(async () => prepared()), execute: vi.fn()} as unknown as ProjectSyncService;
+    const menu = new ProjectSyncMenu({service}, controller.signal, report, vi.fn());
+    await menu.refresh('p');
+    const now = action(menu, 'now');
+    now.onClick?.({} as never); now.onClick?.({} as never);
+    await vi.waitFor(() => expect(document.querySelector('dialog')).not.toBeNull());
+    expect(service.preview).toHaveBeenCalledExactlyOnceWith('p');
+    expect(service.execute).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    controller.abort();
+});
+
 it('requires a second confirmation of resolved preview and never executes when opening the dialog', async () => {
     const resolved = prepared(); resolved.id = 'resolved'; resolved.plan.conflicts = [];
     const service = { resolve: vi.fn(async () => resolved), execute: vi.fn(async () => ({ warnings: [] })) } as unknown as ProjectSyncService;

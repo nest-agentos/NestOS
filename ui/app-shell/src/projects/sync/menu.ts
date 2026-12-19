@@ -3,7 +3,6 @@ import type { ProjectSyncService } from '@nestos/app-contracts/services';
 import type { SyncState } from '@nestos/vfs-sync';
 import type { MenuItem } from '@nestos/vfs-ui';
 import { SyncDialog, paragraph } from './dialog';
-import { showSyncPreview, syncPreview } from './preview';
 import { projectSyncIndicator, type SyncConnectionStatus } from './presentation';
 
 export interface ProjectSyncUIOptions {
@@ -82,9 +81,15 @@ export class ProjectSyncMenu {
         await this.options.directory!(id,this.signal);await this.refresh(id);await this.changed();
     }
     private async preview(id: string): Promise<void> {
-        const preview = syncPreview(await this.options.service!.preview(id));
+        const {syncPreview, showSyncPreview} = await import('./preview');
+        if (this.signal.aborted) return;
+        const service = this.options.service!;
+        const preview = syncPreview(await service.preview(id));
+        if (this.signal.aborted) return;
         this.conflicts.set(id, preview.plan.conflicts.length);
-        if (!this.signal.aborted) showSyncPreview(this.options.service!, id, preview, this.signal, async remaining => { this.conflicts.set(id, remaining); await this.refresh(id); await this.changed(); }, this.states.get(id)?.binding.direction);
+        showSyncPreview(service, id, preview, this.signal, async remaining => {
+            this.conflicts.set(id, remaining); await this.refresh(id); await this.changed();
+        }, this.states.get(id)?.binding.direction);
     }
     private async status(id: string): Promise<void> {
         const dialog = new SyncDialog(t('project.sync.status'), this.signal);
