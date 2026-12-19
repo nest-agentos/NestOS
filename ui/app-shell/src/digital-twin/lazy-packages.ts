@@ -1,3 +1,4 @@
+import {ensureLocaleDomain} from '@nestos/common';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 import type {TwinWorkbenchOptions} from '@nestos/digital-twin-ui';
 import type {Cleanup} from '../lifecycle/cleanup-group';
@@ -23,7 +24,13 @@ export function lazyScannerPackages(backend: Pick<ApplicationBackend, 'toolboxVi
     own(resource.close);
     return {
         onChange: listener => {listeners.add(listener); return () => listeners.delete(listener);},
-        list: async () => (await resource.get()).port?.list() ?? [],
+        list: async () => {
+            const [packages] = await Promise.all([
+                resource.get().then(({port}) => port?.list() ?? []),
+                ensureLocaleDomain('toolbox'),
+            ]);
+            return packages;
+        },
         switchVersion: async (...args) => {
             const {port} = await resource.get();
             if (!port?.switchVersion) throw new Error('TOOL_PACKAGE_SWITCH_UNAVAILABLE');

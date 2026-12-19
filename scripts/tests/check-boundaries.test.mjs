@@ -300,13 +300,14 @@ test('shared RPC transport keeps application descriptors outside its mechanism d
 });
 
 
-test('standalone llm-ui rejects all runtime and contract dependencies except mdxeditor', () => {
+test('standalone llm-ui rejects all runtime and contract dependencies except ui-common', () => {
     const ui = pkg('llm-ui');
-    for (const name of ['@nestos/common', '@nestos/llm-ui-adapter', '@nestos/llm-session/contracts', 'marked', 'node:fs']) {
-        assert.match(sourceErrors(ui, ui.dir + '/src/index.ts', `import type { Contract } from '${name}'`, [ui])[0], /only import mdxeditor/);
-        assert.match(manifestDependencyError(ui.name, name), /only depend on mdxeditor/);
+    for (const name of ['@nestos/mdxeditor', '@nestos/mdxeditor/render', '@nestos/common', '@nestos/llm-ui-adapter', '@nestos/llm-session/contracts', 'marked', 'node:fs']) {
+        assert.match(sourceErrors(ui, ui.dir + '/src/index.ts', `import type { Contract } from '${name}'`, [ui])[0], /only import ui-common/);
+        assert.match(manifestDependencyError(ui.name, name), /only depend on ui-common/);
     }
-    assert.equal(inspect(ui, "import { MDxRenderer } from '@nestos/mdxeditor'").length, 0);
+    assert.equal(inspect(ui, "import { ContentView } from '@nestos/ui-common'").length, 0);
+    assert.match(inspect(ui, "import('@nestos/mdxeditor/render')")[0], /only import ui-common/);
 });
 
 test('application contracts consume Kanban ports without forwarding the library API', () => {
@@ -369,12 +370,24 @@ test('swarm orchestration accepts only local policies and injected host capabili
     assert.equal(dependencyError(core.name, swarm.name), undefined);
 });
 
-test('only public renderer and VFS protocol entry points can replace their package roots', () => {
+test('only public content CSS and VFS protocol entry points can replace their package roots', () => {
     const ui = pkg('llm-ui'), rpc = pkg('app-transport');
-    for (const [source, file, entry] of [[ui, 'message.ts', '@nestos/mdxeditor/render'],
+    for (const [source, file, entry] of [[ui, 'message.ts', '@nestos/ui-common/content.css'],
         [rpc, 'rpc/peer.ts', '@nestos/vfs-core/protocol']]) {
         const check = path => importError(source, source.dir + '/src/' + file, path, []);
         assert.ok(!check(entry));
         assert.ok(check(entry + '/internal'));
+    }
+});
+
+test('L0 rejects lazy, type-only and re-exported UI dependencies', () => {
+    for (const name of ['app-contracts', 'app-transport', 'appbus', 'vfs-core', 'ui-common', 'ui-common-adapter']) {
+        const source = pkg(name);
+        for (const target of ['vfs-ui', 'llm-ui', 'mdxeditor', 'app-shell']) {
+            const dependency = pkg(target);
+            assert.match(manifestDependencyError(source.name, dependency.name), /L0 foundation/);
+            for (const code of [`import('${dependency.name}')`, `export type {View} from '${dependency.name}'`, `export * from '${dependency.name}'`])
+                assert.match(sourceErrors(source, source.dir + '/src/main.ts', code, [source, dependency])[0], /L0 foundation/);
+        }
     }
 });

@@ -1,12 +1,6 @@
 import {randomUUID, t} from '@nestos/common';
-import type {ProjectDiagnosticAccess, ProjectRemoteMount, ServiceDiagnosticSource} from '@nestos/app-contracts/services';
+import type {ProjectDiagnosticAccess, ServiceDiagnosticSource} from '@nestos/app-contracts/services';
 import {showNameDialog} from '../files/project-dialog';
-
-export function diagnosticAccessForProject(access:ProjectDiagnosticAccess|undefined,mounts:ProjectRemoteMount[]):ProjectDiagnosticAccess|undefined{
-    const mount=mounts.find(item=>item.at==='/');
-    if(mount&&access?.projects?.some(project=>project.serverId===mount.serverId&&project.serverProjectId===mount.serverProjectId
-        &&project.principalId===mount.authorization?.principalId&&project.alias===mount.alias&&project.root===mount.root))return access;
-}
 
 export async function showProjectDiagnosticSettings(access:ProjectDiagnosticAccess, id:string, signal:AbortSignal):Promise<void>{
     if(signal.aborted)return;

@@ -1,4 +1,4 @@
-import {FSError} from '@nestos/vfs-core';
+import {FSError} from '@nestos/vfs-core/protocol';
 import {SnapshotCodec, wireSize} from '../rpc/snapshot-codec';
 
 type Snapshot = Record<string, any>;

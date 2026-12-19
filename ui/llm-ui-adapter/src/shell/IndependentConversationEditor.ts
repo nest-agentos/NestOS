@@ -13,7 +13,8 @@ import {CHAT_SLOT_CLASSES} from '@nestos/llm-ui';
 import {presentHostControl} from '../independent/button-presentation';
 import {contentSelectionAction, messageMarkdown} from '../independent/message-markdown';
 import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, escapeHTML, getLocale, harnessSessionDisplayTitle, randomUUID, t} from '@nestos/common';
-import {BaseSettingsEditor, Toast, type EditorEvent, type EditorEventCallback, type EditorEventMap} from '@nestos/ui-common-adapter';
+import {Toast} from '@nestos/ui-common';
+import {ViewEditor, type EditorEvent, type EditorEventCallback, type EditorEventMap} from '@nestos/ui-common-adapter/editor';
 import type {ChatView, OperationReceipt} from '@nestos/llm-ui';
 import {createNativeChatBinding, createNativeChatView} from '../independent/native';
 import type {RetainedWorkspaceHandoff} from './drafts/workspace-handoff';
@@ -28,7 +29,7 @@ import {RemoteBranches} from './remote-branches';
 const log = createModuleLogger('native-chat-editor');
 type Binding = Awaited<ReturnType<typeof createNativeChatBinding>>;
 /** Product shell owns navigation/storage; the shared ChatView owns the conversation DOM. */
-export class IndependentConversationEditor extends BaseSettingsEditor<ConversationControls> {
+export class IndependentConversationEditor extends ViewEditor<ConversationControls> {
     private readonly prepared: EditorOptions['conversationInitial'];
     private readonly projectOptions: EditorOptions;
     private readonly savedPrompts: EditorOptions['savedPrompts'];
@@ -53,7 +54,6 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
     constructor(container: HTMLElement, controls: ConversationControls, options: EditorOptions, private store: NativeChatStore, private handoff?: RetainedWorkspaceHandoff, private ocrControls?: import('@nestos/app-contracts/services').OcrControls) {
         super(container, controls, options); this.prepared = options.conversationInitial; this.projectOptions = options; this.savedPrompts = options.savedPrompts; this.owned = !handoff; this.operations = store.ledger();
     }
-    async init(container: HTMLElement): Promise<void> {this.container = container; await this.render();}
     async render(): Promise<void> {
         const sessionId = this.store.identity(this.handoff?.conversationId ?? this.service.snapshot?.()?.sessionId ?? '');
         if (!sessionId) throw new Error('Native ChatView requires a formal conversation identity');

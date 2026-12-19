@@ -87,11 +87,11 @@ import { archiveTarget } from './archive-targets';
 import { SessionFamilyActions, sessionDisplayPath } from './SessionFamilyActions';
 import {bindDirectoryPaste} from './directory-paste';
 import {directoryUpload, pickUploadFiles, uploadBatch, withUploadButton} from '../files/upload';
-import { buildRenamedFilename, createModuleLogger, formatDefaultFileTitle, randomUUID, t, traceBoot } from '@nestos/common';
+import { buildRenamedFilename, createModuleLogger, ensureLocaleDomain, formatDefaultFileTitle, randomUUID, t, traceBoot } from '@nestos/common';
 import { type SessionSkillControls } from '@nestos/tools/contracts';
 import { ProjectNavigation, type ProjectFileView, type ProjectNavigationOptions } from './ProjectNavigation';
 import { remapProjectPath } from './project-paths';
-import {diagnosticAccessForProject} from './project-diagnostic-settings';
+import {diagnosticAccessForProject} from './project-diagnostic-access';
 import { localizeMountError } from '../files/localize-mount-error';
 
 import type {IEditor, EditorHostContext, ContextMenuConfig, MenuItem} from '@nestos/ui-common-adapter';
@@ -4105,7 +4105,7 @@ export class SessionWorkbench implements WorkspaceController {
         const manifest = prepared.manifest, id = manifest.id, project = prepared.project, scope = project;
         const root = project?.project.id === SUPERADMIN_PROJECT_ID;
         let displayedTitle = manifest.title;
-        if (root) await this.refreshRootAccess();
+        if (root) await Promise.all([this.refreshRootAccess(), ensureLocaleDomain('superadmin')]);
         return {signal, saveProjectAttachment: root ? undefined : this.projectAttachmentWriter(project), filterExecutors: ids => this.filterProjectAgents(project?.project.id, ids),
             mountMoreMenu: container => {
                 const releaseInfo = this.familyActions?.mount(container, manifest, project?.project.id, root);

@@ -1,6 +1,7 @@
 import {createModuleLogger,randomUUID,t} from '@nestos/common';
 import {studyFolder,saveStudyFolder,registerStudyDocument} from '@nestos/mdx-adapter';
-import {readFrontMatter,studyMetadata,studyProperties,writeStudyMetadata,splitTags,type MDxEditor,type StudyMetadata} from '@nestos/mdxeditor';
+import {studyMetadata, studyProperties, splitTags, type MDxEditor, type StudyMetadata} from '@nestos/mdxeditor';
+import {readFrontMatter, writeStudyMetadata} from '@nestos/mdxeditor/study';
 import {pathUtils,type IFileSystem} from '@nestos/vfs-core';
 import './study-properties.css';
 

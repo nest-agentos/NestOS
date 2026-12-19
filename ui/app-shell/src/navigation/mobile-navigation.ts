@@ -1,4 +1,4 @@
-import {MOBILE_NAVIGATION_QUERY, navigationItem} from '@nestos/ui-common-adapter';
+import {MOBILE_NAVIGATION_QUERY, navigationItem} from '@nestos/ui-common/navigation';
 
 export function installMobileNavigation(): void {
     document.querySelectorAll<HTMLElement>('.app-nav-btn').forEach(navigationItem);

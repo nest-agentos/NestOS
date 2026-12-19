@@ -50,11 +50,11 @@ app-contracts ────▶ llm-swarm/contracts
 | `@nestos/vfsdriver-indexeddb` | IndexedDB 存储后端（浏览器）；既有 SeqFile 记录存储与通用原生事务能力；同步适配、原子应用与 Web Locks 由 sync-adapters 提供。 |
 | `@nestos/cells-driver` | 统一 cells 连接/凭据接入：文件、远程进程、HTTP 同步与 MCP harness 控制；独立于应用策略与 UI。 |
 | `@nestos/vfsdriver-local` | SQLite + 本地 FS 后端（Node/Electron）。 |
-| `@nestos/llm-ui` | 独立 Chat、Flow 与设置 UI；仅依赖 mdxeditor 和零依赖 ui-common，Flow 与设置分别通过 /flow、/settings 可选子入口提供。 |
+| `@nestos/llm-ui` | 独立 Chat、Flow 与设置 UI；仅依赖 ui-common，正文由宿主注入渲染端口，Flow 与设置分别通过 /flow、/settings 可选子入口提供。 |
 | `@nestos/image-parser` | 独立图片缩放、裁剪与 Scanic 透视校正；/ui 多图编辑面板，/vfs 可选授权读取。 |
 | `@nestos/llm-ui-adapter` | NestOS 的 Session/Task/Flow/VFS 接线与原产品编辑器兼容入口。 |
 | `@nestos/vfs-ui` | 独立文件/资源浏览 UI：目录导航、通用目录内容页（排序、多选、创建时间列）、标签、内容大纲；依赖 vfs-core 和零依赖 UI 基础库 ui-common，通过公开接口注入数据源、动作、展示和持久化。 |
-| `@nestos/mdxeditor` | 独立 CodeMirror 6 编辑器（[独立仓库](https://github.com/nest-agentos/mdxeditor)，源码工作区接入），不依赖其他内部包；宿主通过公共附件、存储、导航和保存接口注入能力。 |
+| `@nestos/mdxeditor` | 独立 CodeMirror 6 编辑器（[独立仓库](https://github.com/nest-agentos/mdxeditor)，源码工作区接入），复用 ui-common 内容框架。宿主通过公共附件、存储、导航和保存接口注入能力。 |
 | `@nestos/ocr` | [图文识别](../libraries/ocr/README.md)提供结构化版面、印刷体与手写分类、裁图和校对。app-core 使用现有 OCR 模型，app-shell 为 Markdown 图片和聊天附件注入校对能力。 |
 | `@nestos/mdx-adapter` | NestOS 编辑器适配：VFS/namespace/Session 校验、文件格式、插件元数据、笔记挖空复习状态的共享 seqfile（路径作用域、评分时按卡写入）、附件管理 UI、文件聊天引用及会话打印。 |
 | `@nestos/ui-common-adapter` | 通用编辑器宿主契约、应用设置基类与保存/恢复基础设施；导航、弹窗和浏览器工具由独立 ui-common 提供。 |

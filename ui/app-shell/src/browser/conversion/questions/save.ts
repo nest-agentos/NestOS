@@ -1,4 +1,5 @@
-import {writeStudyMetadata,type StudyMetadata} from '@nestos/mdxeditor';
+import {type StudyMetadata} from '@nestos/mdxeditor';
+import {writeStudyMetadata} from '@nestos/mdxeditor/study';
 import {randomUUID} from '@nestos/common';
 import {registerStudyDocument} from '@nestos/mdx-adapter';
 import {pathUtils,type FSNode,type IFileSystem} from '@nestos/vfs-core';

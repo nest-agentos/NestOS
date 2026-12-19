@@ -6,7 +6,7 @@ import {WorkbenchTabs, type WorkbenchTab} from '../workbench/tabs';
 import type {WorkbenchWindowBinding} from '../workbench/windows';
 import {kanbanPresentation, kanbanReviewGuidance} from './host';
 import {KanbanSidebar} from './sidebar';
-import {VFS_DOM_EVENTS} from '@nestos/vfs-ui';
+import {VFS_DOM_EVENTS} from '@nestos/vfs-ui/events';
 import {shareKanbanCatalog} from './catalog';
 import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import type {WorkspaceOpenOptions} from '@nestos/app-contracts';

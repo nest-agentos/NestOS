@@ -1,5 +1,5 @@
 import {ACTION_ICONS, t} from '@nestos/common';
-import {navigationButton} from '@nestos/ui-common';
+import {navigationButton} from '@nestos/ui-common/navigation';
 
 export function archiveButton(archived: boolean, apply: () => Promise<void>, report?: (error: unknown) => void): HTMLButtonElement {
     const action = archived ? 'unarchive' : 'archive';

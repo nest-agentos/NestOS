@@ -9,7 +9,6 @@ import {nestOSVFSPresentation} from '../browser/vfs-presentation';
 import {showNameDialog} from '../files/project-dialog';
 import {compactParentPath, displayRelativePath} from './path-display';
 import type {ResourceTagMeta, ResourceTagStore} from './resource-tags';
-import {openBulkResourceTagEditor, openResourceTagEditor} from './tag-editor-dialog';
 import {TagFilesBrowser, type TagFileBrowserPort} from './tag-files-browser';
 import {monitorPhaseLabel} from './session-monitor-status';
 import {
@@ -515,17 +514,28 @@ export class TagDrawer {
         };
     }
 
+    private async openTagEditor(open: (dialog: typeof import('./tag-editor-dialog')) => Promise<void>): Promise<void> {
+        const {signal} = this.abort;
+        if (signal.aborted) return;
+        try {
+            const [dialog] = await Promise.all([import('./tag-editor-dialog'), this.options.store.ensureLoaded()]);
+            if (!signal.aborted) await open(dialog);
+        } catch (error) {
+            if (!signal.aborted) this.options.report(error);
+        }
+    }
+
     private async runBulkTagEdit(): Promise<void> {
         const selected = this.selectedEntries();
         if (!selected.length) return;
         const systemTags = [...new Set(selected.map(entry => entry.systemTagLabel))];
-        await openBulkResourceTagEditor({
+        await this.openTagEditor(({openBulkResourceTagEditor}) => openBulkResourceTagEditor({
             store: this.options.store,
             resourceKeys: selected.map(entry => entry.key),
             metas: selected.map(entry => this.toMeta(entry)),
             systemTags,
             onError: this.options.report,
-        });
+        }));
     }
 
     private async runBulkMove(): Promise<void> {
@@ -1194,14 +1204,14 @@ export class TagDrawer {
         edit.textContent = '#';
         edit.addEventListener('click', event => {
             event.stopPropagation();
-            void openResourceTagEditor({
+            void this.openTagEditor(({openResourceTagEditor}) => openResourceTagEditor({
                 store: this.options.store,
                 resourceKey: entry.key,
                 resourceTitle: entry.title,
                 meta: this.toMeta(entry),
                 systemTags: [entry.systemTagLabel],
                 onError: this.options.report,
-            }).catch(this.options.report);
+            }));
         });
         return edit;
     }

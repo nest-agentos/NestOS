@@ -126,7 +126,13 @@ it.each(['agent', 'flow'] as const)('keeps the harness separate from a NestOS %s
         harness: {profileId: 'codex', expectedProject: {nodeConnectionId: 'node', serverProjectId: 'project'}, selection: {modelId: 'other', reasoningEffort: 'medium'}},
     }));
     expect(f.editor.getText()).toBe('Preserve after failed handoff');
-    expect(f.host.querySelector('[name=allowTools]')).toBeNull();
+    const toggle = f.host.querySelector<HTMLInputElement>('[name=allowTools]')!;
+    expect(toggle.closest('[hidden]')).not.toBeNull();
+    const checked = toggle.checked;
+    toggle.checked = !checked;
+    toggle.dispatchEvent(new Event('change'));
+    expect(toggle.checked).toBe(checked);
+    expect(f.select('executorId').value).toBe(f.nativeId);
 });
 
 it('keeps native target and executor selection consistent in both directions', async () => {

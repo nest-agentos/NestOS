@@ -1,5 +1,5 @@
 import {ACTION_ICONS, t} from '@nestos/common';
-import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
+import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common/navigation';
 
 /** Responsive presentation leaves navigation and persistence with the host. */
 export function installNavigationButtonPresentation(button: HTMLButtonElement): () => void {

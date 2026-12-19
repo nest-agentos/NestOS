@@ -71,9 +71,9 @@ it.each(['fresh', 'stale', 'event', 'project'])('prepares the visible Session si
         await workbench.openResource(id);
         expect(directory).not.toHaveBeenCalled();
         await workbench.setNavigationVisible(true);
+        await vi.waitFor(() => expect(sidebar.textContent).toContain('Visible session'));
         expect(directory).toHaveBeenCalledExactlyOnceWith(folderBrowserPath(folder), {projectId: null, includeAncestors: true});
         expect(list.mock.calls.some(([path]) => path === '/' || path === folderBrowserPath(project.path))).toBe(state !== 'fresh');
-        expect(sidebar.textContent).toContain('Visible session');
     } finally {
         await workbench.destroy(); await mounts.dispose(); await files.dispose(); await repository.dispose(); await manager.dispose();
         sidebar.remove(); main.remove();
@@ -561,7 +561,7 @@ it('updates connection health without reloading directories and still reloads on
 });
 
 
-it('places Dream between Favorites and Files and opens only the selected project', async () => {
+it('opens Dream only on selection and retains pinned and file tabs across projects', async () => {
     const {manager} = await createVFS({rootBackend: new MemoryBackend()});
     const root = await manager.openFileSystem('/'), repository = new SessionRepository(root);
     await repository.init();
@@ -571,17 +571,17 @@ it('places Dream between Favorites and Files and opens only the selected project
     const sidebar = document.createElement('aside'), main = document.createElement('main');
     document.body.append(sidebar, main);
     const list = vi.fn(async () => ({items: [], scanned: 0, truncated: false}));
-    const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+    const workbench = createTestWorkbench({workbenchState: navigationState, sidebar, container: main, repository, files, projects, directoryMounts: mounts,
         kernel: {onChanged: () => () => {}, async *listSessions() {}} as never,
         factory: async () => ({destroy() {}}) as never, fileFactory: async () => ({destroy() {}}) as never, onSelect() {},
         projectDream: {service: {list} as unknown as DreamService, openSession: vi.fn(), openTask: vi.fn(), openDecision: vi.fn()}});
     try {
         await workbench.start();
         const defaultTab = () => main.querySelector<HTMLElement>('[data-tab-id="workbench"]')!;
-        defaultTab().querySelector<HTMLButtonElement>('.workbench-tabs__pin')!.click();
-        expect(defaultTab().querySelector('[aria-pressed="true"]')).not.toBeNull();
+        expect(main.querySelector('.workbench-tabs__tab')).toBeNull();
         expect(sidebar.querySelector('[data-item-id^="@dream/"]')).toBeNull();
         await workbench.openResource(folderBrowserPath(first.path));
+        await vi.waitFor(() => expect(sidebar.querySelector<HTMLSelectElement>('select.vfs-scope-selector')?.value).toBe(folderBrowserPath(first.path)));
         const firstDream = projectDreamResource(first.project.id);
         const row = () => sidebar.querySelector<HTMLElement>(`[data-item-id="${firstDream}"]`)!;
         expect(sidebar.querySelector(`[data-item-id="${firstDream}"]`)).toBeNull();
@@ -592,6 +592,8 @@ it('places Dream between Favorites and Files and opens only the selected project
         await vi.waitFor(() => expect(main.querySelector('[data-dream-page]')).not.toBeNull());
         expect(workbench.getActiveResourceId()).toBe(firstDream);
         expect(list.mock.calls).toEqual([[first.project.id]]);
+        await vi.waitFor(() => expect(defaultTab()?.dataset.resource).toBe(firstDream));
+        defaultTab().querySelector<HTMLButtonElement>('.workbench-tabs__pin')!.click();
         expect(main.querySelector(`[data-tab-id="workbench-dream-${first.project.id}"] [aria-pressed="true"]`)).not.toBeNull();
         await workbench.openResource(projectDreamResource(second.project.id));
         expect(defaultTab().dataset.resource).toBe(projectDreamResource(second.project.id));
@@ -604,7 +606,9 @@ it('places Dream between Favorites and Files and opens only the selected project
         expect(main.querySelector(`.workbench-tabs__tab[data-resource="${projectDreamResource(second.project.id)}"]`)).toBeNull();
         await workbench.openResource(projectDreamResource(second.project.id));
         expect(defaultTab().dataset.resource).toBe(projectDreamResource(second.project.id));
-        expect(main.querySelector(`.workbench-tabs__tab[data-resource="${file}"]`)).toBeNull();
+        expect(main.querySelector(`.workbench-tabs__tab[data-resource="${file}"]:not(.is-active)`)).not.toBeNull();
+        expect(main.querySelector(`[data-tab-id="workbench-dream-${first.project.id}"] [aria-pressed="true"]`)).not.toBeNull();
+        expect(workbench.getActiveResourceId()).toBe(projectDreamResource(second.project.id));
         await vi.waitFor(() => expect(list.mock.calls).toEqual([[first.project.id], [second.project.id], [second.project.id]]));
         await vi.waitFor(() => expect(sidebar.querySelector(`[data-item-id="${projectDreamResource(second.project.id)}"]`)).not.toBeNull());
         expect(row()).toBeNull();

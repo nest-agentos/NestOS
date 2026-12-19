@@ -8,7 +8,8 @@ import type {IChatInputConfig} from '../domain/ports/IChatInputPresenter';
 import {LegacyPromptCommands} from './legacy-prompt-commands';
 import {revealLegacyMessage} from './legacy-message-location';
 interface SubmittedInput {text: string; files: File[]; revision: number; config: IChatInputConfig}
-import {BaseSettingsEditor, Toast, type EditorEvent, type EditorEventCallback, type EditorEventMap} from '@nestos/ui-common-adapter';
+import {Toast} from '@nestos/ui-common';
+import {ViewEditor, type EditorEvent, type EditorEventCallback, type EditorEventMap} from '@nestos/ui-common-adapter/editor';
 import { createModuleLogger, escapeHTML, harnessSessionDisplayTitle, randomUUID, t } from '@nestos/common';
 import {renderConversationRequests, clearConversationRequests} from './remote-interactions';
 import { ConversationWorkspaceView } from './ConversationWorkspaceView';
@@ -27,7 +28,7 @@ import {NativeExecutionNotice} from '../components/NativeExecutionNotice';
 const observationLog = createModuleLogger('native-observation');
 
 /** Native histories remain remote; this editor only owns a view and input draft. */
-export class RemoteConversationEditor extends BaseSettingsEditor<ConversationControls> {
+export class RemoteConversationEditor extends ViewEditor<ConversationControls> {
     private promptCommands?: LegacyPromptCommands;
     private readonly savedPrompts: EditorOptions['savedPrompts'];
     private view!: ConversationWorkspaceView;

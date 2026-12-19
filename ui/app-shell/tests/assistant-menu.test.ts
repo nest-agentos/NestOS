@@ -32,7 +32,8 @@ it('displays the bootstrapped notification count and leaves assistant details un
     expect(document.querySelector('[data-assistant-count]')?.textContent).toBe('2');
     expect(f.assistantOverview).not.toHaveBeenCalled();expect(summary).not.toHaveBeenCalled();
     expect(f.read).not.toHaveBeenCalled();
-    f.open();expect(f.read).toHaveBeenCalledOnce();await vi.waitFor(()=>expect(f.assistantOverview).toHaveBeenCalledOnce());
+    f.open();await vi.waitFor(()=>expect(f.assistantOverview).toHaveBeenCalledOnce());
+    expect(f.read).toHaveBeenCalledOnce();
     expect(summary).not.toHaveBeenCalled();
     document.querySelector('dialog')!.close();
     await vi.waitFor(()=>expect(document.querySelector('[data-assistant-count]')?.textContent).toBe('3'));
@@ -276,13 +277,27 @@ it('uses a single module read on open and keeps the badge live while the menu is
         notifications: {items: [], head: {streamId: 'test', sequence: 2}}}));
     let notify!: (count: number) => void;
     const f = setup(undefined, undefined, undefined, {unread: 3, subscribe: listener => {notify = listener; return () => {}; }}, read);
+    expect(document.querySelector('dialog.assistant-menu')).toBeNull();
     notify(4);
     expect(document.querySelector('[data-assistant-count]')?.textContent).toBe('4');
     expect(read).not.toHaveBeenCalled();
-    f.open();
+    f.open(); f.open();
     await vi.waitFor(() => expect(document.querySelector('dialog')?.textContent).toContain('detail'));
+    expect(document.querySelectorAll('dialog.assistant-menu')).toHaveLength(1);
     expect(read).toHaveBeenCalledOnce();
     expect(f.read).not.toHaveBeenCalled();
     expect(f.assistantOverview).not.toHaveBeenCalled();
     expect(document.querySelector('[data-assistant-count]')?.textContent).toBe('4');
+});
+
+it('disposes a pending assistant import without mounting or reading details', async () => {
+    const stop = vi.fn(), read = vi.fn();
+    const f = setup(undefined, undefined, undefined, {unread: 0, subscribe: () => stop}, read);
+    f.open();
+    f.abort.abort();
+    await import('../src/navigation/assistant-dialog');
+    expect(document.querySelector('dialog.assistant-menu')).toBeNull();
+    expect(document.querySelector('.assistant-launcher')).toBeNull();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(read).not.toHaveBeenCalled();
 });

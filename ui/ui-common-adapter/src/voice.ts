@@ -1,5 +1,5 @@
 import {CHAT_ICONS, createModuleLogger, getLocale} from '@nestos/common';
-import type {DictationDiagnostic} from '@nestos/ui-common';
+import type {DictationDiagnostic} from '@nestos/ui-common/voice';
 
 const log = createModuleLogger('voice');
 export function voiceOptions() {

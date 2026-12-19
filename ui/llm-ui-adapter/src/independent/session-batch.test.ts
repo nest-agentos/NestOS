@@ -1,5 +1,8 @@
-import {it,expect} from 'vitest';
+import {beforeAll, it, expect} from 'vitest';
+import {ensureLocaleDomain} from '@nestos/common';
 import {batchPart} from './session-batch';
+
+beforeAll(() => ensureLocaleDomain('superadmin'));
 
 const group={index:0,offset:0,count:10,state:'completed',childSessionId:'child-1',startedAt:1000,updatedAt:13000};
 const batch={tool:'session_batch',batchId:'sb-'+'a'.repeat(32),completed:1,total:1,failed:0,unknown:0,cancelled:0};

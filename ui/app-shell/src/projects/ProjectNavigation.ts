@@ -1,6 +1,5 @@
 import {roomItems} from '../rooms/sidebar';
 import type {RoomSummary} from '@nestos/app-contracts/services';
-import {showProjectSettings} from './project-settings';
 import {projectStatusLabel} from '../diagnostics/presentation';
 import { sessionCreationReason } from './session-creation-policy';
 import { fileFirst, projectDreamItem, projectItems } from './navigation-policy';
@@ -13,7 +12,6 @@ import { browserTargetFolder, folderBrowserPath, projectConversationsPath, resol
 import type { ProjectFolder, ProjectNavigationView, ProjectService } from '@nestos/app-contracts/services';
 import { ScopeSelector, findNodeById } from '@nestos/vfs-ui';
 import type { VFSActionDefinition, VFSActionContext, VFSToolbarContext, VFSColumnsOptions, VFSNodeUI, VFSUIShell } from '@nestos/vfs-ui';
-import { showProjectDefaultSettings } from './project-default-settings';
 import { ProjectQuickSwitcher, type ProjectSelection } from './project-switcher';
 import { ProjectScopeFilter } from './project-scope-filter';
 import { SESSION_STATUSES, type SessionStatusFilter } from './session-status-filter';
@@ -281,10 +279,15 @@ export class ProjectNavigation {
         const changed = async () => {await this.refresh(); await this.actions.refresh?.();};
         try {
             if (selected && this.actions.projectSettings) await this.actions.projectSettings(selected.project.id);
-            else if (selected) await showProjectSettings(this.projects,selected.project.id,this.menuEvents.signal,async (from,to) => {
-                this.actions.projectRenamed?.(from,to); await changed();
-            });
-            else await showProjectDefaultSettings(this.projects,this.menuEvents.signal,changed);
+            else if (selected) {
+                const {showProjectSettings} = await import('./project-settings');
+                await showProjectSettings(this.projects, selected.project.id, this.menuEvents.signal, async (from, to) => {
+                    this.actions.projectRenamed?.(from, to); await changed();
+                });
+            } else {
+                const {showProjectDefaultSettings} = await import('./project-default-settings');
+                if (!this.menuEvents.signal.aborted) await showProjectDefaultSettings(this.projects, this.menuEvents.signal, changed);
+            }
         }
         finally { this.settingsPending = false; this.settings.disabled = false; }
     }

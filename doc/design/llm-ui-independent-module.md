@@ -2,7 +2,7 @@
 
 状态：默认 Session、项目草稿及支持持久草稿端口的原生会话已接入共享 ChatView；旧宿主保留显式兼容入口。日期：2026-10-29。
 
-`@nestos/llm-ui` 是原生 DOM 的 LLM 界面库，**同时包含 Chat 和 Flow 功能**，直接运行时依赖为 `@nestos/mdxeditor` 和 `@nestos/ui-common`。Flow 通过同一包的 `/flow` 子入口按需加载，不建立单独的 Flow UI 包。
+`@nestos/llm-ui` 是原生 DOM 的 LLM 界面库，**同时包含 Chat 和 Flow 功能**，直接运行时依赖为 `@nestos/ui-common`。宿主通过 `loadRendering` 提供 Markdown 渲染和打印能力，未配置或加载失败时安全展示纯文本。Flow 通过同一包的 `/flow` 子入口按需加载，不建立单独的 Flow UI 包。
 
 NestOS 的 Session、Task、Flow 执行、VFS、配置和权限由 `@nestos/llm-ui-adapter` 及宿主连接，不进入独立库的类型或实现。后端 `@nestos/llm-flow` 继续负责 Flow 执行语义，与 UI 的包划分是不同边界。
 
@@ -21,7 +21,7 @@ C4Component
     Rel(app, compat, "装配默认产品入口")
     Rel(app, binding, "装配独立视图入口")
     Rel(binding, ui, "展示")
-    Rel(ui, mdx, "渲染")
+    Rel(binding, mdx, "按需提供渲染和打印")
     Rel(binding, ports, "调用注入能力")
     Rel(compat, ports, "调用注入能力")
     Rel(ports, backend, "委托业务语义")
@@ -279,22 +279,22 @@ Composite 的作者配置为 `composition`，包含主持者、允许成员和�
 
 ## 7 Markdown、扩展与生命周期
 
-邮件与聊天共用 mdxeditor 的 `ContentView` 外框与 `ContentListView` 多内容容器。公共层提供标题、摘要、折叠、复制、更多菜单、可点击时间详情及选区动作生命周期；不包含角色、邮件、Session 或分页语义。聊天正文继续逐 part 使用 `MDxRenderer`，邮件默认使用 `ContentReader` 的纯文本阅读模式，完整编辑器仍可挂载到公共正文槽。旧邮件专用编辑器样式与重复聊天标题/折叠样式已移除。
+邮件与聊天共用 ui-common 的 `ContentView` 外框与 `ContentListView` 多内容容器。公共层提供标题、摘要、折叠、复制、更多菜单、可点击时间详情及选区动作生命周期；不包含角色、邮件、Session 或分页语义。聊天正文继续逐 part 使用 `MDxRenderer`，邮件默认使用 `ContentReader` 的纯文本阅读模式，完整编辑器仍可挂载到公共正文槽。旧邮件专用编辑器样式与重复聊天标题/折叠样式已移除。
 
 聊天时间由 `ChatMessage.timing` 明确提供发送、开始、完成和失败/取消结束时间；本地 Round.completedAt 经 RoundProjection 与 ExecutionNode.endTime 透传，原生 Cells 生命周期事件与可确认的历史记录提供时间。旧助手 timestamp 只显示记录时间，缺少完成时间不补造；显示时钟不改变执行状态或发起轮询。操作台账保存 submittedAt，准备、重试和回执替换不重置身份与发送时间。
 
 选区 AI 由宿主 `onContentSelection` 接入新建 Session 的既有准入链路，单项与跨项只读取实际选中的可见正文。选中仅展示按钮，点击才冻结输入；同一选区失败重试复用 operationId/sessionId 和已准备请求，先核对原回执。隐藏、销毁和绑定替换撤销观察及旧入口，不取消已接纳执行。公共组件与日志不包含 Session 规则或选区正文。
 
-mdxeditor 的 [公开契约](../../libraries/mdxeditor/src/editor/contracts.ts)提供 AssetProvider、EditorHost、StoreFactory、翻译、HTML 和滚动策略。独立库直接消费公开 API，资源权限由宿主把关。
+mdxeditor 的 [公开契约](../../libraries/mdxeditor/src/editor/contracts.ts)提供 AssetProvider、EditorHost、StoreFactory、翻译、HTML 和滚动策略。宿主适配层消费公开 API，资源权限由宿主把关。
 
-已加载内容搜索属于 llm-ui；适配层按当前 DOM 展示顺序投影稳定身份与正文，向前分页后保留当前命中。导航先通过宿主展开历史卡片，再调用 mdxeditor 的 `revealRenderedContent(target, root)` 展开目标祖先 details 与代码块，最后测量并滚动历史视口。代码块控件维护自身展开状态，搜索层不读取其内部样式，也不展开无关代码块。搜索 DOM 标识使用实例序号，不依赖 Web Crypto。
+已加载内容搜索属于 llm-ui；适配层按当前 DOM 展示顺序投影稳定身份与正文，向前分页后保留当前命中。导航先通过宿主展开历史卡片，再调用 ui-common 的 `revealRenderedContent(target, root)` 展开目标祖先 details 与代码块，最后测量并滚动历史视口。代码块控件维护自身展开状态，搜索层不读取其内部样式，也不展开无关代码块。搜索 DOM 标识使用实例序号，不依赖 Web Crypto。
 
 ```mermaid
 C4Dynamic
     title 已加载内容搜索与定位
     Component(search, "ContentSearch", "llm-ui", "匹配、计数与导航")
     Component(history, "HistoryView / SessionRenderer", "适配层", "按展示顺序投影正文")
-    Component(mdx, "mdxeditor", "Markdown", "维护 details 与代码块展开")
+    Component(mdx, "ui-common", "DOM", "维护 details 与代码块展开")
     RelIndex(1, search, history, "准备并读取已加载正文")
     RelIndex(2, search, search, "匹配并保留当前命中身份")
     RelIndex(3, search, history, "展开命中历史卡片并暂停贴底")
@@ -314,7 +314,7 @@ destroy 返回同一 Promise，先阻止本地新工作，再解绑并清理全�
 
 | 验收 | 必须满足 |
 | --- | --- |
-| 依赖与制品 | 源码、JS、声明只引用自身、mdxeditor 或 ui-common；tarball 在仓库外消费 |
+| 依赖与制品 | 源码、JS、声明只引用自身或 ui-common；tarball 在仓库外消费 |
 | 回执顺序 | accepted 先到保留临时卡片；confirmed 先到不被迟到错误降级 |
 | 乐观与未知 | 乐观消息不确认接纳；unknown 后重开仍能核对且不重复发送 |
 | 并发编辑 | 消息和 Flow 节点使用捕获的目标版本，不静默覆盖新对象 |
@@ -352,7 +352,7 @@ C4Component
     title 稳定工作区与固定会话观察
     Container_Boundary(browser, "浏览器 / 桌面 UI") {
         Component(workspace, "ConversationWorkspace", "app-shell", "标签与视图生命周期；首次提交不更换工作区")
-        Component(view, "ChatView / FlowView", "llm-ui，依赖 mdxeditor 与 ui-common", "渲染快照与局部交互")
+        Component(view, "ChatView / FlowView", "llm-ui，依赖 ui-common", "渲染快照与局部交互")
         Component(adapter, "ConversationBinding", "llm-ui-adapter", "固定会话与分支；不可变快照")
         Component(local, "草稿与操作记录", "宿主状态", "恢复输入、附件及待核对操作")
     }

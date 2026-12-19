@@ -1,5 +1,6 @@
 import {STARTUP_ZH, STARTUP_EN} from '../../shared/common/src/i18n/startup-strings';
 import { moduleSeparationPlugin } from '../../scripts/check-module-separation.mjs';
+import {deferredUI} from '../../scripts/deferred-ui.mjs';
 import {preloadShell} from '../../scripts/preload-shell.mjs';
 import {firstPaintStyles} from '../../scripts/first-paint.mjs';
 import { httpBuildGraph } from '../../scripts/httpd-build-graph.mjs';
@@ -52,11 +53,13 @@ export default defineConfig({
     // Keep cyclic CommonJS imports deterministic when cached transforms finish out of order.
     build: { target: 'esnext', emptyOutDir: false,
         // Coalesce small shared modules while retaining lazy entry points.
-        rollupOptions: {treeshake: {moduleSideEffects: id => !id.includes('/node_modules/yaml/')}, output: {
-            experimentalMinChunkSize: 4 * 1024,
+        rollupOptions: {treeshake: {moduleSideEffects: id =>
+            !id.includes('/node_modules/yaml/') && deferredUI(id) !== 'settings-base'}, output: {
+            experimentalMinChunkSize: 2 * 1024,
             onlyExplicitManualChunks: true,
-            manualChunks(id) {
-                // Never merge the manifest parser into a small shared navigation module.
+            manualChunks(id, {getModuleInfo}) {
+                const feature = deferredUI(id, getModuleInfo(id)?.exports);
+                if (feature === 'settings-base' || feature === 'project-settings' || feature === 'manifest-codec') return feature;
                 if (id.includes('/node_modules/yaml/')) return 'yaml';
                 if (id.endsWith('/common/src/i18n/zh-CN.ts')) return 'locale-zh';
             },

@@ -32,3 +32,4 @@ export function createChatComposerInput(container: HTMLElement, options: Omit<Co
 }
 
 export {diagnoseDictation};
+export {loadChatRendering} from './independent/content-rendering';

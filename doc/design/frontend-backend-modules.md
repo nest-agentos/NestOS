@@ -2,6 +2,18 @@
 
 本规范区分模块加载、应用能力和部署位置。前端负责展示、交互、草稿和视图缓存；后端负责持久数据、业务用例、授权、执行和恢复；宿主选择平台与传输并装配双方。
 
+## 首屏 UI 依赖方向
+
+| 层级 | 包与入口 | 允许的方向 |
+|---|---|---|
+| L0 基础层 | shared/app-contracts、shared/app-transport、libraries/appbus、libraries/vfs-core 的非 serialization 入口、libraries/ui-common、ui/ui-common-adapter | 不导入 L1 或 L2，通用组件通过端口接收宿主能力 |
+| L1 领域 UI | libraries/vfs-ui、libraries/llm-ui、libraries/mdxeditor | 内部包只依赖 L0，各领域 UI 之间通过宿主组合 |
+| L2 应用壳 | ui/app-shell/src/workbench、navigation 和宿主接线 | 使用 L0 和 L1 的公开入口，负责页面选择、按需加载和生命周期 |
+
+层级描述源码依赖。构建保留各入口的加载时机，避免将全部基础功能合入一个首屏脚本。导航使用 ui-common/navigation、ui-common-adapter/presentation 和 vfs-ui/events。聊天编辑器使用 ui-common-adapter/editor。设置表单、文件清单编解码、YAML 和 front matter 在使用对应功能时才加载。学习视图及同步元数据读写从 mdxeditor/study 获取。
+
+`pnpm architecture:check` 检查源码依赖。HTTP 构建还会遍历入口、开始页、工作台侧栏、草稿及原生会话的静态产物依赖，按实际保留的模块检查可选代码，防止打包合并引入首屏加载。
+
 ## 目录归属
 
 所有业务 UI 工作区统一放在 ui/，后端业务工作区统一放在 backend/，app-contracts/common/app-transport 放在 shared/；apps/ 只承担宿主接线。原 packages/ 已清理，不再使用。独立 UI 库 vfs-ui、mdxeditor、llm-ui 位于 libraries/，支持源码工作区与 npm 制品；已有子模块身份不变，但加载边界按前端检查。
@@ -108,7 +120,7 @@ C4Component
 - SnapshotService 位于 Web 存储宿主，通过 SnapshotPort 注入。Node/Tauri 未提供快照适配时，写维护操作明确拒绝；不会误操作浏览器数据库或关闭 VFS 后假成功。
 - 存储估计、主题和日志偏好通过设置端口访问。浏览器存储 API 不出现在设置 UI。
 - llm-ui/settings 保留文件选择、格式解析提示、冲突选择和结果展示。冲突查询、ID 分配、关联重映射、凭据保留与按依赖顺序保存由 app-core/configuration/configuration-import 执行；ConfigurationImportPort 属于配置领域契约。
-- llm-ui 通过自身的 Chat/Flow 展示契约消费宿主 source/actions，仅依赖 mdxeditor。llm-ui-adapter 保留 NestOS 交互命令、投影、视图缓存与完整产品编辑器兼容入口，通过 Session/Task/Conversation 公开端口调用。
+- llm-ui 通过自身的 Chat/Flow 展示契约消费宿主 source/actions，仅依赖 ui-common。llm-ui-adapter 保留 NestOS 交互命令、投影、视图缓存与完整产品编辑器兼容入口，通过 Session/Task/Conversation 公开端口调用。
 
 连接和原生会话状态由后端按观察需求共享探测；闲置状态缓存有身份、有效期和容量限制。前端读取快照并声明兴趣，不逐项目定时查询；后台执行记录仍以持久 Task 为准，缓存不授予操作权限。见 [业务装配与后台缓存](../http-app.md#业务装配与后台缓存)。
 

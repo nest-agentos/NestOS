@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,expect,it,vi} from 'vitest';
-import {StudyView} from '@nestos/mdxeditor';
+import {StudyView} from '@nestos/mdxeditor/study';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 import {studyGeneration} from '../src/browser/study-generation';
 const modal=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'showModal'),close=Object.getOwnPropertyDescriptor(HTMLDialogElement.prototype,'close');

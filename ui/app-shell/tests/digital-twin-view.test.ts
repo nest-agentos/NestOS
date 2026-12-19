@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import {afterEach, expect, it, vi} from 'vitest';
+import {afterEach, beforeAll, expect, it, vi} from 'vitest';
+import {ensureLocaleDomain} from '@nestos/common';
 import {createVFS, MemoryBackend} from '@nestos/vfs-core';
 import {DigitalTwinService} from '@nestos/app-core';
 import {createTwinWindows} from '../src/digital-twin';
@@ -7,6 +8,7 @@ import {initialReadRequest} from '../src/lifecycle/startup-read';
 import type {StartupReadResult} from '@nestos/app-contracts/services';
 import {ASSISTANT_ADD_EVENT} from '../src/navigation/assistant-actions';
 import {cleanupGroup} from '../src/lifecycle/cleanup-group';
+beforeAll(() => ensureLocaleDomain('twin'));
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {for (const close of cleanup.splice(0).reverse()) await close(); document.body.replaceChildren(); vi.restoreAllMocks();});
 async function fixture(startup?: 'overview' | 'profile' | 'denied' | 'unobserved') {

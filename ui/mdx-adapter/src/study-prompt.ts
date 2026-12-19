@@ -1,4 +1,3 @@
-import yaml from 'js-yaml';
 import type {StudyPromptOptions} from '@nestos/mdxeditor';
 import type {IFileSystem} from '@nestos/vfs-core';
 import {createModuleLogger, randomUUID} from '@nestos/common';
@@ -10,13 +9,14 @@ export function createStudyPromptStore(fs: IFileSystem): NonNullable<StudyPrompt
     return {list: async signal => {
         if (!await fs.driver.exists(listPath)) return undefined;
         const raw = await fs.driver.readContent(listPath, {encoding: 'utf-8', signal});
+        const yaml = await import('js-yaml');
         let value: unknown;
         try {value = yaml.load(typeof raw === 'string' ? raw : new TextDecoder().decode(raw));}
         catch {throw Object.assign(new Error('Invalid prompt YAML'), {code: 'INVALID_PROMPT_LIST'});}
         if (!Array.isArray(value) || value.some(item => !item || typeof item.id !== 'string' || typeof item.name !== 'string' || typeof item.content !== 'string')
             || new Set(value.map(item => item.id)).size !== value.length) throw Object.assign(new Error('Invalid prompt list'), {code: 'INVALID_PROMPT_LIST'});
         return value;
-    }, saveList: async prompts => writePrompt(fs, listPath, yaml.dump(prompts, {lineWidth: -1, noRefs: true})), load: async signal => {
+    }, saveList: async prompts => writePrompt(fs, listPath, (await import('js-yaml')).dump(prompts, {lineWidth: -1, noRefs: true})), load: async signal => {
         if (!await fs.driver.exists(path)) return undefined;
         const raw = await fs.driver.readContent(path, {encoding: 'utf-8', signal});
         return typeof raw === 'string' ? raw : new TextDecoder().decode(raw);

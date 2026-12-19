@@ -2,7 +2,8 @@
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {t} from '@nestos/common';
 import type {ProjectRemoteMount} from '@nestos/app-contracts/services';
-import {diagnosticAccessForProject,showProjectDiagnosticSettings} from '../src/projects/project-diagnostic-settings';
+import {diagnosticAccessForProject} from '../src/projects/project-diagnostic-access';
+import {showProjectDiagnosticSettings} from '../src/projects/project-diagnostic-settings';
 
 const methods:Array<()=>unknown>=[];
 beforeEach(()=>{

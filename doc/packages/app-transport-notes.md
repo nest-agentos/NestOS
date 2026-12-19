@@ -4,7 +4,7 @@
 
 同一观察回调的通知必须按调用顺序完成编码与传送，不能让较大的队列快照被后来的运行事件超越。只串行同一回调，普通查询及不同观察通道继续并行；失败回执继续报告，不重放写入。回归见 app-shell 的 rpc-notification-order 与 draft-promotion。
 
-平台中立的应用传输适配；不依赖 DOM、Node、app-core 或 UI。
+应用传输适配保持平台中立，不依赖 DOM、Node、app-core 或 UI。会话历史与视图过期错误从 `@nestos/vfs-core/protocol` 获取统一的 `FSError`，路径归一化使用 `@nestos/vfs-core/path`，两者均无须加载序列化模块。
 
 
 ## 协议与订阅

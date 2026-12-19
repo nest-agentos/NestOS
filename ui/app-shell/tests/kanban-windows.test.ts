@@ -5,7 +5,7 @@ import {createNestOSKanban} from '@nestos/app-core/kanban';
 import {SeqKanbanStore} from '@nestos/kanban/storage';
 import {KanbanWindowWorkbench} from '../src/kanban/windows';
 import {WorkbenchWindows} from '../src/workbench/windows';
-import {t} from '@nestos/common';
+import {ensureLocaleDomain, t} from '@nestos/common';
 import {kanbanReference} from '@nestos/kanban/contracts';
 import {UserEventService} from '../../../backend/app-core/src/events/service';
 import {ShellApplicationEvents} from '../src/lifecycle/application-events';
@@ -14,6 +14,7 @@ const closes: Array<() => Promise<void>> = [];
 afterEach(async () => {for (const close of closes.splice(0).reverse()) await close(); document.body.replaceChildren();});
 async function fixture(initialResource = '/board/b/card', shared?: {service: ReturnType<typeof createNestOSKanban>; events: UserEventService},
     bookmarks?: ConstructorParameters<typeof WorkbenchWindows>[1]) {
+    await ensureLocaleDomain('kanban');
     const {manager} = await createVFS({rootBackend: new MemoryBackend()}); closes.push(() => manager.dispose());
     const store = await SeqKanbanStore.open(await manager.openFileSystem('/'));
     const events = shared?.events ?? await UserEventService.open(await manager.openFileSystem('/'));

@@ -164,16 +164,17 @@ describe('TagDrawer row activation', () => {
         swarm: roomChainPath('p1', '11111111-1111-4111-8111-111111111111', '22222222-2222-4222-8222-222222222222'),
     };
 
-    async function mountDrawer() {
+    async function mountDrawer(report: (error: unknown) => void = error => {throw error;}) {
         const rows = (['session', 'file', 'swarm'] as const).map((kind, index) => ({
             key: kind + ':' + paths[kind], path: paths[kind], kind, title: kind, projectId: 'p1', projectName: 'Core',
             tags: ['Sprint'], activityAt: Date.UTC(2026, 0, 3 - index),
         }));
         const open = vi.fn(async () => {});
         const readPage = vi.fn(async () => ({rows, failures: []}));
+        const backend = createMemoryBackend();
         const drawer = new TagDrawer({
-            store: new ResourceTagStore(createMemoryBackend()), projects: async () => [makeProject('p1', 'Core')],
-            readPage, open, showDream: false, report: error => {throw error;},
+            store: new ResourceTagStore(backend), projects: async () => [makeProject('p1', 'Core')],
+            readPage, open, showDream: false, report,
         });
         document.body.append(drawer.element);
         drawer.setVisible(true);
@@ -181,8 +182,45 @@ describe('TagDrawer row activation', () => {
         const row = (kind: keyof typeof paths) => drawer.element.querySelector<HTMLElement>(`.workbench-tag-row[data-kind="${kind}"]`)!;
         const selected = () => [...drawer.element.querySelectorAll<HTMLElement>('.workbench-tag-row.is-selected')].map(el => el.dataset.kind);
         await vi.waitFor(() => expect(drawer.element.querySelectorAll('.workbench-tag-row')).toHaveLength(rows.length));
-        return {drawer, row, selected, open, readPage};
+        return {drawer, row, selected, open, readPage, backend};
     }
+
+    it('loads the bulk tag editor on demand and allows retry after a failed load', async () => {
+        const report = vi.fn(), load = vi.fn(() => {throw new Error('Editor unavailable');});
+        vi.doMock('../src/projects/tag-editor-dialog', load);
+        const {drawer, row, backend} = await mountDrawer(report);
+        try {
+            row('session').querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+            row('file').querySelector<HTMLInputElement>('input[type=checkbox]')!.click();
+            const edit = drawer.element.querySelector<HTMLButtonElement>('[data-bulk-action="bulk-edit-tags"]')!;
+            expect(backend.readUiDocuments).not.toHaveBeenCalled();
+            expect(load).not.toHaveBeenCalled();
+            edit.click();
+            await vi.waitFor(() => expect(report).toHaveBeenCalledOnce());
+            expect(load).toHaveBeenCalledOnce();
+            expect(document.querySelector('.workbench-tag-editor-overlay')).toBeNull();
+            vi.doUnmock('../src/projects/tag-editor-dialog');
+            edit.click();
+            await vi.waitFor(() => expect(document.querySelector('.workbench-tag-editor__input')).not.toBeNull());
+            expect(backend.readUiDocuments).toHaveBeenCalledOnce();
+            document.querySelector<HTMLElement>('.workbench-tag-editor-overlay')!.click();
+        } finally {vi.doUnmock('../src/projects/tag-editor-dialog'); drawer.destroy();}
+    });
+
+    it('does not open the tag editor after the drawer is destroyed during a tag read', async () => {
+        const report = vi.fn();
+        const {drawer, row, backend} = await mountDrawer(report);
+        let release!: () => void;
+        backend.readUiDocuments.mockReturnValueOnce(new Promise(resolve => {release = () => resolve({});}));
+        try {
+            row('file').querySelector<HTMLButtonElement>('.workbench-tag-row__edit')!.click();
+            await vi.dynamicImportSettled();
+            expect(backend.readUiDocuments).toHaveBeenCalledOnce();
+        } finally {drawer.destroy(); release();}
+        await vi.dynamicImportSettled();
+        expect(document.querySelector('.workbench-tag-editor-overlay')).toBeNull();
+        expect(report).not.toHaveBeenCalled();
+    });
 
     it.each(['session', 'file', 'swarm'] as const)('opens a %s exactly once on title, whitespace or details and exits multi-select', async kind => {
         const {drawer, row, selected, open, readPage} = await mountDrawer();

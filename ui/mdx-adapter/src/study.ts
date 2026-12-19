@@ -1,6 +1,6 @@
 import {studyFolderMap} from './study-defaults';
 import {createAssetProvider} from "./assets";
-import { StudyView, type StudyHost } from '@nestos/mdxeditor';
+import type {StudyHost} from '@nestos/mdxeditor';
 import { IEditor } from '@nestos/ui-common-adapter';
 import type { IFileSystem } from '@nestos/vfs-core';
 import { getLocale } from '@nestos/common';
@@ -20,9 +20,12 @@ export function createStudyHost(fs: IFileSystem, open: (id: string) => Promise<v
 }
 class StudyEditor extends IEditor {
     readonly commands = {};
-    private view?: StudyView;
+    private view?: import('@nestos/mdxeditor/study').StudyView;
     constructor(private host: StudyHost) { super(); }
-    async init(container: HTMLElement): Promise<void> { this.view = new StudyView(container, this.host); }
+    async init(container: HTMLElement): Promise<void> {
+        const {StudyView} = await import('@nestos/mdxeditor/study');
+        this.view = new StudyView(container, this.host);
+    }
     async destroy(): Promise<void> { await this.view?.destroy(); }
     async flushPendingSave(): Promise<void> { await this.view?.flush(); }
     async activate(): Promise<void> { await this.view?.refresh(); }

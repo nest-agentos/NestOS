@@ -3,7 +3,7 @@ import {afterEach,it,expect,vi} from 'vitest';
 import {createVFS,MemoryBackend} from '@nestos/vfs-core';
 import {ProjectStudyStore} from '../src/projects/project-study-store';
 import {ProjectStudy} from '../src/projects/project-study';
-import {writeStudyMetadata} from '@nestos/mdxeditor';
+import {writeStudyMetadata} from '@nestos/mdxeditor/study';
 import {folderBrowserPath} from '@nestos/app-contracts';
 import {adaptEditorOptions} from '@nestos/mdx-adapter';
 

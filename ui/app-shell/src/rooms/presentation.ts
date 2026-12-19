@@ -2,7 +2,7 @@ import {ACTION_ICONS, createModuleLogger, getLocale, randomUUID, ROOM_AVATARS, t
 import type {RoomPresentation} from '@nestos/llm-ui/rooms';
 import {roomRoleGroups, roomRoles, roomTemplates, upgradeRoomRoles} from './catalog';
 
-import {diagnoseDictation, presentChatButton} from '@nestos/llm-ui-adapter/independent';
+import {diagnoseDictation, loadChatRendering, presentChatButton} from '@nestos/llm-ui-adapter/independent';
 
 const log = createModuleLogger('room-markdown');
 
@@ -48,6 +48,7 @@ export function roomPresentation(): RoomPresentation {
         presentButton: presentChatButton,
         showMemberOutputLimit: false,
         onDictationDiagnostic: diagnoseDictation,
+        loadRendering: loadChatRendering,
         markdown: mountMarkdown,
         copyMarkdown,
         copyIcon: ACTION_ICONS.copy,

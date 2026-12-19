@@ -1,5 +1,4 @@
 import { ACTION_ICONS, FILE_ICONS, FILE_BROWSER_ICONS, fileTypeIcon, t } from '@nestos/common';
-import { decorateButton } from '@nestos/ui-common';
 import { decorateResourceButton, TabBarViewport } from '@nestos/workbench-ui';
 import type { IEditor } from '@nestos/ui-common-adapter';
 import { createWindowIdResolver, type WindowCloseBatch, type WorkbenchSnapshot } from '@nestos/workbench';
@@ -10,8 +9,7 @@ import {windowNavigation} from './window-navigation';
 import {openedButton} from './opened-button';
 import {compactNavigation} from './compact-navigation';
 import {mountContentTitleBar} from './content-titlebar';
-import type {ContentTitleBarParts} from '@nestos/ui-common-adapter';
-import {contentTitleBar, createWindowTab, MOBILE_NAVIGATION_QUERY, navigationButton, type WindowTabAction} from '@nestos/ui-common-adapter';
+import {contentTitleBar, type ContentTitleBarParts, decorateButton, createWindowTab, MOBILE_NAVIGATION_QUERY, navigationButton, type WindowTabAction} from '@nestos/ui-common/navigation';
 import { Drawer, formatDisplayLabel } from '@nestos/vfs-ui';
 import type {WindowManagementOptions} from '@nestos/vfs-ui';
 import {WindowDescriptions, type WindowDescription} from './window-descriptions';

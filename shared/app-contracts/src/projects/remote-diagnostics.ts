@@ -1,5 +1,5 @@
 import { createModuleLogger, getLogger, LogLevel } from '@nestos/common';
-import { FSError } from '@nestos/vfs-core';
+import { FSError } from '@nestos/vfs-core/protocol';
 
 export type CellsConnectionReason = 'ready' | 'cells-not-found';
 export interface CellsConnectionDiagnostic {

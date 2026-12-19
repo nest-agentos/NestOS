@@ -18,7 +18,8 @@ import {chatOcrPort} from '../ocr-port';
 import {prepareImageChatOptions} from '../../independent/image-chat-view';
 import type {ImageEditingHost} from '../../independent/image-editing';
 import {createChatView, createOperationLedger, type ChatOptions, type ChatView, type ChatSubmission, type ComposerDraft, type SelectorView, type SendPreparation} from '@nestos/llm-ui';
-import {BaseSettingsEditor, Toast, type EditorFactory, type IEditor, type EditorEvent, type EditorEventMap, type EditorEventCallback} from '@nestos/ui-common-adapter';
+import {Toast} from '@nestos/ui-common';
+import {ViewEditor, type EditorFactory, type IEditor, type EditorEvent, type EditorEventMap, type EditorEventCallback} from '@nestos/ui-common-adapter/editor';
 import {createModuleLogger, getLocale, randomUUID, escapeHTML, t} from '@nestos/common';
 import type {IAgentConfigService, ChatConfigurationView} from '@nestos/kernel-adapters/contracts';
 import type {ICommandBus} from '@nestos/llm-session/contracts';
@@ -38,7 +39,7 @@ type Options = EditorOptions<SessionSubmission>;
 type Materialized = Awaited<ReturnType<NonNullable<Options['sessionDraft']>['materialize']>>;
 type PreparedDraftSave = Awaited<ReturnType<ChatDraftStore['prepareSave']>>;
 /** The first submit transfers one ChatView to its formal controller before registering the operation. */
-export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
+export class ChatDraftEditor extends ViewEditor<IAgentConfigService> {
     private view!: ChatView;
     private imageHost?: ImageEditingHost;
     private store: ChatDraftStore;
@@ -91,7 +92,6 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
             this.publish();
         }, false, config.filterExecutors);
     }
-    async init(container: HTMLElement): Promise<void> {this.container = container; await this.render();}
     async render(): Promise<void> {
         const loading = draftLoading(this.container, this.config.signal);
         const deferred = this.config.sessionDraft?.executorScope === 'remote';

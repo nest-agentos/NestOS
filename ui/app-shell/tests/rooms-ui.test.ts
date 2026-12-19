@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import {expect, it, vi} from 'vitest';
-import {t} from '@nestos/common';
+import {beforeAll, expect, it, vi} from 'vitest';
+import {ensureLocaleDomain, t} from '@nestos/common';
 import type {ProjectFolder, ProjectService, RoomView} from '@nestos/app-contracts/services';
 import {folderBrowserPath, projectConversationsPath, remoteSessionPath, roomPath} from '@nestos/app-contracts';
 import {RoomChat, RoomPage as RoomViewPage, newSettings, settingsForm} from '@nestos/llm-ui/rooms';
@@ -9,6 +9,8 @@ import {RoomPage} from '../src/rooms/page';
 import {roomDirectoryEntries, roomItems} from '../src/rooms/sidebar';
 import {fileFirst} from '../src/projects/navigation-policy';
 import {projectDirectoryActions} from '../src/projects/directory-actions';
+
+beforeAll(async () => {await ensureLocaleDomain('room');});
 
 const room: RoomView = {
     id: '8b1ca542-eefa-4df1-b021-8227a58bc6cd', revision: 1, reason: 'ready', artifacts: [], messages: [],
@@ -32,6 +34,7 @@ it('reuses ChatView to submit while running and forwards its operation identity 
     try {
         await chat.mount(panel, {send, pause, read: async () => room, mentions: async () => [], preview: async () => ({items: [], digest: 'fixture'})});
         chat.update(updating);
+        await vi.waitFor(() => expect(panel.querySelector('.llm-chat__part p strong')?.textContent).toBe('A decision'));
         const input = panel.querySelector('textarea')!;
         const sendButton = panel.querySelector<HTMLButtonElement>('[data-chat-action="send"]')!;
         expect(sendButton.querySelector('svg')).not.toBeNull();

@@ -1,4 +1,4 @@
-import {SettingsBaseEditor} from '@nestos/ui-common';
+import {SettingsBaseEditor} from '@nestos/ui-common/settings';
 import {ENTITY_ICONS, SETTINGS_ICON_CHOICES, randomUUID, t, escapeAttr} from '@nestos/common';
 import {editorFilePath, type EditorOptions} from '../interfaces/IEditor';
 

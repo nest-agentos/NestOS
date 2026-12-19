@@ -1,6 +1,5 @@
 import type {IFileSystem} from '@nestos/vfs-core';
 import type {ScopedPersistenceStore, StudyChange, StudyDocument, StudyEntry} from '@nestos/mdxeditor';
-import {extractStudyCards,readStudyMetadata} from '@nestos/mdxeditor';
 import {CLOZE_SRS_PATH, CLOZE_DOCUMENT_KEY, clozeDocumentPrefix, parseClozeStorageKey, type ClozeDocumentRecord} from '@nestos/app-contracts';
 import {createModuleLogger, randomUUID, sha256HexSync} from '@nestos/common';
 
@@ -124,6 +123,7 @@ export class TrackedStudyIndex {
         const source = await this.read(path);
         const previous = this.groups.get(path)?.get(CLOZE_DOCUMENT_KEY) as RecordWithStudy | undefined;
         if (previous?.digest === source.revision) {if (generation === this.generations.get(path)) this.dirty.delete(path); return;}
+        const {extractStudyCards, readStudyMetadata} = await import('@nestos/mdxeditor/study');
         const cards = extractStudyCards({id: path, title: '', kind: 'document'}, source);
         const meta=readStudyMetadata(source.content);
         const declared=!!meta&&meta.enabled!==false;

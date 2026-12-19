@@ -1,6 +1,7 @@
 import {WORKSPACE_PATH,clozeDocumentPrefix,parseClozeStorageKey,CLOZE_DOCUMENT_KEY,projectRelativePath} from '@nestos/app-contracts';
 import {createModuleLogger,randomUUID,sha256HexSync} from '@nestos/common';
-import {extractStudyCards,readStudyMetadata,type ScopedPersistenceStore} from '@nestos/mdxeditor';
+import {type ScopedPersistenceStore} from '@nestos/mdxeditor';
+import {extractStudyCards, readStudyMetadata} from '@nestos/mdxeditor/study';
 import type {IFileSystem} from '@nestos/vfs-core';
 
 export type StudyStorage=()=>Promise<IFileSystem>;

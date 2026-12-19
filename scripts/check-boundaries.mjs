@@ -7,6 +7,8 @@ import ts from 'typescript';
 import { libraries } from './npm-libraries.mjs';
 import { WORKSPACE_GROUPS } from './workspace-packages.mjs';
 
+const foundation = new Set(['app-contracts', 'app-transport', 'appbus', 'vfs-core', 'ui-common', 'ui-common-adapter'].map(name => '@nestos/' + name));
+const domainUI = new Set(['vfs-ui', 'llm-ui', 'mdxeditor', 'app-shell', 'app-settings', 'llm-ui-adapter', 'mdx-adapter'].map(name => '@nestos/' + name));
 const application = new Set(['@nestos/app-core', '@nestos/app-shell', '@nestos/app-settings']);
 const coreDependencies = new Set(['app-contracts', 'common', 'llm-context', 'vfs-core', 'durable-kernel', 'kernel-adapters',
     'llm-flow', 'llm-session', 'llm-tasks', 'tools', 'driver-llm', 'vfs-sync', 'cells-driver', 'kanban', 'kanban-development', 'mail', 'mail-tools', 'git-delivery', 'digital-twin', 'dream', 'superadmin'].map(name => '@nestos/' + name));
@@ -20,6 +22,7 @@ const browserGlobals = new Set(['window', 'document', 'localStorage', 'sessionSt
 
 export function dependencyError(source, target) {
     if (source === target) return;
+    if (foundation.has(source) && domainUI.has(target)) return 'L0 foundation must not reference domain UI or the application shell';
     if (source === '@nestos/llm-swarm') return 'llm-swarm receives all host capabilities through ports';
     if (source === '@nestos/workbench') return 'workbench must receive host capabilities through its ports';
     if (source === '@nestos/workbench-ui' && !['@nestos/ui-common', '@nestos/workbench', '@nestos/llm-ui', '@nestos/vfs-core', '@nestos/vfs-ui'].includes(target))
@@ -40,7 +43,7 @@ export function dependencyError(source, target) {
     if (source === '@nestos/device-tty' && target.startsWith('@nestos/')) return 'device-tty must use owned contracts and must not depend on application packages';
     if (source === '@nestos/image-parser' && target.startsWith('@nestos/') && target !== '@nestos/vfs-core') return 'image-parser only accepts optional VFS host adaptation';
     if (source === '@nestos/ui-common') return 'ui-common must remain dependency-free; host capabilities require generic ports';
-    if (source === '@nestos/llm-ui' && !['@nestos/mdxeditor', '@nestos/ui-common'].includes(target)) return 'independent llm-ui may only depend on mdxeditor and ui-common';
+    if (source === '@nestos/llm-ui' && target !== '@nestos/ui-common') return 'independent llm-ui may only depend on ui-common';
     if (source === '@nestos/cells-driver' && target.startsWith('@nestos/') &&
         !['@nestos/vfs-core', '@nestos/vfs-sync'].includes(target))
         return 'cells-driver must receive application policy through public ports';
@@ -95,8 +98,8 @@ export function importError(source, file, specifier, packages) {
     }
     if (source.name === '@nestos/image-parser' && specifier === '@nestos/vfs-core' && file !== resolve(source.dir, 'src/vfs.ts'))
         return 'image-parser VFS types and runtime stay in the optional vfs entry';
-    if (source.name === '@nestos/llm-ui' && !specifier.startsWith('.') && !['@nestos/mdxeditor', '@nestos/mdxeditor/render', '@nestos/ui-common', '@nestos/ui-common/navigation.css'].includes(specifier))
-        return 'independent llm-ui may only import mdxeditor and ui-common';
+    if (source.name === '@nestos/llm-ui' && !specifier.startsWith('.') && !['@nestos/ui-common', '@nestos/ui-common/navigation.css', '@nestos/ui-common/content.css'].includes(specifier))
+        return 'independent llm-ui may only import ui-common';
     if (source.name === '@nestos/superadmin' && !specifier.startsWith('.') && !/^@nestos\/vfs-core(?:\/|$)/.test(specifier))
         return 'superadmin only imports VFS; application capabilities require host ports';
     if (source.name === '@nestos/mail' && specifier.startsWith('@nestos/ui-common') && !file.startsWith(resolve(source.dir, 'src/ui') + sep))

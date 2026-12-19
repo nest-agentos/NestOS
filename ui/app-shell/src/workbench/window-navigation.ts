@@ -1,5 +1,5 @@
 import {FILE_BROWSER_ICONS, t} from '@nestos/common';
-import {navigationButton} from '@nestos/ui-common-adapter';
+import {navigationButton} from '@nestos/ui-common/navigation';
 
 export interface WindowNavigation {
     home?(): void;

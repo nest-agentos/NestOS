@@ -24,7 +24,8 @@ import {SessionRunsPanel} from '../flows/SessionRunsPanel';
 import {presentHostControl} from '../independent/button-presentation';
 import {contentSelectionAction, messageMarkdown} from '../independent/message-markdown';
 import {ACTION_ICONS, CHAT_ICONS, createModuleLogger, escapeHTML, getLocale, randomUUID, t} from '@nestos/common';
-import {BaseSettingsEditor, Toast, type EditorEvent, type EditorEventMap, type EditorEventCallback} from '@nestos/ui-common-adapter';
+import {Toast} from '@nestos/ui-common';
+import {ViewEditor, type EditorEvent, type EditorEventMap, type EditorEventCallback} from '@nestos/ui-common-adapter/editor';
 import type {ChatView, ChatSubmission, ComposerDraft} from '@nestos/llm-ui';
 import {SessionCommand, type RootTargetCatalog, type SubmissionRequest} from '@nestos/llm-session/contracts';
 import {createAssetProvider} from '@nestos/mdx-adapter/assets';
@@ -46,7 +47,7 @@ import type {SessionSubmission} from '@nestos/llm-flow/contracts';
 const log = createModuleLogger('session-chat-editor');
 type Binding = ReturnType<typeof createSessionChatBinding>;
 /** The product shell adapts host capabilities to one shared ChatView. */
-export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOptions['sessionRepository']> {
+export class IndependentSessionEditor extends ViewEditor<LLMEditorOptions['sessionRepository']> {
     private readonly sessions: SessionService;
     private view?: SessionChatView;
     private sessionRunsPanel?: SessionRunsPanel;
@@ -78,7 +79,6 @@ export class IndependentSessionEditor extends BaseSettingsEditor<LLMEditorOption
         const changed = () => {void this.refreshConfiguration().catch(error => this.fail(error));};
         this.offConfiguration = config.configuration?.subscribe(changed) ?? config.agentService.onChange(changed);
     }
-    async init(container: HTMLElement): Promise<void> {this.container = container; await this.render();}
     async render(): Promise<void> {
         const measurement = measureSessionLoad(this.config.sessionId, this.config.onLoadMetrics);
         if (!this.config.readOnly) this.warmSubmission();

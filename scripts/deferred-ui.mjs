@@ -1,0 +1,32 @@
+// Match source and packaged modules before Rollup renames or merges chunks.
+const implementations = [
+    ['yaml', /\/node_modules\/(?:yaml|js-yaml|front-matter)\//],
+    ['front-matter', /\/mdxeditor\/(?:src\/services|dist)\/front-matter(?:-[\w-]{8})?\.[jt]s$/],
+    ['manifest-codec', /\/vfs-core\/(?:src\/utils|dist)\/serialization\.[jt]s$/],
+    ['manifest-codec', /\/vfs-ui\/.*\/manifest-codec(?:-[\w-]+)?\.[jt]s$/],
+    ['settings-base', /\/ui-common-adapter\/src\/components\/(?:BaseSettingsEditor|SettingsAutoSave)\.ts$/],
+    ['settings-base', /\/ui-common\/src\/settings-(?:base-editor|form-recovery|autosave)\.ts$/],
+    ['settings', /\/(?:llm-ui|llm-ui-adapter)\/(?:src|dist)\/settings(?:[./]|-)/],
+    ['project-settings', /\/app-shell\/src\/projects\/(?:agent-project|project|project-default)-settings\.ts$/],
+    ['diagnostic-settings', /\/app-shell\/src\/projects\/project-diagnostic-settings\.ts$/],
+    ['assistant-dialog', /\/app-shell\/src\/navigation\/assistant-(?:dialog|editor)\.ts$/],
+];
+
+export function deferredUI(id, exports = []) {
+    const path = id.split('?')[0].replaceAll('\\', '/');
+    if (/\/ui-common\/dist\/chunk-[\w-]+\.js$/.test(path) && exports.includes('SettingsBaseEditor')) return 'settings-base';
+    return implementations.find(([, pattern]) => pattern.test(path))?.[0];
+}
+
+/** Fail the build if a re-export or chunk merge puts optional implementations in a cold route. */
+export function checkStartupAssets(bundle, assets) {
+    for (const [name, kind] of assets) {
+        if (kind !== 'module') continue;
+        const chunk = bundle[name];
+        for (const [id, module] of Object.entries(chunk.modules ?? {})) {
+            if (module.renderedLength === 0) continue;
+            const feature = deferredUI(id, module.renderedExports);
+            if (feature) throw new Error(`Startup imports deferred ${feature} through ${name}: ${id}`);
+        }
+    }
+}

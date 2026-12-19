@@ -6,7 +6,8 @@ import {folderBrowserPath,projectRelativePath,workspacePath} from '@nestos/app-c
 import type {ProjectFileAccess,ProjectService} from '@nestos/app-contracts/services';
 import type {MDxAdapterOptions} from '@nestos/mdx-adapter';
 import {createAssetProvider} from '@nestos/mdx-adapter';
-import {StudyView,type StudyHost,type StudyDocument,type StudyDraft,readStudyMetadata,writeStudyMetadata,type MDxPlugin,type MDxEditor} from '@nestos/mdxeditor';
+import {type StudyHost, type StudyDocument, type StudyDraft, type MDxPlugin, type MDxEditor} from '@nestos/mdxeditor';
+import {StudyView, readStudyMetadata, writeStudyMetadata} from '@nestos/mdxeditor/study';
 import {FSError} from '@nestos/vfs-core';
 import {decodeEditorFileText} from '../browser/file-text';
 import {ProjectStudyStore,studyCandidate,type StudyStorage} from './project-study-store';

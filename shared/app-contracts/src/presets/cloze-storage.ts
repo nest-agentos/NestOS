@@ -1,4 +1,4 @@
-import { normalizeVirtualPath } from '@nestos/vfs-core';
+import { normalizeVirtualPath } from '@nestos/vfs-core/path';
 
 /** One lazy-created file within the notes navigation filesystem. */
 export const CLOZE_SRS_PATH = '/.nestos/cloze-srs.seq';

@@ -378,7 +378,10 @@ it('follows the active editor when showing child sessions in Tags', async () => 
     await runtime.sessionRepository.updateManifest(child.sessionId, {parentSessionId: parent.sessionId});
     const sidebar = document.createElement('div'), container = document.createElement('div');
     document.body.append(sidebar, container);
-    const factory = async () => ({destroy() {}});
+    const factory = vi.fn(async () => {
+        expect(t('superadmin.batch.goal', {goal: 'Overview'})).toContain('Overview');
+        return {destroy() {}};
+    });
     const workbench = new SessionWorkbench({backend, repository: runtime.sessionRepository, files: runtime.sessionFiles,
         projects: runtime.projects, kernel: runtime.kernel.kernel, sidebar, container, factory: factory as never,
         management: {port, canOperate: false, isAdmin: false}, onSelect() {}});
@@ -388,6 +391,7 @@ it('follows the active editor when showing child sessions in Tags', async () => 
         sidebar.querySelector<HTMLButtonElement>('[data-sidebar-view="tags"]')!.click();
         await vi.waitFor(() => expect(expanded()).toBe('false'));
         await workbench.openResource(parent.sessionId);
+        expect(factory).toHaveBeenCalledOnce();
         await vi.waitFor(() => expect(sidebar.textContent).toContain('Family child'));
         expect(expanded()).toBe('true');
         await workbench.openResource(other.sessionId);

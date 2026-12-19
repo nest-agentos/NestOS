@@ -29,6 +29,7 @@ it('shows ten root files directly and opens complete file and favorite directori
     const kernel = {onChanged: () => () => {}, async *listSessions() {}, closeSession: vi.fn(async () => {}),
         sessionStat: vi.fn(async () => ({phase: 'closed'})), removeSession: vi.fn(async () => {})};
     const workbench = createTestWorkbench({sidebar, container: main, repository, files, projects, directoryMounts: mounts,
+        workbenchState: {load: () => ({version: 1, sidebarView: 'navigation'}), save() {}},
         kernel: kernel as any, factory: vi.fn(async () => ({destroy() {}})) as any, onSelect() {}});
     try {
         await workbench.start(); await workbench.openResource(path);
@@ -37,7 +38,7 @@ it('shows ten root files directly and opens complete file and favorite directori
         const activeRows = () => [...main.querySelectorAll<HTMLElement>('.workbench-tabs__panel:not([hidden]) tbody tr[data-resource-id]')];
         const action = (id: string) => sidebar.querySelector<HTMLButtonElement>(`[data-project-action="${id}"]`)!;
         const sessionCreate = sidebar.querySelector<HTMLButtonElement>('.workbench-project-navigation__create')!;
-        expect(action('toggle-archive').hidden).toBe(false);
+        await vi.waitFor(() => expect(action('toggle-archive').hidden).toBe(false));
         sidebar.querySelector<HTMLButtonElement>('[data-project-scope=files]')!.click();
         await vi.waitFor(() => expect(rows()).toHaveLength(10));
         expect(action('toggle-archive').hidden).toBe(true);

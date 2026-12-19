@@ -1,4 +1,5 @@
-import {contentTitleBar, installNavigationButtonPresentation, navigationButton} from '@nestos/ui-common-adapter';
+import {contentTitleBar, navigationButton} from '@nestos/ui-common/navigation';
+import {installNavigationButtonPresentation} from '@nestos/ui-common-adapter/presentation';
 import {windowNavigation, type WindowNavigation} from './window-navigation';
 import {openedButton} from './opened-button';
 import {ACTION_ICONS, t} from '@nestos/common';

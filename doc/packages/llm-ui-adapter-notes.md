@@ -3,6 +3,8 @@
 > 按需阅读：从 [ui/llm-ui-adapter/AGENTS.md](../../ui/llm-ui-adapter/AGENTS.md) 精简而来的完整实现细节（原文保留）。永久约束以 AGENTS.md 为准；修改对应功能前读取。
 
 
+草稿、本地会话和远程会话使用 `@nestos/ui-common-adapter/editor` 提供的 `ViewEditor`。编辑器各自管理提交、保存、恢复和释放，聊天页无需继承设置表单的自动保存或恢复机制。设置表单通过 `@nestos/ui-common/settings` 复用保存控制器，根入口和子入口共用同一份注册表。总管会话在打开编辑器前并发核对访问权限和加载总管语言包，批量分析进度和历史摘要可直接使用已翻译的文案。普通会话不触发这项加载。
+
 正式会话初始化时，把默认目标解析后的草稿用作展示比较基线，持久版本和条件写入基线沿用仓库事实。真实编辑、草稿恢复及保存失败仍按原生命周期处理。编辑器通过 `canAutoClose` 告知工作台当前是否仍有待提交输入或在途编辑。
 
 本地和远程 Session 指令队列通过 InstructionQueuePanel 绑定独立 llm-ui 的 InstructionQueueView，支持正文编辑；发送与自动续发归宿主后端。忙时保留发送与停止按钮，确认持久接纳后清除本次输入；排序、合并、删除携带已展示 revision，冲突时刷新，不自动重试写命令。
@@ -149,7 +151,7 @@ ChatInput 设置按对话、OCR、高级分组；高级项默认折叠。Skills 
 
 `/chat` 的正式会话编辑器必须注入 SessionViewPort，提示词历史仅由实例提供。Session/Flow 命令常量来自各自 `/contracts`，共享 UI 禁止导入 Session 实现根入口；禁止全局单例回退。
 
-适配包通过 Vite 生成 JS 与声明，公开引用领域契约并声明真实依赖，不再通过声明内联伪装独立。独立 llm-ui 在自己的构建中执行 check-llm-ui-entrypoints.mjs，检查仅依赖 mdxeditor。适配包仍不得加载后端实现或隐藏 Runtime 所有权。
+适配包通过 Vite 生成 JS 与声明，公开引用领域契约并声明真实依赖，不再通过声明内联伪装独立。独立 llm-ui 在自己的构建中执行 check-llm-ui-entrypoints.mjs，检查仅依赖 ui-common。宿主通过 loadRendering 按需提供 mdxeditor/render 的渲染和打印能力。适配包仍不得加载后端实现或隐藏 Runtime 所有权。
 
 `/conversation` 仅消费 ui-common 的 ConversationControls 和 EditorOptions，不依赖 app-core 或 HTTP。SessionViewPort 的定义归 llm-session/contracts，TaskControlPlane 等任务端口归 durable-kernel；UI 直接导入所属模块的公共契约。发布这些新声明前必须先发布包含对应端口的领域包，不能用旧 npm 版本代替新契约。
 

@@ -1,4 +1,4 @@
-import { FSError } from '@nestos/vfs-core';
+import { FSError } from '@nestos/vfs-core/protocol';
 
 /**
  * A Session still has non-terminal Tasks, so its mounts cannot change.

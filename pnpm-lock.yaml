@@ -1422,9 +1422,6 @@ importers:
 
   libraries/llm-ui:
     dependencies:
-      '@nestos/mdxeditor':
-        specifier: workspace:*
-        version: link:../mdxeditor
       '@nestos/ui-common':
         specifier: workspace:*
         version: link:../ui-common

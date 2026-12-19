@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import {expect, it, vi} from 'vitest';
-import {setLocale} from '@nestos/common';
+import {beforeAll, expect, it, vi} from 'vitest';
+import {ensureLocaleDomain, setLocale} from '@nestos/common';
 import {RoomChainPage} from '../src/rooms/chain-page';
 import type {RoomChainRead, RoomChainReadResult, RoomSettings} from '@nestos/app-contracts/services';
+
+beforeAll(async () => {await ensureLocaleDomain('room');});
 
 it('finds both sources and requires the confirmed roster before submitting', async () => {
     setLocale('zh-CN');

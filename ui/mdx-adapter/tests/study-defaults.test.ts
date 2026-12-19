@@ -1,6 +1,6 @@
 import {it,expect,vi} from 'vitest';
 import {createVFS,MemoryBackend} from '@nestos/vfs-core';
-import {extractStudyCards,writeStudyMetadata} from '@nestos/mdxeditor';
+import {extractStudyCards, writeStudyMetadata} from '@nestos/mdxeditor/study';
 import {studyFolder,saveStudyFolder,studyFolderMap} from '../src/study-defaults';
 import {studyIndex} from '../src/study-index';
 import {createStudyHost} from '../src/study';

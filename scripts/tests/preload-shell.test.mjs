@@ -101,3 +101,18 @@ test('only preloads the project draft on its own route', () => {
     assert.ok(!draft('#/workbench/x1/vfs/draft'));
     assert.ok(!draft('#/workbench/x1/session/harness/codex/native'));
 });
+
+test('a merged optional implementation in shared startup assets is a build error', () => {
+    for (const id of ['/node_modules/yaml/browser/index.js', '/libraries/mdxeditor/src/services/front-matter.ts',
+        '/node_modules/@nestos/mdxeditor/dist/front-matter-1a2b3c4d.js', '/libraries/vfs-core/src/utils/serialization.ts',
+        '/node_modules/@nestos/vfs-core/dist/serialization.js', '/libraries/llm-ui/src/settings/host.ts',
+        '/ui/app-shell/src/projects/project-diagnostic-settings.ts', '/libraries/ui-common/src/settings-form-recovery.ts',
+        '/ui/ui-common-adapter/src/components/BaseSettingsEditor.ts', '/node_modules/@nestos/llm-ui/dist/settings.js', '/ui/app-shell/src/navigation/assistant-dialog.ts']) {
+        const modules = {[id]: {renderedLength: 27}};
+        const merged = {...bundle, 'rpc.js': {...bundle['rpc.js'], modules}};
+        assert.throws(() => handler('', {bundle: merged}), /Startup imports deferred/);
+        const deferred = {...bundle, 'optional.js': {...chunk('optional.js', id), modules},
+            'rpc.js': {...bundle['rpc.js'], dynamicImports: ['optional.js']}};
+        assert.doesNotThrow(() => handler('', {bundle: deferred}));
+    }
+});
