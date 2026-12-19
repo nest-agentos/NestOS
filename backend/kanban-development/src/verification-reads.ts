@@ -5,7 +5,7 @@ import type {BatchVerificationWork} from './batch-verification';
 export type EntrySummary=KanbanBatchVerificationEntry&{mergedAt:number};
 type Batch=KanbanVerificationBatch&{work?:BatchVerificationWork[];project?:unknown};
 type Changes=Parameters<KanbanAutomationJournal['updateMany']>[0];
-const summaryKey=(key:string)=>'verification-list/1/'+key;
+export const summaryKey=(key:string)=>'verification-list/1/'+key;
 
 export function publicEntry(row:EntrySummary):KanbanBatchVerificationEntry {
     const {id,boardId,recordId,recordRevision,taskBoardId,itemId,projectId,title,mergeOperationId,sourceCommit,

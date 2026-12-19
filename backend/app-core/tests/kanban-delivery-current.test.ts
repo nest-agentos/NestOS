@@ -71,3 +71,26 @@ it('migrates compact conversation rows and publishes consistent batched updates 
         expect(JSON.stringify(await journal.get(conversationIndexKey('c')))).not.toContain('PRIVATE');
     }finally{await manager.dispose();}
 });
+
+it('uses settlement flags on reads, keeps job receipts authoritative and updates legacy verification entries',async()=>{
+    const {jobsSettled}=await import('../src/kanban/review-settlement-index');
+    const {manager}=await createVFS({rootBackend:new MemoryBackend()});
+    try{
+        const fs=await manager.openFileSystem('/'),legacy=new KanbanAutomationJournal(fs);
+        await legacy.open();
+        await legacy.update('review-operation:job',()=>({phase:'settled',payload:'PRIVATE'}));
+        await legacy.update('verification-entry:v',()=>({id:'v',boardId:'b',state:'pending',context:'PRIVATE'}));
+        const journal=new KanbanAutomationJournal(fs,{projection:deliveryProjection});
+        await journal.open();
+        const reads=vi.spyOn(journal,'getMany');
+        expect(await jobsSettled(journal,['job'],true)).toBe(true);
+        expect(reads).toHaveBeenCalledExactlyOnceWith(['review-settled/1/job']);
+        await journal.update('review-operation:job',()=>({phase:'prepared'}));
+        expect(await jobsSettled(journal,['job'],true)).toBe(false);
+        expect(await jobsSettled(journal,['job'],false)).toBe(false);
+        expect(reads).toHaveBeenLastCalledWith(['review-operation:job']);
+        expect(await journal.get('verification-list/1/verification-entry:v')).toEqual({id:'v',boardId:'b',state:'pending'});
+        await journal.update('verification-entry:v',()=>({id:'v',boardId:'b',state:'passed'}));
+        expect(await journal.get('verification-list/1/verification-entry:v')).toMatchObject({state:'passed'});
+    }finally{await manager.dispose();}
+});

@@ -1,3 +1,4 @@
+import {currentDeliveryKey} from './delivery-current';
 import {developmentDeliveryPolicy} from '@nestos/kanban-development';
 import type {KanbanItemSummary,KanbanRecordPage,KanbanTaskProjection} from '@nestos/kanban/contracts';
 import {deliveryStatus,recordFinalization,safeCode,type AutomaticDeliveryState,type KanbanAutomationJournal} from '@nestos/kanban/integration';
@@ -13,10 +14,21 @@ type Target={boardId:string;itemId:string};
 type Status=import('@nestos/kanban/contracts').KanbanItemOperations['automatic'];
 type ReadStatus=(board:string,item:string)=>Promise<Status>;
 const targetKey=(target:Target)=>JSON.stringify([target.boardId,target.itemId]);
+async function primeCurrent(journal:KanbanAutomationJournal,board:string,targets:Target[],operationId:string){
+    const keys=targets.filter(t=>t.boardId===board).map(t=>currentDeliveryKey(board,t.itemId));
+    const started=Date.now();
+    try{await journal.prefetchList?.(keys);}
+    catch(error){
+        // Individual reads still isolate failures and expose their original diagnostics.
+        journal.diagnostic({operationId,boardId:board,stage:'record.current.prefetch',result:'failure',
+            durationMs:Date.now()-started,code:safeCode(error,'DELIVERY_PREFETCH_FAILED')});
+    }
+}
 async function readStatuses(journal:KanbanAutomationJournal,board:string,targets:Target[],read?:ReadStatus) {
     const started=Date.now(),operationId=randomUUID(),failures=new Map<string,string>();
     const statuses=new Map<string,Status>();
     try{
+        if(read)await primeCurrent(journal,board,targets,operationId);
         if(read)await scanIndependentScopes(targets,async target=>{
             try{statuses.set(targetKey(target),await read(target.boardId,target.itemId));}
             catch(error){failures.set(targetKey(target),safeCode(error,'RECORD_FOLLOW_UPS_FAILED'));}
@@ -115,7 +127,7 @@ async function supersededDeliveryScopes(journal:KanbanAutomationJournal,boardId:
     const ids=new Set(indexes.flatMap(rows=>rows??[]));
     if(!ids.size)return new Set();
     const rows=await journal.getMany<ManagementScope>([...ids].map(managementScopeKey));
-    return supersededManagementScopes(journal,rows.filter((row):row is ManagementScope=>!!row&&row.boardId===boardId&&owners.has(row.ownerId)));
+    return supersededManagementScopes(journal,rows.filter((row):row is ManagementScope=>!!row&&row.boardId===boardId&&owners.has(row.ownerId)),true);
 }
 
 function developmentDeliveryPhase(rows:AutomaticDeliveryState[]):Pick<KanbanTaskProjection,'phase'|'reason'>|undefined {

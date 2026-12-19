@@ -2,7 +2,7 @@ import type {KanbanJournalOptions,KanbanAutomationJournal} from '@nestos/kanban/
 import type {KanbanProjectVerificationTask} from '@nestos/kanban/contracts';
 import type {BoardIndex,BatchVerificationWork} from './batch-verification';
 import {projectVerificationTasks} from './batch-verification-project-tasks';
-import {latestWork,terminal,batchSummaries,publicEntry,publicBatch,type EntrySummary} from './verification-reads';
+import {summaryKey,latestWork,terminal,batchSummaries,publicEntry,publicBatch,type EntrySummary} from './verification-reads';
 import {requireValue} from './validation';
 
 type Tx=Parameters<NonNullable<KanbanJournalOptions['projection']>['rebuild']>[0];
@@ -53,7 +53,18 @@ async function publish(tx:Tx,path:string,board:string,index:BoardIndex,rebuild=f
     await tx.setEntry(path,viewKey(board),JSON.stringify(view));
 }
 
+async function rebuildEntrySummaries(tx:Tx,path:string){
+    const rows:Array<[string,string]>=[];
+    await tx.walkEntries(path,row=>{
+        const entry:BatchVerificationWork=JSON.parse(row.value);
+        rows.push([summaryKey(row.key),JSON.stringify({...publicEntry(entry),mergedAt:entry.mergedAt})]);
+        return true;
+    },{keyPrefix:'verification-entry:'});
+    for(const [key,value] of rows)await tx.setEntry(path,key,value);
+}
+
 export async function rebuildVerification(tx:Tx,path:string){
+    await rebuildEntrySummaries(tx,path);
     const boards:string[]=[];
     await tx.walkEntries(path,row=>{boards.push(row.key.slice(prefix.length));return true;},{keyPrefix:prefix});
     for(const board of boards)await publish(tx,path,board,JSON.parse((await tx.getEntry(path,prefix+board))!),true);
@@ -63,7 +74,11 @@ export async function publishVerification(tx:Tx,path:string,changes:ReadonlyMap<
     const boards=new Set<string>();
     for(const [key,value] of changes){
         if(key.startsWith(prefix))boards.add(key.slice(prefix.length));
-        if(key.startsWith('verification-entry:'))boards.add((value as BatchVerificationWork).boardId);
+        if(key.startsWith('verification-entry:')){
+            const entry=value as BatchVerificationWork;
+            boards.add(entry.boardId);
+            if(!changes.has(summaryKey(key)))await tx.setEntry(path,summaryKey(key),JSON.stringify({...publicEntry(entry),mergedAt:entry.mergedAt}));
+        }
         if(key.startsWith('verification-record:'))boards.add(JSON.parse(key.slice('verification-record:'.length))[0]);
     }
     for(const board of boards){

@@ -1,3 +1,4 @@
+import {publishSettlement,rebuildSettlements} from './review-settlement-index';
 import {publishConversations,rebuildConversations} from './conversation-index';
 import type {ISeqFileTransaction} from '@nestos/vfs-core';
 import {deliveryKey,deliveryStatus,reviewCleanupKey,type AutomaticDeliveryState} from '@nestos/kanban/integration';
@@ -61,13 +62,14 @@ async function refresh(tx:Tx,path:string,target:Target,raw:string){
 
 // Only domain writes and the one-time migration maintain this read model.
 export const deliveryProjection={
-    version:'management-current/1+verification/1+conversation/1',
+    version:'management-current/1+verification/1+conversation/1+settled/1+entry/1',
     async publish(tx:Tx,path:string,changes:ReadonlyMap<string,unknown>){
         await publishVerification(tx,path,changes);
         await publishConversations(tx,path,changes);
     },
     async rebuild(tx:Tx,path:string){
         await rebuildVerification(tx,path);
+        await rebuildSettlements(tx,path);
         await rebuildConversations(tx,path);
         const rows:Array<[Target,string]>=[];
         await tx.walkEntries(path,entry=>{
@@ -78,6 +80,7 @@ export const deliveryProjection={
         for(const [target,raw] of rows)await refresh(tx,path,target,raw);
     },
     async update(tx:Tx,path:string,key:string,value:unknown){
+        await publishSettlement(tx,path,key,value);
         const target=targetOf(key,value);
         if(!target)return;
         const raw=await tx.getEntry(path,list+JSON.stringify(target));

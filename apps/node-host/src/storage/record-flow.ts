@@ -7,7 +7,7 @@ const prefixes=[
     ['decision-index/','decision'],['record-conversation:','links'],['conversation-index/','inbox'],
     ['management-current/','current'],['management-operation-scopes:','owners'],['management-operation-scope:','scope'],
     ['management-integrated:','merged'],['review-cleanup:','cleanup'],['automatic-delivery:','delivery'],
-    ['review-settings:','review'],['review-job:','jobs'],['record-attention','attention'],['item/','item'],
+    ['review-operations:','review'],['review-operation:','jobs'],['review-settled/','settled'],['record-attention','attention'],['item/','item'],
     ['record-runs:','runs'],['verification','verify'],['record-','record'],['recurrence','repeat']
 ];
 type Flow={start:number;events:string[];skipped:number};

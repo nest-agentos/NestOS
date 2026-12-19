@@ -1,12 +1,13 @@
+import {jobsSettled} from '../kanban/review-settlement-index';
 import {managementOwner} from '../kanban/task-owner';
 import {waivedManagementDelivery} from './kanban-management-completion';
 import {sha256HexSync} from '@nestos/common';
 import type {KanbanService} from '@nestos/kanban/contracts';
 import type {KanbanAutomationJournal} from '@nestos/kanban/integration';
-import {jobKey,reviewKey} from '@nestos/kanban/integration';
+import {reviewKey} from '@nestos/kanban/integration';
 import {workProjectId} from '../kanban/task-projects';
 import {requireValue} from '../kanban/validation';
-import type {ReviewJob,ReviewOperationScope,ReviewSettings} from '@nestos/kanban-development';
+import type {ReviewOperationScope,ReviewSettings} from '@nestos/kanban-development';
 
 export interface ManagementContribution {itemId:string;title:string;dispatchId?:string;worktreeId?:string}
 export interface ManagementScope extends ReviewOperationScope {
@@ -64,11 +65,11 @@ export async function managementScopes(options:{service:KanbanService;journal:Re
         current.push({schema:1,id,boardId:board.id,ownerId:owner.id,projectId,label:await options.projectLabel(projectId),contributors:pending,...(completed?{completed:true}:{})});
     }
     const previous=await savedManagementScopes(options.journal,board.id,owner.id);
-    const historical=await supersededManagementScopes(options.journal,previous);
+    const historical=await supersededManagementScopes(options.journal,previous,!!inputs);
     return [...previous.filter(scope=>!historical.has(scope.id)&&!current.some(row=>row.id===scope.id)),...current];
 }
 /** Keep failed attempts accessible by ID without treating integrated sources as outstanding work. */
-export async function supersededManagementScopes(journal:Reader,scopes:ManagementScope[]):Promise<Set<string>> {
+export async function supersededManagementScopes(journal:Reader,scopes:ManagementScope[],indexed=false):Promise<Set<string>> {
     const integrated=new Map(scopes.filter(scope=>scope.stage&&scope.stage!=='prepared').map(scope=>[scope.id,scope]));
     const superseded=new Set<string>();
     if(!integrated.size)return superseded;
@@ -81,14 +82,13 @@ export async function supersededManagementScopes(journal:Reader,scopes:Managemen
                 &&replacement.boardId===scope.boardId&&replacement.ownerId===scope.ownerId
                 &&replacement.contributors.some(source=>source.itemId===row.itemId&&source.dispatchId===row.dispatchId);
         });
-        if(replaced&&await settledScopeJobs(journal,scope))superseded.add(scope.id);
+        if(replaced&&await settledScopeJobs(journal,scope,indexed))superseded.add(scope.id);
     }
     return superseded;
 }
-async function settledScopeJobs(journal:Reader,scope:ManagementScope):Promise<boolean> {
+async function settledScopeJobs(journal:Reader,scope:ManagementScope,indexed:boolean):Promise<boolean> {
     const settings=await journal.get<ReviewSettings>(reviewKey(scope.boardId,scope.ownerId,scope.id));
-    const jobs=await journal.getMany<ReviewJob>((settings?.jobs??[]).map(jobKey));
-    return jobs.every(job=>job?.phase==='settled');
+    return jobsSettled(journal,settings?.jobs??[],indexed);
 }
 export async function savedManagementScopes(journal:Reader,board:string,item:string):Promise<ManagementScope[]> {
     const ids=await journal.get<string[]>(managementScopesKey(board,item))??[];
