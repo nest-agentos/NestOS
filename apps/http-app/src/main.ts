@@ -6,19 +6,20 @@ import {pageRefresh, parseWorkspaceHash} from '@nestos/app-shell/startup';
 import {readPageStartup} from '@nestos/app-transport/http/startup';
 import {installStartupNavigation} from './client/startup-navigation';
 import {preloadBrowserEditor} from 'nestos-web/preload';
-import {createBrowserAppBus} from './client/browser-appbus';
 
 const startup = createStartupStatus(), stopStartupNavigation = installStartupNavigation();
 performance.mark('nestos:entry');
 const route = parseWorkspaceHash(location.hash, 'start');
-if (isDirectPage(route.slug)) startDirectPage(route);
+if (isDirectPage(route.slug)) void startDirectPage(route).catch(failure);
 else startWorkbench();
 
-function startDirectPage(route: {slug: string; resource?: string}) {
+async function startDirectPage(route: {slug: string; resource?: string}) {
     let user: string | undefined;
     const fetcher = authenticatedStartupFetch(id => {user = id;}, authenticatedUserHint());
     const abort = new AbortController();
     window.addEventListener('pagehide', event => {if (!event.persisted) abort.abort();}, {signal: abort.signal});
+    const {createBrowserAppBus} = await import('./client/browser-appbus');
+    if (abort.signal.aborted) return;
     const appBus = createBrowserAppBus(fetcher, abort.signal);
     abort.signal.addEventListener('abort', () => {void appBus.bus.close();}, {once: true});
     const request = pageRefresh(route, false).content.read!;

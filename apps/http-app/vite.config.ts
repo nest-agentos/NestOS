@@ -32,16 +32,16 @@ export default defineConfig({
         } },
     }, firstPaintStyles(), preloadShell({
         defaultSlug: 'start',
-        fallback: ['/client/hosted-application.ts'],
+        fallback: ['/client/browser-appbus.ts', '/client/hosted-application.ts'],
         nativeConversation: [entry('@nestos/llm-ui-adapter/conversation'), entry('@nestos/app-shell/projects'),
             '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
         projectDraft: [entry('@nestos/llm-ui-adapter/session-editor'), '/shell/drafts/ChatDraftEditor.ts', entry('@nestos/app-shell/projects'),
             '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
         workbenchRoot: [entry('@nestos/app-shell/projects')],
         routes: {
-            start: ['/client/direct-page.ts', entry('@nestos/app-shell/http-start'), entry('nestos-web/workspaces')],
-            emails: ['/client/direct-page.ts', entry('@nestos/app-shell/http-mail')],
-            kanban: ['/client/hosted-application.ts', entry('@nestos/app-shell/kanban')],
+            start: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-start'), entry('nestos-web/workspaces')],
+            emails: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-mail')],
+            kanban: ['/client/browser-appbus.ts', '/client/hosted-application.ts', entry('@nestos/app-shell/kanban')],
         },
     }), httpBuildGraph()],
     resolve: {
@@ -52,7 +52,15 @@ export default defineConfig({
     // Keep cyclic CommonJS imports deterministic when cached transforms finish out of order.
     build: { target: 'esnext', emptyOutDir: false,
         // Coalesce small shared modules while retaining lazy entry points.
-        rollupOptions: {output: {experimentalMinChunkSize: 4 * 1024}},
+        rollupOptions: {treeshake: {moduleSideEffects: id => !id.includes('/node_modules/yaml/')}, output: {
+            experimentalMinChunkSize: 4 * 1024,
+            onlyExplicitManualChunks: true,
+            manualChunks(id) {
+                // Never merge the manifest parser into a small shared navigation module.
+                if (id.includes('/node_modules/yaml/')) return 'yaml';
+                if (id.endsWith('/common/src/i18n/zh-CN.ts')) return 'locale-zh';
+            },
+        }},
         commonjsOptions: {strictRequires: true} },
     optimizeDeps: { exclude: workspaceExcludes() },
 });

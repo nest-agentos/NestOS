@@ -8,7 +8,6 @@ import {acceptAuthenticatedUser, authenticatedUserHint, pinnedPageUser, remember
 import {ACCOUNT_MANAGEMENT_HEADER, USER_PERMISSIONS_HEADER} from '@nestos/app-contracts/user-permissions';
 import {cellsIdentities} from './user-permissions';
 import {initialView,useAppBusPageEvents} from './initial-view';
-import {createBrowserAppBus} from './browser-appbus';
 export type {ConnectionState} from './connection-status';
 
 let preparedVmmUser: string | undefined;
@@ -41,10 +40,14 @@ export function connectApplication(terminalUser?: string, demandEvents = false, 
         return response;
     };
     const clientId = randomUUID();
-    const applicationBus = createBrowserAppBus(fetcher, listeners.signal);
+    const busReady = import('./browser-appbus').then(({createBrowserAppBus}) => {
+        listeners.signal.throwIfAborted();
+        return createBrowserAppBus(fetcher, listeners.signal);
+    });
     const startup = terminalOnly ? undefined : route.initialRead;
     // The dedicated mail endpoint can read a thread without creating a hosted mail view.
-    const page = startup && !route.pageInView ? readPageStartup(applicationBus.bus, route.page, startup, listeners.signal) : undefined;
+    const page = startup && !route.pageInView ? busReady.then(({bus}) =>
+        readPageStartup(bus, route.page, startup, listeners.signal)) : undefined;
     void page?.catch(() => {});
     let live: ReturnType<typeof import('./live-connection').adoptConnection> | undefined;
     const preparing = Promise.resolve(identity).then(userId => {
@@ -57,7 +60,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false, 
             deferCatalogs: terminalOnly || route.deferCatalogs});
         tracing.bootstrap(prepared.packet); return prepared;
     });
-    const ready = Promise.all([preparing, import('./live-connection')]).then(([prepared, module]) => {
+    const ready = Promise.all([preparing, import('./live-connection'), busReady]).then(([prepared, module, applicationBus]) => {
         listeners.signal.throwIfAborted();
         live = module.adoptConnection(prepared, fetcher, applicationBus, status, listeners.signal, {
             compatibility: error => tracing.compatibility(error),
@@ -67,7 +70,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false, 
     }).then(async root => {
         const initialRead = page ? await page : root.initialRead;
         const modules = root.modules ?? root.initialRead?.modules;
-        const sources = modules && startupSources({...modules, ...initialRead?.modules}, applicationBus.bus, listeners.signal);
+        const sources = modules && startupSources({...modules, ...initialRead?.modules}, (await busReady).bus, listeners.signal);
         const report = root.backend.reportClientDiagnostic?.bind(root.backend);
         if (!terminalOnly) {
             if(report&&!deferEvents)tracing.setReporter(report);
@@ -93,7 +96,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false, 
     const prepareCatalogs = () => ready.then(root => root.deferredCatalogs ? live!.prepareCatalogs() : undefined);
     const close = () => closing ??= (async () => {
         listeners.abort(); status.close();
-        await Promise.allSettled([applicationBus.bus.close(), live ? live.close() : preparing.then(prepared => prepared.close(), () => {})]);
+        await Promise.allSettled([busReady.then(({bus}) => bus.close()), live ? live.close() : preparing.then(prepared => prepared.close(), () => {})]);
     })();
     // A page in the back/forward cache still owns its view and can resume the event stream.
     window.addEventListener('pagehide', event => {if (!event.persisted) void close();}, {signal: listeners.signal});

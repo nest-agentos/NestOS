@@ -53,7 +53,7 @@ function preloadSelectedRoute(routes, fallback, defaultSlug, native, root, draft
     const nativeDetail = workbench && isNativeAddress(slug, segments, resource);
     const sessionDetail = workbench && /^[\w-]+\/session\/[\w-]+$/.test(resource) && segments.length === 3;
     const projectDraft = slug === 'workbench' && /^[\w-]+\/draft$/.test(resource) && segments.length === 2;
-    const selected = sessionDetail ? [] : projectDraft ? draft : nativeDetail ? native : (workbench && resource === '/') ? root : Object.hasOwn(routes, slug) ? routes[slug] : fallback;
+    const selected = sessionDetail ? [] : projectDraft ? draft : nativeDetail ? native : (workbench && (!resource || resource === '/')) ? root : Object.hasOwn(routes, slug) ? routes[slug] : fallback;
     const links = document.createDocumentFragment();
     for (const [path, kind] of selected) {
         const link = document.createElement('link');

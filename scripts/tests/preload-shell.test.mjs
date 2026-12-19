@@ -77,7 +77,7 @@ test('preloads the conversation module only for existing native conversation lin
 });
 
 test('preloads the project workbench for an explicit root route without loading conversation code', () => {
-    for (const hash of ['#/workbench/%2F', '#/chat/%2F', '#/home/%2F']) {
+    for (const hash of ['#/workbench', '#/workbench/%2F', '#/chat/%2F', '#/home/%2F']) {
         const links = preloaded(hash).map(([href]) => href);
         assert.ok(links.includes('./workbench.js'));
         assert.equal(links.filter(href => href === './rpc.js').length, 1);

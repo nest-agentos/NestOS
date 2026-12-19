@@ -39,7 +39,8 @@ async function blockedClient() {
 
 it('sends authenticated bootstrap while the RPC module remains blocked', async () => {
     const fixture = await blockedClient();
-    await vi.waitFor(() => expect(fixture.kinds).toEqual(['identity','page','bootstrap']));
+    await vi.waitFor(() => expect(fixture.kinds.slice(1).sort()).toEqual(['bootstrap', 'page']));
+    expect(fixture.kinds[0]).toBe('identity');
     fixture.unblock(); expect(await fixture.connection.ready).toMatchObject({marker:'early', initialRead: {documents: {value: {theme: undefined}}}});
     expect(fixture.kinds.filter(kind => kind === 'bootstrap')).toHaveLength(1);
     expect(fixture.kinds.filter(kind => kind === 'events')).toHaveLength(1);
@@ -48,7 +49,9 @@ it('sends authenticated bootstrap while the RPC module remains blocked', async (
 it('releases a prepared view when loading is cancelled and never adopts it later', async () => {
     const fixture = await blockedClient();
     await vi.waitFor(() => expect(fixture.kinds).toContain('bootstrap'));
-    await fixture.connection.close(); expect(fixture.kinds).toEqual(['identity','page','bootstrap','close']);
+    await fixture.connection.close();
+    expect(fixture.kinds.filter(kind => kind !== 'page')).toEqual(['identity', 'bootstrap', 'close']);
+    expect(fixture.kinds.filter(kind => kind === 'page').length).toBeLessThanOrEqual(1);
     fixture.unblock(); await expect(fixture.connection.ready).rejects.toMatchObject({name:'AbortError'});
     expect(fixture.kinds).not.toContain('events');
 });
