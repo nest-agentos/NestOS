@@ -3,7 +3,17 @@ import type {SessionDirectoryView, SessionOpenView, WorkbenchView} from './sessi
 import type {ApplicationViewEvent} from './open-view';
 import type {ConversationOpenTrace} from '../core/WorkspaceController';
 
+export interface ProjectDraftConfiguration {
+    projectId: string;
+    projects: {id: string; label: string}[];
+    targets: import('@nestos/llm-session/contracts').RootTargetCatalog;
+    allowed: string[];
+    profiles: {executorId: string; id: string; kind: string; supportsModels: boolean; attachmentKinds?: Array<'text' | 'image'>}[];
+    models?: {executorId: string; catalog: import('@nestos/cells-driver').HarnessModelCatalog};
+}
+
 export interface ProjectDraftOpening {
+    configuration?: ProjectDraftConfiguration;
     project: ProjectFolder;
     folder: string;
     composer: ProjectDraftComposer;

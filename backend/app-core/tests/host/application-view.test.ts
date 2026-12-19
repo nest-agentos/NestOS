@@ -53,6 +53,8 @@ it('returns the requested project and draft together without binding a Session',
         const opened = await view.backend.openView({resourceId: route, documents: [], workbench: {initialNavigation: false}});
         expect(opened.conversationWorkbench?.resourceId).toBe(route);
         const draft = opened.conversationWorkbench?.draft;
+        expect(draft?.configuration).toMatchObject({projectId: project.project.id, targets: {entries: expect.any(Array)}, profiles: []});
+        expect(draft?.configuration?.projects.some(entry => entry.id === project.project.id)).toBe(true);
         expect(draft).toMatchObject({project, folder: project.path + '/@sessions', composer: {id: expect.any(String)}});
         expect(read).toHaveBeenCalledOnce();
         expect(open).toHaveBeenCalledOnce();

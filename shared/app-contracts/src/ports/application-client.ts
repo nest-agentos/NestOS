@@ -92,6 +92,7 @@ export interface ApplicationBackend {
     openSessionView(sessionId: string): Promise<SessionOpenView>;
     openManagementSession(request: import('./session').ManagementSessionOpenRequest): Promise<import('./session').OpenedManagementSession>;
     readSessionExecution: import('./session').ReadSessionExecution;
+    readProjectDraftConfiguration?(projectId: string, executorId?: string): Promise<import('./conversation-workbench').ProjectDraftConfiguration>;
     openProjectDraft?(path: string): Promise<ProjectDraftOpening>;
     readAgentProjectScopes(ids: string[]): Promise<Record<string, import('./agent-project-scope').AgentProjectScope>>;
     saveAgentProjectScope(id: string, scope: import('./agent-project-scope').AgentProjectScope): Promise<void>;

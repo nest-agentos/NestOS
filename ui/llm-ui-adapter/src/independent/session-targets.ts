@@ -15,6 +15,7 @@ export class SessionCallTargets {
         this.snapshot = {...this.snapshot, autoSelectFirst};
         if (initial) this.apply(initial);
     }
+    install(catalog: RootTargetCatalog): void {if (!this.closed) this.apply(catalog);}
     getSnapshot(): CallTargetCatalog {return this.snapshot;}
     refresh(): Promise<void> {
         if (this.closed) return Promise.resolve();

@@ -47,6 +47,7 @@ import { conversationBranches } from '@nestos/cells-driver';
 import { prepareWorkbenchView } from './workbench-view';
 import { openSessionView } from './session-view';
 import { openProjectDraft } from './project-draft-opening';
+import {readProjectDraftConfiguration} from './project-draft-configuration';
 import { observeConnections } from './connection-observation';
 import { listPinnedWindows, readUiDocuments, setPinnedWindow, writeUiDocuments } from './ui-documents';
 import {changeDiscussionGroup, discussionGroups} from '../rooms/discussion-groups';
@@ -190,7 +191,8 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         openManagementSession: request => managementViews.open(request),
         readSessionExecution: async id => {await canReadSession(id); return readSessionExecution(kernel.kernel, id);},
         openSessionView: async id => scope.own(await openSessionView(services, id)),
-        openProjectDraft: path => openProjectDraft(projects, path),
+        openProjectDraft: path => openProjectDraft(projects, path, services),
+        readProjectDraftConfiguration: (id, executor) => readProjectDraftConfiguration(services, id, executor),
         readAgentProjectScopes: ids => agentProjectScopes(vfs, projects).read(ids),
         saveAgentProjectScope: (id, value) => {
             if (options.configurationReadonly) throw new FSError('EACCES', 'Configuration is read-only');

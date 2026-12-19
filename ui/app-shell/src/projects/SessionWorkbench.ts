@@ -80,6 +80,7 @@ import { WORKSPACE_PATH, projectRelativePath, reportRemoteFailure } from '@nesto
 import { createProjectDraftControls } from './project-draft-editor';
 import {pickProjectHarness, rememberHarness} from './project-harness-picker';
 import {remoteDraftCatalog} from './remote-draft-catalog';
+import {bindDraftConfiguration} from './draft-configuration';
 import {restoreRemoteTabTitles} from './remote-tab-titles';
 import type { SessionOpenView, WorkbenchChatControls, ProjectFolder, ProjectNavigationView, SessionDirectoryView, WorkbenchRefreshView } from '@nestos/app-contracts/services';
 import type { ConversationManifest } from '@nestos/llm-session/contracts';
@@ -4338,10 +4339,14 @@ export class SessionWorkbench implements WorkspaceController {
             }}, presentation: {titleChanged: title => {
                 this.tabs.title(draftId, title.trim() || t('project.createSession'));
             }}});
+            const remoteAgents = opening?.remoteAgents ?? this.remoteAgentControls(folder, project);
+            if (!opening?.remoteAgents && this.backend.readProjectDraftConfiguration)
+                bindDraftConfiguration(draftOptions, project, this.projects, remoteAgents, opened?.configuration,
+                    executor => this.backend.readProjectDraftConfiguration!(project.project.id, executor));
             const editor = await this.factory(mount, { signal: load.signal, hostContext: {...this.hostContext!, toggleSidebar: () => this.toggleSidebar()},
                 mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
                 mountCompactNavigation: (container, label) => this.tabs.mountCompactNavigation(container, project.displayName ?? project.name, () => this.toggleSidebar(), label), sessionDraft: draftOptions,
-                saveProjectAttachment: this.projectAttachmentWriter(project), filterExecutors: ids => this.filterProjectAgents(project.project.id, ids), remoteAgents: opening?.remoteAgents ?? this.remoteAgentControls(folder, project) });
+                saveProjectAttachment: this.projectAttachmentWriter(project), filterExecutors: ids => this.filterProjectAgents(project.project.id, ids), remoteAgents });
             try { load.check(); } catch (error) { await editor.destroy(); mount.remove(); throw error; }
             this.editor = receiver = editor; this.active = draftId; this.editor.focus?.();
             tab.conversationId = composer.id; tab.panel.dataset.conversationId = composer.id;

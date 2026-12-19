@@ -229,6 +229,21 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
         const generation = ++this.configurationGeneration;
         const remote = this.config.sessionDraft?.executorScope === 'remote';
         const configuration = this.controls.configuration?.getConfigurationSnapshot();
+        const read = this.config.sessionDraft?.readConfiguration;
+        if (read) {
+            const prepared = await read(this.remoteExecutor ?? this.store.draft?.selection?.executorId);
+            const remotes = remote && this.config.remoteAgents ? {...this.config.remoteAgents, list: async () => prepared.profiles} : undefined;
+            const [executors, connections] = await Promise.all([
+                buildExecutorOptions(this.service, remotes, configuration, async ids => ids.filter(id => prepared.allowed.includes(id))),
+                remote ? [] : buildConnectionOptions(this.service, configuration)]);
+            this.check();
+            if (generation !== this.configurationGeneration || this.transferred) return;
+            this.targets?.install(prepared.targets);
+            this.executors = executors; this.connections = connections;
+            if (prepared.models) this.nativeModels.set(prepared.models.executorId, prepared.models.catalog);
+            this.refreshModels();
+            return;
+        }
         const [executors, connections] = await Promise.all([remote ? this.config.sessionDraft?.promptHarness
             ? buildExecutorOptions(this.service, this.config.remoteAgents, configuration, this.config.filterExecutors) : this.config.remoteAgents?.list() ?? [] : buildExecutorOptions(this.service, undefined, configuration, this.config.filterExecutors),
             remote ? [] : buildConnectionOptions(this.service, configuration), this.targets?.refresh()]);
@@ -466,7 +481,7 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
         if (!this.canRefreshDraft(revision)) return;
         this.rebuilding = true;
         try {
-            this.config.sessionDraft = next; this.store = store; this.remoteExecutor = undefined;
+            next.readConfiguration ??= current?.readConfiguration; this.config.sessionDraft = next; this.store = store; this.remoteExecutor = undefined;
             this.source = new ChatProjection(next.id ?? this.source.conversationId, error => this.report(error)); this.publish();
             await this.view.replaceBinding(this.viewOptions(), {draft: store.draft});
         } finally {this.rebuilding = false;}

@@ -28,6 +28,12 @@ export interface SessionDraftControls<TSubmission = unknown> {
     readonly executorScope?: 'local' | 'remote';
     /** Supports NestOS prompt targets on a separately selected native harness. */
     readonly promptHarness?: boolean;
+    readConfiguration?(executorId?: string): Promise<{
+        allowed: string[];
+        targets: import('@nestos/llm-session/contracts').RootTargetCatalog;
+        profiles: Awaited<ReturnType<import('./ConversationControls').RemoteAgentControls['list']>>;
+        models?: {executorId: string; catalog: import('./ConversationControls').ConversationModelCatalog};
+    }>;
     readonly scope?: {
         id: string; label: string;
         choices(): Promise<Array<{id: string; label: string; disabled?: boolean}>>;
