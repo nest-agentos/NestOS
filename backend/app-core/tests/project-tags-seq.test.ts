@@ -88,3 +88,21 @@ it('writes schema v3 inverted by-tag index, supports OR byTags lookup, paged fil
         expect(await current.byTags(['gamma', 'beta'])).toEqual([]);
     } finally {await manager.dispose();}
 });
+
+it('migrates tag navigation and keeps new readers in sync with mutations', async () => {
+    const {manager} = await createVFS({rootBackend: new MemoryBackend()});
+    try {
+        const fs = await manager.openFileSystem('/');
+        const store = new SeqProjectTagStore(fs), path = '/var/lib/projects/p1/tags.seq';
+        await store.mutate({projectId:'p1',op:'set',entry:{kind:'session',key:'session:s',title:'S',path:'/s',tags:['First']}});
+        await fs.meta.seq!.deleteEntry(path,'navigation/1');
+        await store.migrateNavigation(['p1','empty']);
+        const readers = await store.navigationReaders(['p1','empty']);
+        expect(await readers.get('empty')!.catalog()).toEqual({tags:[],hasFiles:false});
+        expect(await readers.get('p1')!.tags(['session:s'])).toEqual(new Map([['session:s',['First']]]));
+        await store.mutate({projectId:'p1',op:'rename',from:'First',to:'Next'});
+        const current = (await store.navigationReaders(['p1'])).get('p1')!;
+        expect(await current.catalog()).toEqual({tags:['Next'],hasFiles:false});
+        expect(await current.tags(['session:s'])).toEqual(new Map([['session:s',['Next']]]));
+    } finally {await manager.dispose();}
+});

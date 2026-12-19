@@ -1,3 +1,4 @@
+import {SeqProjectTagStore} from './tags/store';
 import {chooseSystemPath} from './system-path-opening';
 import {CellsProjectDraftStore} from './drafts/cells-store';
 import {navigationFolders, ProjectFolderIndex, RETIRED_PROJECT_PREFIX} from './navigation-folders';
@@ -258,9 +259,10 @@ export class ProjectService {
         this.legacyRecovery = work;
         return work.finally(() => { if (this.legacyRecovery === work) this.legacyRecovery = undefined; });
     }
-    async initializeSources(): Promise<void> {
+    async initializeSources(migrateTags = false): Promise<void> {
         await this.recoverLegacyDirectories();
         const storedProjects = await this.projectRepository.list();
+        if (migrateTags) await new SeqProjectTagStore(this.root).migrateNavigation(storedProjects.map(project => project.id));
         let folders = await this.repository.listFolders();
         for (const stored of storedProjects) {
             const cached = folders.find(folder => folder.project?.id === stored.id);

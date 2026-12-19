@@ -43,12 +43,15 @@ async function localSessions(ctx: Context, projectId: string, folder: string) {
         ctx.signal.throwIfAborted();
         const page = await sessionRepository.listSummaryPage(folder, {cursor, limit: pageSize, rootsOnly: ctx.recentOverview, includeParentTitles: false});
         ctx.scanned += page.items.length;
+        const ids = page.items.filter(item => item.archivedAt === undefined && !isRoomExecutionSession(item.id)
+            && !(ctx.recentOverview && item.parentSessionId)).map(item => item.id);
+        const activities = ids.length ? await kernel.kernel.sessionActivityPage?.(ids).catch(() => undefined) : undefined;
         const rows = await mapConcurrent(page.items, 4, async item => {
             if (ctx.recentOverview && item.parentSessionId) return;
             if (item.archivedAt !== undefined || isRoomExecutionSession(item.id)) return;
             ctx.signal.throwIfAborted();
             try {
-                const activity = await read(item.id).catch(error => {
+                const activity = activities?.get(item.id) ?? await read(item.id).catch(error => {
                     if (ctx.recentOverview && ['ENOENT', 'SESSION_NOT_FOUND'].includes(error?.code)) return undefined;
                     throw error;
                 });

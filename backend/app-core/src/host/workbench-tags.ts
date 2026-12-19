@@ -72,21 +72,31 @@ async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectS
         ? allowed.filter(project => input.selection.projectIds.has(project.project.id)) : allowed;
     const groups = projectSessionGroups(folders, allowed.map(project => project.path));
     const store = new SeqProjectTagStore(fs), legacy = readLegacy(documents[RESOURCE_TAGS_DOCUMENT]);
-    const roots = await firstRootWindow(input, scoped.flatMap(project => groups.get(project.path) ?? []), operationId);
+    const targets = query.cursor ? scoped : allowed;
+    const [roots,readers] = await Promise.all([
+        firstRootWindow(input, scoped.flatMap(project => groups.get(project.path) ?? []), operationId),
+        store.navigationReaders(targets.map(project => project.project.id)).catch(error => {
+            log.warn('workbench.tags.page', {operationId, stage: 'tag-index', result: 'fallback', code: failure('', error).code});
+            return undefined;
+        }),
+    ]);
     const selected = new Set(scoped.map(project => project.project.id));
-    await mapConcurrent(query.cursor ? scoped : allowed, 4, async project => {
-        projects.push(await loadProject(project, groups.get(project.path) ?? [], store, {...input, legacy, roots}, selected.has(project.project.id)));
+    await mapConcurrent(targets, 4, async project => {
+        projects.push(await loadProject(project, groups.get(project.path) ?? [], store, {...input, legacy, roots, readers}, selected.has(project.project.id)));
     });
     return {allowed, legacy, projectCount: scoped.length};
 }
 
-function presentRows(nodes: Candidate[], services: LocalApplicationServices, failures: Failure[], expandedSessionKey?: string): Promise<WorkbenchTagRow[]> {
+async function presentRows(nodes: Candidate[], services: LocalApplicationServices, failures: Failure[], expandedSessionKey?: string): Promise<WorkbenchTagRow[]> {
+    const ids = nodes.flatMap(node => node.sessionId && !node.phase ? [node.sessionId] : []);
+    const activities = ids.length ? await services.kernel.kernel.sessionActivityPage?.(ids).catch(() => undefined) : undefined;
     return mapConcurrent(nodes, 8, async node => {
         const {sessionId} = node, row = publicRow(node);
         // Only project an already authorized page row. A hint never causes a lookup or a deeper traversal.
         if (sessionId && row.key === expandedSessionKey && node.children?.length) row.children = node.children.map(publicRow);
         if (!row.phase && sessionId) {
-            try {row.phase = await localPhase(services, sessionId);}
+            const activity = activities?.get(sessionId);
+            try {row.phase = activity ? phaseFromLocalActivity(activity) : await localPhase(services, sessionId);}
             catch (error) {
                 const detail = failure(row.projectId, error);
                 if (!failures.some(item => item.projectId === detail.projectId && item.code === detail.code)) failures.push(detail);
@@ -215,6 +225,7 @@ interface Context {
     boundary?: OrderKey;
     readRooms: ReadRooms;
     roots?: Map<string, SessionSummary[]>;
+    readers?: Map<string, TagReader>;
     legacy: LegacyTags;
 }
 
@@ -239,7 +250,7 @@ async function firstRootWindow(context: Omit<Context, 'legacy'>, folders: string
 async function loadProject(project: ProjectFolder, groups: string[], store: SeqProjectTagStore, context: Context, selected: boolean): Promise<ProjectSources> {
     const result: ProjectSources = {project, sources: [], failures: []};
     try {
-        const reader = await store.reader(project.project.id);
+        const reader = context.readers?.get(project.project.id) ?? await store.reader(project.project.id);
         if (!context.query.cursor) result.catalog = await reader.catalog().catch(error => {
             result.failures.push(failure(project.project.id, error));
             return undefined;

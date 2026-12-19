@@ -453,7 +453,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
         const initializeProjects = startup.task('projects.initialize', async () => {
             await Promise.all([repositoryReady, directoryReady]);
             await traceBoot('projects.remoteReferences', async () => remoteConnections?.reconcileReferences());
-            await traceBoot('projects.sources', () => projects.initializeSources());
+            await traceBoot('projects.sources', () => projects.initializeSources(!options.configurationReadonly));
             await traceBoot('projects.init', () => projects.ensureStartup(options.defaultSessionDirectory));
             await traceBoot('projects.root', () => projects.ensureManagementProject());
         });
@@ -597,6 +597,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             skillToolHandlerFactory: options.kernelPlatform?.skillToolHandlerFactory,
             beforeRecover: async runtime => {
                 harnessKernel = runtime;
+                if (!options.configurationReadonly) await traceBoot('kernel.activitySummary', () => runtime.kernel.migrateActivityIndex());
                 if (!options.configurationReadonly) await runtime.kernel.use({
                     id: 'managed-agent-lifecycle', version: '1', install() {},
                     onSessionClosed: id => managedAgents.endSession(id),

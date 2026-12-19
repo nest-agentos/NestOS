@@ -14,6 +14,8 @@ const TAG_PREFIX = 'tag/';
 const BY_TAG_PREFIX = 'by-tag/';
 const FILE_PREFIX = 'file/';
 const VERSION_KEY = 'version';
+const NAVIGATION = 'navigation/1';
+type TagNavigation = {tags:string[]; hasFiles:boolean; labels?:[string,string[]][]};
 
 const resourceKey = (key: string) => RESOURCE_PREFIX + encodeURIComponent(key);
 const tagKey = (tag: string) => TAG_PREFIX + encodeURIComponent(tag.toLowerCase());
@@ -101,11 +103,48 @@ export class SeqProjectTagStore {
         return mapConcurrent(projectIds, 4, id => this.read(id));
     }
 
+    private async headers(ids: string[]) {
+        const paths = ids.map(id => this.path(id));
+        const values = await this.fs.meta.seq!.getEntriesMany(paths.flatMap(fileIdOrPath =>
+            [VERSION_KEY, NAVIGATION].map(key => ({fileIdOrPath, key}))));
+        return paths.map((path,i) => ({path, id:ids[i]!, version:values[i*2], raw:values[i*2+1]}));
+    }
+
+    async migrateNavigation(ids: string[]) {
+        for (const {path,version,raw} of await this.headers(ids)) {
+            if (version !== SCHEMA_VERSION || raw) continue;
+            await this.fs.meta.seq!.transaction!(async tx => {
+                if (!await tx.getEntry(path,NAVIGATION)) await writeNavigation(tx,path,await readResources(tx,path));
+            });
+        }
+    }
+
+    async navigationReaders(ids: string[]) {
+        const readers = new Map<string, ProjectTagReader>();
+        for (const {path,id,version,raw} of await this.headers(ids)) {
+            if (version === null && raw === null) readers.set(id,emptyReader());
+            if (version !== SCHEMA_VERSION || !raw) continue;
+            const {tags,hasFiles,labels} = JSON.parse(raw) as TagNavigation;
+            const reader = this.liveReader(path);
+            const index = labels && new Map(labels);
+            readers.set(id, {...reader, catalog: async () => ({tags,hasFiles}),
+                files: hasFiles ? reader.files : emptyReader().files,
+                tags: !index ? reader.tags : async keys => new Map(keys.flatMap(key =>
+                    index.has(key) ? [[key,index.get(key)!] as const] : []))});
+        }
+        return readers;
+    }
+
     async reader(projectId: string): Promise<ProjectTagReader> {
         const path = this.path(projectId), seq = this.fs.meta.seq!;
         if (!await this.fs.driver.exists(path)) return emptyReader();
         const version = await seq.getEntry(path, VERSION_KEY);
         if (version !== SCHEMA_VERSION) throw new FSError('EIO', 'Unsupported project tag schema');
+        return this.liveReader(path);
+    }
+
+    private liveReader(path:string):ProjectTagReader {
+        const seq = this.fs.meta.seq!;
         return {
             tags: async keys => new Map((await readResourceKeys(seq, path, keys)).map(entry => [entry.key, entry.tags])),
             byTags: tags => this.readAt(path, tx => readByTags(tx, path, tags)),
@@ -132,7 +171,9 @@ export class SeqProjectTagStore {
             const previous = targetKeys.length ? await readResourceKeys(tx, path, targetKeys) : [];
             const next = applyMutation(previous, mutation, now);
             await updateResources(tx, path, previous, next);
-            return readResources(tx, path);
+            const entries = await readResources(tx,path);
+            await writeNavigation(tx,path,entries);
+            return entries;
         });
         return {projectId: mutation.projectId, entries: nextEntries};
     }
@@ -275,4 +316,13 @@ function emptyReader(): ProjectTagReader {
         catalog: async () => ({tags: [], hasFiles: false}),
         files: async () => ({entries: []}),
     };
+}
+
+async function writeNavigation(tx:ISeqFileTransaction, path:string, entries:ProjectTaggedEntry[]) {
+    const navigation:TagNavigation = await readCatalog(tx,path);
+    if (entries.length <= 64) {
+        const labels = entries.filter(entry => !isFile(entry)).map(({key,tags}):[string,string[]] => [key,tags]);
+        if (JSON.stringify(labels).length <= 8192) navigation.labels = labels;
+    }
+    await tx.setEntry(path,NAVIGATION,JSON.stringify(navigation));
 }
