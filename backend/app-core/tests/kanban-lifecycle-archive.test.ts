@@ -102,3 +102,18 @@ it('archives a dedicated review child only after its exact persisted operation s
     clock.mockReturnValue(now+60_000);await archive(job);await archiveTemporaryReviewSession(options)(job);
     expect(f.archiveSession).toHaveBeenCalledExactlyOnceWith('build-child','review-session-archive:build');
 });
+
+it('keeps cancellation retries live without rebuilding the task index',async()=>{
+    const {manager}=await createVFS({rootBackend:new MemoryBackend()});
+    closes.push(()=>manager.dispose());
+    const fs=await manager.openFileSystem('/'),journal=new KanbanAutomationJournal(fs,kanbanJournalOptions);
+    await journal.open();
+    const version=()=>fs.meta.seq!.getEntry(journal.indexPath,'list-read-version/1');
+    const before=await version(),key='record-control:["board","record"]';
+    await journal.update(key,()=>({action:'cancel',finalizeRetryAt:100}));
+    await journal.update(key,()=>({action:'cancel',finalizeRetryAt:200}));
+    expect(await version()).toBe(before);
+    expect(await journal.get(key)).toMatchObject({finalizeRetryAt:200});
+    await journal.updateMany([{key,change:()=>({settled:true})},{key:'record-attention-dismissal:test',change:()=>true}]);
+    expect(await version()).not.toBe(before);
+});
