@@ -1156,6 +1156,7 @@ export const zhCN = {
     "initialFiles.preserved": "已保留现有文件",
     "initialFiles.failed": "恢复失败",
     "twin.title": "数字分身",
+    "twin.documentAnalysis": "数字分析",
 
     'project.conversations': '全部会话',
     'project.moreConversations': '更多会话',

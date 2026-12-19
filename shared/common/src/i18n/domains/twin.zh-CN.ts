@@ -177,7 +177,6 @@ export const twinZhCN = {
     "twin.analysisEmpty": "暂无分析结果",
     "twin.analysisEmptyHelp": "加入后会在后台分析，提取的画像、任务等信息将显示在这里。",
     "twin.analysisActivity": "扫描记录",
-    "twin.documentAnalysis": "数字分析",
     "twin.addAndScan": "加入 / 更新类型并立即扫描",
     "twin.removeSelection": "移除分身",
     "twin.selectionHelp": "首次加入立即后台扫描，以后每 30 分钟更新。移除会停止扫描并清除该来源提取的知识与证据，保留原始内容。全局忽略与暂停仍然生效。",

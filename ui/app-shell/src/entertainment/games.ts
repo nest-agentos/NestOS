@@ -1,5 +1,5 @@
 import type {ICommandBus} from '@nestos/llm-session/contracts';
-import {ACTION_ICONS, CHAT_ICONS, TOOLBOX_ICONS, createModuleLogger, getLocale, randomUUID, t} from '@nestos/common';
+import {ACTION_ICONS, CHAT_ICONS, TOOLBOX_ICONS, createModuleLogger, ensureLocaleDomain, getLocale, randomUUID, t} from '@nestos/common';
 import {GAME_PLUGIN_API_VERSION, GamePluginRegistry} from '@nestos/entertainment-ui';
 import type {ApplicationBackend} from '@nestos/app-contracts/services';
 import type {VirtualView} from '../browser/editor-connector';
@@ -18,6 +18,7 @@ function gameRegistry(commands?: ICommandBus) {
         async load() {
             const [module, {sessionReferenceCandidates, sessionReferenceExcerpt}] = await Promise.all([
                 import('@nestos/cchess'), import('@nestos/llm-ui-adapter/independent'), import('@nestos/cchess/style.css'),
+                ensureLocaleDomain('room'),
             ]);
             const scope = {navigation: 'projects'};
             return module.createXiangqiGame(input => ({

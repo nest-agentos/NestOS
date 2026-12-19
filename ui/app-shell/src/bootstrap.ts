@@ -60,7 +60,6 @@ import { MenuItem } from '@nestos/ui-common-adapter';
 import { EditorFactory, MOBILE_NAVIGATION_QUERY } from '@nestos/ui-common-adapter';
 import { Workbench } from './core/Workbench';
 import { setupMobileWorkspaceView } from './navigation/mobile-workspace-view';
-import {entertainmentGames, isGameResource} from './entertainment/games';
 import { installMobileViewport } from './navigation/mobile-viewport';
 import { installMobileShellState } from './navigation/mobile-shell-state';
 
@@ -590,7 +589,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             uiState.port(elementId), windowState.port(elementId),
         ]);
         const games = wsConfig.slug === 'entertainment'
-            ? entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services,
+            ? (await import('./entertainment/games')).entertainmentGames(backend, wsConfig.slug, resourceId => handleNavigationRequest({target: wsConfig.slug, resourceId}), services,
                 () => navigationRevision === 1 && startupWorkspace === wsConfig ? options.initialRead : undefined)
             : undefined;
         const manager = new Workbench({
@@ -710,7 +709,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const routeResource = resourceId && (manager?.resourceRoute?.(resourceId) ?? resourceId);
         const projectId = slug === 'workbench' && resourceId
             ? manager?.projectIdForResource?.(resourceId) ?? workbenchSessionProject(location.hash, resourceId) : undefined;
-        const hash = slug === 'entertainment' && routeResource && isGameResource(routeResource)
+        const hash = slug === 'entertainment' && routeResource && /^games\/[a-z0-9-]+$/.test(routeResource)
             ? `#/${slug}/${routeResource}` : workspaceHash(slug, routeResource, projectId);
         const view = mobileView ?? (mode === 'replace' && visibleWorkspaceId === wsId
             ? document.getElementById(wsId)?.querySelector<HTMLElement>('.mm-layout')?.dataset.mobileView : resourceId ? 'detail' : 'list');

@@ -12,7 +12,6 @@ import {bindSessionDocuments, sessionDocumentRoute} from './session-document';
 import {resolveSystemPath, systemLineOffset} from './system-path';
 import type {KanbanDecisionSourceSession} from '@nestos/kanban/contracts';
 import type {SessionSubmission} from '@nestos/llm-flow/contracts';
-import {createAgentScopeEditor} from './agent-scope-editor';
 import {projectRemountFields,remountFailure} from './project-remount-fields';
 import {conversationLifetime} from './conversation-lifetime';
 import {beginNavigationTiming} from '../navigation/navigation-timing';
@@ -22,28 +21,21 @@ import {archiveRemoteSelection, canArchiveRemoteSessions, canRemoveRemoteSession
 import {archivedSessionMenu, nativeBatchTargets, sessionSelectionBarActions} from './archived-session-actions';
 import {fileUploadButton,uploadMenuItems} from '@nestos/vfs-ui';
 import {projectFileSource, type ConversationOpenTrace, type WorkspaceOpenOptions} from '@nestos/app-contracts';
-import {showProjectSettings} from './project-settings';
-import {showDiagnostics} from '../diagnostics/dialog';
-import {diagnosticReasonText} from '@nestos/app-settings';
 import {withAssistantShortcut} from '../navigation/assistant-actions';
 import {projectAssistantShortcut} from './project-assistant-shortcut';
 import {navigateWorkspaceBack} from '../navigation/page-history';
 import { SessionTaskView } from './SessionTaskView';
 import { AgentDrawer } from './agent-drawer';
 import { ResourceTagStore, resourceTagKey } from './resource-tags';
-import { openBulkResourceTagEditor, openResourceTagEditor } from './tag-editor-dialog';
 import { TagDrawer, type TagProjectAction } from './TagDrawer';
 import type {ApplicationEventFact, PreparedConversation, ProjectDraftOpening, ProjectDraftPromotion} from '@nestos/app-contracts/services';
 import { AgentProjectPreferences } from './agent-project-preferences';
-import { mountAgentProjectSettings } from './agent-project-settings';
 import { lazyResource } from '../lifecycle/lazy-resource';
-import { RemoteAgentDetailsEditor } from '../toolbox/RemoteAgentDetailsEditor';
 import { ViewRefresh } from '../lifecycle/view-refresh';
 import {createRecoverableFileEditor} from '../browser/file-recovery';
 import { harnessObservation, remoteSessionSources } from '@nestos/app-contracts';
 import { projectTwinTarget, twinSourceMenu } from '../digital-twin/source-menu';
 import {directorySnapshot} from '../browser/directory-snapshot';
-import { showHarnessControl } from '../harness/control';
 import { RemoteSessionStatusView } from './remote-session-status';
 import { projectIconMenu } from './project-menu-icons';
 import { sessionCreationReason } from './session-creation-policy';
@@ -54,7 +46,6 @@ import {projectNavigationPreview} from './navigation-preview';
 import { ProjectSearchPanel } from './project-search-panel';
 import { NavigationFilters } from '../workbench/navigation-filters';
 import { createProjectDirectorySearch } from './project-directory-search';
-import { showRemoteSessionFamily } from './remote-session-family';
 import { mountNativeSessionActions, nativeSessionMenu } from './remote-session-management';
 import type { ProjectSearchMatch } from '@nestos/app-contracts/services';
 import type { ApplicationBackend } from '@nestos/app-contracts/services';
@@ -93,7 +84,6 @@ import { fileContentFormat } from '../browser/file-format';
 import { ViewLoad, ViewLoadCancelled, LatestViewLoad } from '../lifecycle/view-load';
 import { SubscriptionScope } from '../lifecycle/subscription-scope';
 import { archiveTarget } from './archive-targets';
-import { chooseArchive, downloadArchive } from '../files/archive-transfer';
 import { SessionFamilyActions, sessionDisplayPath } from './SessionFamilyActions';
 import {bindDirectoryPaste} from './directory-paste';
 import {directoryUpload, pickUploadFiles, uploadBatch, withUploadButton} from '../files/upload';
@@ -101,9 +91,7 @@ import { buildRenamedFilename, createModuleLogger, formatDefaultFileTitle, rando
 import { type SessionSkillControls } from '@nestos/tools/contracts';
 import { ProjectNavigation, type ProjectFileView, type ProjectNavigationOptions } from './ProjectNavigation';
 import { remapProjectPath } from './project-paths';
-import { showNameDialog, showProjectDialog } from '../files/project-dialog';
-import {diagnosticAccessForProject,showProjectDiagnosticSettings} from './project-diagnostic-settings';
-import { showMountDialog } from '../files/mount-dialog';
+import {diagnosticAccessForProject} from './project-diagnostic-settings';
 import { localizeMountError } from '../files/localize-mount-error';
 
 import type {IEditor, EditorHostContext, ContextMenuConfig, MenuItem} from '@nestos/ui-common-adapter';
@@ -118,9 +106,7 @@ import {workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 import { parentBrowserPath, remoteSessionPath, browserTargetFolder, folderBrowserPath, folderPathFromBrowserPath, parseSessionRoute, resolveBrowserTarget, sessionRoute, type WorkspaceController } from '@nestos/app-contracts';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH, SUPERADMIN_SESSIONS_FOLDER} from '@nestos/app-contracts/superadmin';
 import type {ManagementPanels} from '../superadmin/workbench-panels';
-import {setManagementArchive} from '../superadmin/archive';
 import {BlackboardVisits} from './blackboard-visits';
-import {attachSessionPanels} from '../superadmin/session-panels';
 import type { ProjectService, DirectoryMountPort, SessionFilesPort } from '@nestos/app-contracts/services';
 import type { SessionLifecycleService, ProjectSessions } from '@nestos/app-contracts/services';
 
@@ -779,8 +765,8 @@ export class SessionWorkbench implements WorkspaceController {
                             ...twin, ...this.nativeSessionActions(item.id, target, item.metadata.title, item.metadata.custom.nativeManagement),
                             ...defaults.filter(entry => 'id' in entry && ['export', 'favorite'].includes(entry.id)),
                             {id: 'native-export', label: t('harness.export'), onClick: () => { void this.exportSessionItem({path: item.id, type: 'file'})
-                                .then(result => { if (result && !this.closed) downloadArchive(result.content, result.name); }).catch(error => this.report(error)); }},
-                            {id: 'native-family', label: t('harness.family'), onClick: () => { void showRemoteSessionFamily(this.backend.conversationBranches, target, this.dialogs.signal, path => this.openResource(path)).catch(error => this.report(error)); }},
+                                .then(async result => { if (result && !this.closed) (await import('../files/archive-transfer')).downloadArchive(result.content, result.name); }).catch(error => this.report(error)); }},
+                            {id: 'native-family', label: t('harness.family'), onClick: () => { void import('./remote-session-family').then(({showRemoteSessionFamily}) => showRemoteSessionFamily(this.backend.conversationBranches, target, this.dialogs.signal, path => this.openResource(path))).catch(error => this.report(error)); }},
                             ...(typeof parent === 'string' && parent ? [{id: 'native-parent', label: t('harness.parent'), onClick: () => { void this.openResource(remoteSessionPath(target.folder, target.profileId, parent)).catch(error => this.report(error)); }}] : []),
                         ] : [];
                     }
@@ -961,13 +947,13 @@ export class SessionWorkbench implements WorkspaceController {
             id: 'bulk-edit-tags',
             label: t('workbench.tags.bulkAction'),
             onClick: () => {
-                void openBulkResourceTagEditor({
+                void import('./tag-editor-dialog').then(({openBulkResourceTagEditor}) => openBulkResourceTagEditor({
                     store: this.resourceTags,
                     resourceKeys: keys,
                     metas,
                     systemTags: [...systemTags],
                     onError: error => this.report(error),
-                }).catch(error => this.report(error));
+                })).catch(error => this.report(error));
             },
         }];
     }
@@ -980,7 +966,7 @@ export class SessionWorkbench implements WorkspaceController {
             id: 'edit-tags',
             label: t('workbench.tags.edit'),
             onClick: () => {
-                void openResourceTagEditor({
+                void import('./tag-editor-dialog').then(({openResourceTagEditor}) => openResourceTagEditor({
                     store: this.resourceTags,
                     resourceKey: ref.key,
                     resourceTitle: item.metadata.title,
@@ -991,7 +977,7 @@ export class SessionWorkbench implements WorkspaceController {
                     },
                     systemTags: projectName ? [`#${projectName}`] : undefined,
                     onError: error => this.report(error),
-                }).catch(error => this.report(error));
+                })).catch(error => this.report(error));
             },
         }];
     }
@@ -1112,7 +1098,8 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
 
-    private showProjectStatus(projectId: string, container?: HTMLElement, signal = this.dialogs.signal): Promise<void> {
+    private async showProjectStatus(projectId: string, container?: HTMLElement, signal = this.dialogs.signal): Promise<void> {
+        const {showDiagnostics} = await import('../diagnostics/dialog');
         return showDiagnostics({diagnostics: this.backend.diagnostics, remote: this.projects?.remoteMounts,
             projectId, container, title: t('diagnostics.projectStatus'), signal, refreshBinding: () => this.refreshProjectBinding(projectId), remount: () => this.remountProjectDialog(projectId),
             configureConnection: async id => {await this.hostContext?.navigate({target: 'toolbox', resourceId: id?'/cells/'+encodeURIComponent(id):'/cells/manage'});}});
@@ -1122,7 +1109,7 @@ export class SessionWorkbench implements WorkspaceController {
         const mount=remote?.list(id).find(mount => mount.at==='/');
         if (!mount?.connectionId || !remote?.connections().find(connection => connection.id === mount.connectionId)?.projects) return [];
         return [{id:'project-harness',label:t('harness.openProject'),onClick:async () => {
-            const project=await this.projects!.get(id);
+            const [{showHarnessControl}, project] = await Promise.all([import('../harness/control'), this.projects!.get(id)]);
             await showHarnessControl(await remote.projectHarness(id),project.displayName ?? project.name,this.dialogs.signal);
         }}];
     }
@@ -1157,7 +1144,7 @@ export class SessionWorkbench implements WorkspaceController {
             }}]:[]),
             {id:'project-settings',label:t('project.settings'),onClick:() => this.projectSettingsDialog(id)},
             ...(diagnosticAccess?[{id:'project-diagnostic-access',label:t('project.diagnosticAccess.title'),onClick:() =>
-                showProjectDiagnosticSettings(diagnosticAccess,id,this.dialogs.signal)}]:[]),
+                void import('./project-diagnostic-settings').then(({showProjectDiagnosticSettings}) => showProjectDiagnosticSettings(diagnosticAccess,id,this.dialogs.signal)).catch(error => this.report(error))}] : []),
             { id: 'enter-project', label: t('project.enter'), onClick: () => this.openResource(item.id) },
             {id:'refresh-project',label:t('project.refresh'),onClick:()=>this.refresh()},
             ...(remote && this.openProjectDecisions ? [{id: 'project-decisions', label: t('kanban.projectDecisions'),
@@ -1190,7 +1177,7 @@ export class SessionWorkbench implements WorkspaceController {
     private async unmountProjectDialog(id: string): Promise<void> {
         const project = await this.projects!.get(id), note = document.createElement('p');
         note.textContent = t('remote.unmountEffect', {name: project.name});
-        await showNameDialog(t('remote.unmountProject'), '', this.dialogs.signal, async () => {
+        await (await import('../files/project-dialog')).showNameDialog(t('remote.unmountProject'), '', this.dialogs.signal, async () => {
             const selected = this.projectNavigation?.currentProject()?.project.id === id;
             await this.projects!.remoteMounts!.assertUnmountable(id); await this.closeProjectTabs(project.path);
             await this.backend.unmountProject(id);
@@ -1207,6 +1194,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (active === prefix || active?.startsWith(prefix + '/')) await this.openResource(active);
     }
     private async projectSettingsDialog(id: string): Promise<void> {
+        const {showProjectSettings} = await import('./project-settings');
         await showProjectSettings(this.projects!,id,this.dialogs.signal,async (from,to) => {
             await this.refreshProjectAfterRename(from.path, to.path, to.name);
         },async project => {
@@ -1222,7 +1210,7 @@ export class SessionWorkbench implements WorkspaceController {
         const project = await this.projects!.get(id), remote = this.projects!.remoteMounts!;
         const root = remote.list(id).find(mount => mount.at === '/')!;
         const fields=await projectRemountFields(remote,id,root,this.dialogs.signal);
-        await showNameDialog(t('remote.remountAs'), '', this.dialogs.signal, async () => {
+        await (await import('../files/project-dialog')).showNameDialog(t('remote.remountAs'), '', this.dialogs.signal, async () => {
             const active = this.active, prefix = folderBrowserPath(project.path);
             const directory=fields.directory(),options={signal:this.dialogs.signal,timeoutMs:10000};
             await remote.assertUnmountable(id); await this.closeProjectTabs(project.path);
@@ -1247,7 +1235,7 @@ export class SessionWorkbench implements WorkspaceController {
     private async unmountDirectoryDialog(projectId:string,mountId:string):Promise<void> {
         const project=await this.projects!.get(projectId),remote=this.projects!.remoteMounts!;
         const note=document.createElement('p');note.textContent=t('cells.unmountDirectoryConfirm');
-        await showNameDialog(t('cells.unmountDirectory'),'',this.dialogs.signal,async()=>{
+        await (await import('../files/project-dialog')).showNameDialog(t('cells.unmountDirectory'),'',this.dialogs.signal,async()=>{
             const mount=remote.list(projectId).find(item=>item.mountId===mountId);
             if(!mount||mount.at==='/'||mount.serverProjectId)throw new Error('MOUNT_ACTION_UNAVAILABLE');
             const active=this.active,prefix=folderBrowserPath(project.path);
@@ -1259,7 +1247,7 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async renameProjectDialog(id: string): Promise<void> {
         const project = await this.projects!.get(id);
-        await showNameDialog(t('action.rename'), t('project.name'), this.dialogs.signal, async name => {
+        await (await import('../files/project-dialog')).showNameDialog(t('action.rename'), t('project.name'), this.dialogs.signal, async name => {
             if (/[\\/]/.test(name) || name === '.' || name === '..') throw new Error(t('project.error.name'));
             const next = `${project.parentPath ?? ''}/${name}`;
             await this.projects!.renameProject(project.path, next);
@@ -1589,7 +1577,7 @@ export class SessionWorkbench implements WorkspaceController {
         const panel = document.createElement('div'); panel.className = 'mm-placeholder'; panel.setAttribute('role', 'alert');
         const reason = document.createElement('p');
         reason.textContent = [error ? describeErrorReason(localizeMountError(error)) : t('remote.projectOffline'), failure?.code,
-            failure?.reason && diagnosticReasonText(failure.reason)].filter(Boolean).join(' · ');
+            failure?.reason && (await import('@nestos/app-settings')).diagnosticReasonText(failure.reason)].filter(Boolean).join(' · ');
         const diagnostics = document.createElement('button'); diagnostics.type = 'button'; diagnostics.textContent = t('diagnostics.projectStatus');
         diagnostics.onclick = () => {void this.showProjectStatus(projectId).catch(error => this.report(error));};
         const retry = document.createElement('button'); retry.type = 'button'; retry.textContent = t('diagnostics.check');
@@ -1913,6 +1901,8 @@ export class SessionWorkbench implements WorkspaceController {
                             await this.localEditorOptions(prepared!, context, assets!, branch, options.initialInputState, load.signal)));
                         load.check();
                         const tab = this.tabs.get(tabId)!;
+                        const {attachSessionPanels} = await load.read(() => import('../superadmin/session-panels'));
+                        load.check();
                         previewCleanup = attachSessionPanels(tab.panel, {
                             visits: this.boardVisits,
                             sessionId: target.sessionId, branch: branch ?? manifest.currentBranch ?? 'main',
@@ -2176,7 +2166,7 @@ export class SessionWorkbench implements WorkspaceController {
         }
     }
     private async manageMounts(sessionId: string): Promise<void> {
-        if (this.directoryMounts && await showMountDialog(this.directoryMounts, this.files, sessionId, 'mount', this.dialogs.signal)) await this.reloadAfterMount(sessionId);
+        if (this.directoryMounts && await (await import('../files/mount-dialog')).showMountDialog(this.directoryMounts, this.files, sessionId, 'mount', this.dialogs.signal)) await this.reloadAfterMount(sessionId);
     }
     private showBinary(mount: HTMLElement, path: string, bytes: ArrayBuffer): () => void {
         const extension = path.split('.').pop()?.toLowerCase() ?? '';
@@ -2514,7 +2504,7 @@ export class SessionWorkbench implements WorkspaceController {
         const operationId = randomUUID();
         let createdPath: string | undefined;
         const nameInput = document.createElement('input');
-        await showNameDialog(t(type === 'file' ? 'project.createFile' : 'project.createFolder'), t('project.newFileName'), this.dialogs.signal, async name => {
+        await (await import('../files/project-dialog')).showNameDialog(t(type === 'file' ? 'project.createFile' : 'project.createFolder'), t('project.newFileName'), this.dialogs.signal, async name => {
             const run = (stage: string, action: () => Promise<unknown>) => this.runEntryStage(operationId, stage, !!createdPath, action);
             if (!createdPath) await run('create', async () => {
                 const driver = this.navigationFiles!.driver;
@@ -2584,11 +2574,11 @@ export class SessionWorkbench implements WorkspaceController {
     private async exportSelection(context: VFSToolbarContext): Promise<void> {
         if (!context.selectedIds.length) throw new Error(t('vfs.toolbar.selectExport'));
         const archive = await (await this.backend.archiveExporter()).export(await Promise.all(context.selectedIds.map(path => archiveTarget(path, this.projects!))));
-        if (!this.closed) downloadArchive(JSON.stringify(archive, null, 2));
+        if (!this.closed) (await import('../files/archive-transfer')).downloadArchive(JSON.stringify(archive, null, 2));
     }
     private async importSelection(context: VFSToolbarContext): Promise<void> {
         const path = context.selectedIds[0] ?? context.parentPath ?? context.activeId ?? '/';
-        const file = await chooseArchive(this.dialogs.signal);
+        const file = await (await import('../files/archive-transfer')).chooseArchive(this.dialogs.signal);
         if (!file || this.closed) return;
         const content = await file.text();
         if (this.closed) return;
@@ -2995,7 +2985,7 @@ export class SessionWorkbench implements WorkspaceController {
         detail.textContent = t('project.archivedDeletionConfirm');
         const operationId = randomUUID();
         let accepted = false;
-        await showNameDialog(t('harness.delete'), '', this.dialogs.signal, async () => {
+        await (await import('../files/project-dialog')).showNameDialog(t('harness.delete'), '', this.dialogs.signal, async () => {
             if (!accepted) {
                 await this.backend.requestArchivedNativeDeletion!(nativeBatchTargets(remote), operationId);
                 accepted = true;
@@ -3221,7 +3211,7 @@ export class SessionWorkbench implements WorkspaceController {
         const folder = folderPathFromBrowserPath(path);
         const current = folder ? await this.projects!.forFolder(folder) : undefined;
         const parent = current ? current.parentPath : folder;
-        await showProjectDialog(this.projects!, parent, this.dialogs.signal, async () => {
+        await (await import('../files/project-dialog')).showProjectDialog(this.projects!, parent, this.dialogs.signal, async () => {
             await this.sidebarUI?.refresh(); await this.projectNavigation?.refresh();
         }, this.ownCellsProjects);
     }
@@ -3774,7 +3764,7 @@ export class SessionWorkbench implements WorkspaceController {
                 if (name && name !== title) await this.changeManagementSession('rename', id, () => options.port.renameSession(id, name));
             }},
             {id: 'archive', label: t('superadmin.session.archive'), onClick: () => this.changeManagementSession('archive', id,
-                operationId => setManagementArchive(options.port, id, true, operationId))},
+                async operationId => (await import('../superadmin/archive')).setManagementArchive(options.port, id, true, operationId))},
             {id: 'delete', label: t('project.deleteSessionTree'), onClick: async () => {
                 await this.confirmRemoveSessions([folderBrowserPath((await this.getSessionManifest(id)).folder) + '/' + id]);
             }},
@@ -3878,7 +3868,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (target.kind !== 'session') return false;
         if (this.inRoot(entry.path)) {
             return Boolean(this.management?.canOperate && await this.commitManagementSessionChange('archive', target.sessionId,
-                operationId => setManagementArchive(this.management!.port, target.sessionId, archived, operationId)));
+                async operationId => (await import('../superadmin/archive')).setManagementArchive(this.management!.port, target.sessionId, archived, operationId)));
         }
         if (!sessions.archive) return false;
         await sessions.archive(target.sessionId, archived);
@@ -3948,6 +3938,7 @@ export class SessionWorkbench implements WorkspaceController {
     private async createAgentSettingsEditor(agentId: string, mount: HTMLElement, signal: AbortSignal): Promise<IEditor> {
         if (!this.agentOptions || !this.projects) throw new Error(t('toolbox.unavailable'));
         const projects = this.projects;
+        const [{mountAgentProjectSettings}] = await Promise.all([import('./agent-project-settings')]);
         const mountSettings: NonNullable<EditorOptions['mountSettings']> = element => mountAgentProjectSettings(element, agentId, projects,
             this.agentProjects, projectId => this.showAgentSessions(agentId, projectId), project => {
                 if (!agentId.startsWith('remote:')) return true;
@@ -3955,7 +3946,7 @@ export class SessionWorkbench implements WorkspaceController {
                 return !!projects.remoteMounts?.list(project.project.id).some(item => item.at === '/' && item.connectionId === connection);
             }, !agentId.startsWith('remote:'));
         if (agentId.startsWith('remote:')) {
-            const view = await this.agentCatalog.get();
+            const [{RemoteAgentDetailsEditor}, view] = await Promise.all([import('../toolbox/RemoteAgentDetailsEditor'), this.agentCatalog.get()]);
             const editor = new RemoteAgentDetailsEditor(mount, view.inventory, {target: {kind: 'file', path: '/@remote/' + encodeURIComponent(agentId) + '.agent'},
                 signal, hostContext: this.hostContext, mountSettings}, projects);
             await editor.init(mount); return editor;
@@ -3963,6 +3954,7 @@ export class SessionWorkbench implements WorkspaceController {
         const definition = await this.agentOptions.read(agentId);
         if (!definition) throw new Error(t('toolbox.unavailable'));
         this.tabs.title('@agent/' + encodeURIComponent(agentId), definition.name);
+        const {createAgentScopeEditor} = await import('./agent-scope-editor');
         return createAgentScopeEditor(mount, agentId, this.backend, projects, (container, mountSettings) => this.agentOptions!.createEditor(container, {target: {kind: 'entity', entityType: 'agent', id: agentId}, signal,
             initialContent: JSON.stringify(definition), title: definition.name, hostContext: this.hostContext, mountSettings,
             mountTitleBar: (container, parts) => this.tabs.mountTitleBar(container, parts, () => this.toggleSidebar()),
@@ -4144,7 +4136,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (!this.directoryMounts) return;
         const id = prepared.manifest.id;
         return {workspaceReadOnly: prepared.workspaceReadOnly,
-            configureWorkspace: async mode => {if (await showMountDialog(this.directoryMounts!, this.files, id, mode, this.dialogs.signal)) await this.reloadAfterMount(id);},
+            configureWorkspace: async mode => {if (await (await import('../files/mount-dialog')).showMountDialog(this.directoryMounts!, this.files, id, mode, this.dialogs.signal)) await this.reloadAfterMount(id);},
             addDirectory: async (directory, access) => {
                 if (!directory) {await this.manageMounts(id); return '挂载管理已关闭';}
                 try {const result = await this.directoryMounts!.addDirectory(id, directory, access); await this.reloadAfterMount(id); return result;}
@@ -4152,7 +4144,7 @@ export class SessionWorkbench implements WorkspaceController {
             }, setHome: async directory => {
                 try {
                     if (directory) {const result = await this.directoryMounts!.setHome(directory); await this.reloadAfterMount(id); return result;}
-                    if (await showMountDialog(this.directoryMounts!, this.files, id, 'home', this.dialogs.signal)) await this.reloadAfterMount(id);
+                    if (await (await import('../files/mount-dialog')).showMountDialog(this.directoryMounts!, this.files, id, 'home', this.dialogs.signal)) await this.reloadAfterMount(id);
                     return '默认目录设置已关闭';
                 } catch (error) {throw localizeMountError(error);}
             }};
@@ -4236,7 +4228,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (!project) throw new Error(t('project.selectForSession'));
         const composer = await this.projects!.drafts.open(project.project.id, project.path);
         const note = document.createElement('p'); note.textContent = t('project.resetDraftEffect');
-        await showNameDialog(t('project.resetDraft'), '', this.dialogs.signal, async () => {
+        await (await import('../files/project-dialog')).showNameDialog(t('project.resetDraft'), '', this.dialogs.signal, async () => {
             const current = await this.projects!.drafts.open(project.project.id, project.path);
             if (current.id !== composer.id) throw new Error(t('project.resetDraftChanged'));
             await current.clear();

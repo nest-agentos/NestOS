@@ -1144,6 +1144,7 @@ export const en: Partial<LocaleStrings> = {
     "initialFiles.preserved": "Existing file preserved",
     "initialFiles.failed": "Restore failed",
     "twin.title": "Digital twin",
+    "twin.documentAnalysis": "Twin analysis",
 
     'project.conversations': 'All conversations',
     'project.moreConversations': 'More conversations',

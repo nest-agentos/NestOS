@@ -177,7 +177,6 @@ export const twinEn = {
     "twin.analysisEmpty": "No analysis yet",
     "twin.analysisEmptyHelp": "Add this source to analyze it in the background. Extracted profiles, tasks and other information will appear here.",
     "twin.analysisActivity": "Scan activity",
-    "twin.documentAnalysis": "Twin analysis",
     "twin.addAndScan": "Add / update type and scan now",
     "twin.removeSelection": "Remove from twin",
     "twin.selectionHelp": "Adding starts a background scan immediately, then every 30 minutes. Removing stops scans and erases extracted knowledge and evidence, preserving the original. Global ignores and pause still apply.",

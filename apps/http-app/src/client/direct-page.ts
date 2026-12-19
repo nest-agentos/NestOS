@@ -15,7 +15,7 @@ export function openDirectPage(route: Page, result: Promise<StartupReadResult>, 
     const actions = pageActions(verifiedUser, signal);
     let unmount: (() => Promise<void>) | undefined;
     signal.addEventListener('abort', () => {void Promise.allSettled([unmount?.(), actions.close()]);}, {once: true});
-    const ready = Promise.all([result, stylesReady(), loadPage(route, appBusMailClient(appBus), preloadThread)]).then(async ([startup, , mount]) => {
+    const ready = Promise.all([result, stylesReady(), loadPage(route, () => appBusMailClient(appBus), preloadThread)]).then(async ([startup, , mount]) => {
         signal.throwIfAborted();
         const close = await mount({startup, adminAudit: verifiedUser() === 'admin', events, documents: appBusUiDocuments(appBus), actions: actions.get, navigate,
             readAssistant: startupSources(startup.modules ?? {}, appBus, signal).assistant,
@@ -29,12 +29,13 @@ export function openDirectPage(route: Page, result: Promise<StartupReadResult>, 
 
 type Options = Parameters<typeof import('@nestos/app-shell/http-start').mountHttpStart>[0];
 
-async function loadPage(route: Page, client: ReturnType<typeof appBusMailClient>, preloadThread: boolean) {
+async function loadPage(route: Page, createMail: () => ReturnType<typeof appBusMailClient>, preloadThread: boolean) {
     if (route.slug === 'emails') {
         const [{mountHttpMail, preloadMailThreadReader}] = await Promise.all([
             import('@nestos/app-shell/http-mail'),
             import('@nestos/common').then(m => m.ensureLocaleDomain('mail')),
         ]);
+        const client = createMail();
         if (preloadThread) void preloadMailThreadReader().catch(() => {});
         return (options: Options) => mountHttpMail({...options, client, onContentSelection: selectionHandler(options.actions)}, route.resource);
     }
