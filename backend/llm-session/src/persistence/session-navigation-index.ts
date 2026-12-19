@@ -1,4 +1,4 @@
-import {markPresent,clearIfEmpty} from './navigation-directory';
+import {invalidateDirectory,markPresent,clearIfEmpty} from './navigation-directory';
 import {FSError, type ISeqFileReadTransaction, type ISeqFileTransaction} from '@nestos/vfs-core';
 import type {SeqKeyPage, SeqKeyQuery} from '@nestos/vfs-core/seq';
 import type { SessionSummary } from './types';
@@ -119,11 +119,12 @@ export async function indexSessionSummary(tx: ISeqFileTransaction, session: Sess
         await tx.deleteEntry(NAVIGATION_PATH, previous);
         await clearIfEmpty(tx,previous);
     }
-    if (previous !== key) await markPresent(tx,key);
+    if (previous !== key || before?.navigationHidden) await markPresent(tx,key);
     await tx.setEntry(NAVIGATION_PATH, key, serializeSessionSummary(session));
     await tx.setEntry(NAVIGATION_PATH, location, key);
     await indexRecent(tx, session, before);
     await indexParent(tx, session.id, session);
+    await invalidateDirectory(tx);
     if (await tx.getEntry(NAVIGATION_PATH, NAVIGATION_VERSION) !== NAVIGATION_SCHEMA) {
         const revision = Number(await tx.getEntry(NAVIGATION_PATH, NAVIGATION_REVISION) ?? 0);
         await tx.setEntry(NAVIGATION_PATH, NAVIGATION_REVISION, String(revision + 1));
@@ -143,6 +144,7 @@ export async function removeSessionSummary(tx: ISeqFileTransaction, id: string):
     for (const key of recent) await tx.deleteEntry(NAVIGATION_PATH, key);
     await tx.deleteEntry(NAVIGATION_PATH, recentLocation);
     await indexParent(tx, id);
+    await invalidateDirectory(tx);
     if (await tx.getEntry(NAVIGATION_PATH, NAVIGATION_VERSION) !== NAVIGATION_SCHEMA) {
         const revision = Number(await tx.getEntry(NAVIGATION_PATH, NAVIGATION_REVISION) ?? 0);
         await tx.setEntry(NAVIGATION_PATH, NAVIGATION_REVISION, String(revision + 1));

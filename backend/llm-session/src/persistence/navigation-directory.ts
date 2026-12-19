@@ -1,11 +1,16 @@
+import {ulid} from './ulid';
 import {FSError, type IFileSystem, type ISeqFileTransaction} from '@nestos/vfs-core';
-import type {SessionFolder} from './types';
+import type {SessionFolder,SessionSummary} from './types';
 
 const path='/var/lib/sessions/folders.seq';
 const key='directory-presence/1';
 export const deleting='deleting/';
 type Presence={prefixes:string[]};
-type Directory={folders:SessionFolder[]; present?:Set<string>};
+export const directoryVersion='directory-version/1';
+export function invalidateDirectory(tx:ISeqFileTransaction) {
+    return tx.setEntry(path,directoryVersion,ulid());
+}
+type Directory={version:string;folders:SessionFolder[]; present?:Set<string>};
 type Context={getStore():object|undefined;run<T>(token:object,read:()=>Promise<T>):Promise<T>};
 
 function directoryPrefix(entry:string) {
@@ -61,12 +66,23 @@ export class NavigationDirectory {
         const scope=token && this.scopes.get(token);
         if (scope) return scope.read??=this.load();
     }
+    // Cache only storage rows. The caller still authorizes every returned candidate.
+    private readonly pages=new Map<string,{version:string;rows:SessionSummary[]}>();
+    lookup(id:string,version:string) {
+        const entry=this.pages.get(id);
+        if (entry?.version===version) return structuredClone(entry.rows);
+    }
+    remember(id:string,version:string,rows:SessionSummary[]) {
+        if (rows.length>128) return;
+        if (this.pages.size>=16) this.pages.delete(this.pages.keys().next().value!);
+        this.pages.set(id,{version,rows:structuredClone(rows)});
+    }
     private async load():Promise<Directory> {
-        const rows=await this.fs.meta.seq!.getEntries(path,['folders',key]);
+        const rows=await this.fs.meta.seq!.getEntries(path,['folders',key,directoryVersion]);
         const folders=JSON.parse(rows.folders??'[]');
         if (!Array.isArray(folders)) throw new FSError('EIO','Invalid Session folder record');
         const raw=rows[key];
         const presence:Presence|undefined=raw ? JSON.parse(raw) : undefined;
-        return {folders,present:presence && new Set(presence.prefixes)};
+        return {folders,version:rows[directoryVersion]??'',present:presence && new Set(presence.prefixes)};
     }
 }

@@ -1,4 +1,4 @@
-import {markPresent,clearIfEmpty,deleting} from './navigation-directory';
+import {invalidateDirectory,markPresent,clearIfEmpty,deleting} from './navigation-directory';
 import { indexSessionSummary, removeSessionSummary, sessionDeletionKey } from './session-navigation-index';
 import { FSError, type IFileSystem, type ISeqFileTransaction } from '@nestos/vfs-core';
 import type { ConversationManifest, SessionFolder } from './types';
@@ -112,6 +112,7 @@ export class SessionRelations {
             return {row: {id, operationId: existing.operationId}, changed: false};
         }
         const intent: DeletionIntent = existing ? {...existing, operationId, folder} : {id, operationId, folder, phase: 'requested'};
+        await invalidateDirectory(tx);
         await markPresent(tx,deleting);
         await tx.setEntry(RELATIONS_PATH, key, JSON.stringify(intent));
         await removeSessionSummary(tx, id);
@@ -136,6 +137,7 @@ export class SessionRelations {
             const children = sessions.filter(item => item.parentSessionId === id);
             await this.assertDeletionRelations(tx, parent, children);
             const intent: SessionDeletion = { id, parentSessionId: parent, children: children.map(item => item.id), operationId: current?.operationId, folder: session.folder ?? null };
+            await invalidateDirectory(tx);
             await markPresent(tx,deleting);
             await tx.setEntry(RELATIONS_PATH, key, JSON.stringify(intent));
             for (const child of children) await this.patch(tx, child.id, { parentSessionId: parent });
@@ -161,6 +163,7 @@ export class SessionRelations {
             const accepted = !!decodeDeletion(await tx.getEntry(RELATIONS_PATH, sessionDeletionKey(id)))?.operationId;
             await finalize?.(tx, id);
             await tx.deleteEntry(RELATIONS_PATH, sessionDeletionKey(id));
+            await invalidateDirectory(tx);
             await clearIfEmpty(tx,deleting);
             await removeSessionSummary(tx, id);
             await touchSessionRelations(tx);

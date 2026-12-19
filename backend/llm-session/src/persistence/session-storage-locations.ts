@@ -1,3 +1,4 @@
+import {invalidateDirectory} from './navigation-directory';
 import { FSError, transferFileSystemEntry, type IFileSystem, type ISeqFileTransaction } from '@nestos/vfs-core';
 import { relocateCentralSession } from './session-storage-relocation';
 import { sessionStorageRoot, storageIdentityConflict } from './session-storage-layout';
@@ -42,6 +43,7 @@ async function executeMove(fs: IFileSystem, from: string, to: string, trace: Ses
 }
 async function prepareMove(fs: IFileSystem, key: string, from: string, to: string, occupied: boolean): Promise<void> {
     await fs.meta.seq!.transaction!(async tx => {
+        await invalidateDirectory(tx);
         const pending = await tx.getEntry(MOVES, key);
         if (pending && JSON.parse(pending).to !== to) throw new FSError('EBUSY', 'Complete the pending storage move first');
         if (!pending && occupied) throw storageIdentityConflict(from.split('/').pop()!, from, to);
@@ -107,6 +109,7 @@ async function transferDirectory(fs: IFileSystem, from: string, to: string): Pro
 }
 async function commitMoveIndex(fs: IFileSystem, key: string, from: string, to: string): Promise<void> {
     await fs.meta.seq!.transaction!(async tx => {
+        await invalidateDirectory(tx);
         await tx.walkEntries(INDEX, async entry => {
             if (entry.value === from || entry.value.startsWith(from + '/')) {
                 await tx.setEntry(INDEX, entry.key, to + entry.value.slice(from.length));

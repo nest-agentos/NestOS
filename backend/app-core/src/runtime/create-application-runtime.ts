@@ -1,3 +1,4 @@
+import {warmWorkbenchNavigation} from './warm-workbench-navigation';
 import {handoffStore,invalidateLinkedBoards} from '../session/blackboard';
 import {sessionHandoffs,handoffTools,swarmTemplates} from '../kanban/handoff-tools';
 import {protectManagementRepository} from '../superadmin/session-access';
@@ -1195,6 +1196,11 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
             }
             if (errors.length) throw new AggregateError(errors, 'Application runtime cleanup failed');
         })();
+        if (options.kanbanReadContext && policy.workers === 'after-ready')
+            await startup.schedule('after-ready', 'navigation.warm', async () => {
+                await initializeProjects();
+                if (startup.active) await warmWorkbenchNavigation(projects,sessionRepository);
+            });
         await startup.schedule(policy.workers, 'runtime.workers', async () => {
             await initializeProjects();
             if (!startup.active) return;

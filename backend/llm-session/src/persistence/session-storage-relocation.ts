@@ -1,3 +1,4 @@
+import {invalidateDirectory} from './navigation-directory';
 import { copySessionAttachments } from './session-attachment-copy';
 import { FSError, type IFileSystem, type ISeqFileTransaction } from '@nestos/vfs-core';
 import type { SessionStorageTrace } from './session-storage-trace';
@@ -24,6 +25,7 @@ export async function relocateCentralSession(fs: IFileSystem, key: string, from:
         }
         await copyHistory(tx, from, to);
         await tx.setEntry(INDEX, `storage/${id}`, to);
+        await invalidateDirectory(tx);
         await tx.deleteEntry(INDEX, `moving/${id}`);
         for (const name of ['session', 'settings']) await tx.deleteEntry(`${from}/session.seq`, name);
         await tx.deleteEntry(`${to}/session.seq`, MARKER);

@@ -526,3 +526,19 @@ it('refreshes folder presence and pending deletion between navigation snapshots'
     await repository.requestSessionDeletion(id, 'remove-directory');
     expect((await read('/Work'))[1]).toMatchObject([{id}]);
 });
+
+it('invalidates a primed directory across repositories and isolates returned rows', async () => {
+    repository.setNavigationContext(new AsyncLocalStorage<object>());
+    const read = () => repository.withNavigationSnapshot(() => repository.listSummariesInFolder(null));
+    const id = await repository.createSession('Initial');
+    const writer = new SessionRepository(fs);
+    await writer.init();
+    try {
+        (await read())[0]!.title = 'Caller mutation';
+        expect((await read())[0]!.title).toBe('Initial');
+        await writer.updateManifest(id, {title: 'Changed'});
+        expect((await read())[0]!.title).toBe('Changed');
+        await writer.requestSessionDeletion(id, 'other-writer');
+        expect(await read()).toEqual([]);
+    } finally {await writer.dispose();}
+});

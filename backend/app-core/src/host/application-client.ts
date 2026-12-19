@@ -147,7 +147,7 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
             const read=()=>openView(services,backend,request,createWorkbench);
             const navigation=projects as {withNavigationSnapshot?<T>(read:()=>Promise<T>):Promise<T>} | undefined;
             try {
-                if (!request.workbench.initialSessionId && !request.resourceId && navigation?.withNavigationSnapshot)
+                if (!request.workbench.initialSessionId && (!request.resourceId || request.resourceId === '/') && navigation?.withNavigationSnapshot)
                     return await scope.own(await navigation.withNavigationSnapshot(read));
                 return await scope.own(await read());
             }
