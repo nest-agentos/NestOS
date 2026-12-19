@@ -1,3 +1,4 @@
+import {NavigationDirectory,preparePresence,deleting} from './navigation-directory';
 import {prepareRootWindow, readRootWindow} from './session-root-window';
 import {readBranchHistory} from './branch-history-reader';
 import {seqKeys} from '@nestos/vfs-core/seq';
@@ -56,6 +57,7 @@ export class SessionRepository implements ISessionRepository {
         await this.ensureFolderRecord();
         const navigationVersion = await this.fs.meta.seq!.getEntry(FOLDERS_PATH, NAVIGATION_VERSION);
         await this.ensureNavigationIndex(navigationVersion);
+        await preparePresence(this.fs);
         this.rootIndex = await prepareRootWindow(this.fs);
     }
     async dispose(): Promise<void> {
@@ -395,6 +397,8 @@ export class SessionRepository implements ISessionRepository {
     async listSummariesInFolder(folder: string | null): Promise<SessionSummary[]> {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
         const normalized = normalizeFolderPath(folder);
+        const snapshot=await this.directory?.current();
+        if (snapshot?.present && !snapshot.present.has(navigationPrefix(normalized))) return [];
         const seq = this.fs.meta.seq!;
         const read = async (tx:ISeqFileReadTransaction) => {
             const rows:SessionSummary[] = [];
@@ -427,6 +431,13 @@ export class SessionRepository implements ISessionRepository {
         const [moving, rows] = await Promise.all([this.pendingStorageSessionIds(),
             seq.readTransaction ? seq.readTransaction(read, FOLDERS_PATH) : seq.transaction!(read)]);
         return rows.filter(row => !moving.has(row.id)).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
+    }
+    private directory?:NavigationDirectory;
+    setNavigationContext(context:ConstructorParameters<typeof NavigationDirectory>[1]) {
+        this.directory=new NavigationDirectory(this.fs,context);
+    }
+    withNavigationSnapshot<T>(read:()=>Promise<T>) {
+        return this.directory?.run(read)??read();
     }
     private rootIndex = false;
     async listActiveRootWindow(folders: string[], limit: number, before?: number) {
@@ -640,9 +651,14 @@ export class SessionRepository implements ISessionRepository {
         if (!await this.fs.driver.exists(FOLDERS_PATH)) return false;
         return !!await this.fs.meta.seq!.getEntry(FOLDERS_PATH, sessionDeletionKey(id));
     }
-    pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string; folder?: string | null }>> { return this.relations.pending(); }
+    async pendingSessionDeletions(): Promise<Array<{ id: string; operationId?: string; failureCode?: string; folder?: string | null }>> {
+        const snapshot=await this.directory?.current();
+        if (snapshot?.present && !snapshot.present.has(deleting)) return [];
+        return this.relations.pending();
+    }
     async listFolders(): Promise<SessionFolder[]> {
-        return (await this.readFolders()).sort((a, b) => a.path.localeCompare(b.path));
+        const snapshot=await this.directory?.current();
+        return (snapshot ? structuredClone(snapshot.folders) : await this.readFolders()).sort((a, b) => a.path.localeCompare(b.path));
     }
     async createFolder(path: string, project?: SessionFolder['project']): Promise<SessionFolder> {
         const normalized = normalizeFolderPath(path);

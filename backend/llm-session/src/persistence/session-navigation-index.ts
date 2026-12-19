@@ -1,3 +1,4 @@
+import {markPresent,clearIfEmpty} from './navigation-directory';
 import {FSError, type ISeqFileReadTransaction, type ISeqFileTransaction} from '@nestos/vfs-core';
 import type {SeqKeyPage, SeqKeyQuery} from '@nestos/vfs-core/seq';
 import type { SessionSummary } from './types';
@@ -114,7 +115,11 @@ export async function indexSessionSummary(tx: ISeqFileTransaction, session: Sess
     const previous = before === undefined ? await tx.getEntry(NAVIGATION_PATH, location)
         : before ? navigationPrefix(before.folder ?? null) + before.id : null;
     const key = navigationPrefix(session.folder ?? null) + session.id;
-    if (previous && previous !== key) await tx.deleteEntry(NAVIGATION_PATH, previous);
+    if (previous && previous !== key) {
+        await tx.deleteEntry(NAVIGATION_PATH, previous);
+        await clearIfEmpty(tx,previous);
+    }
+    if (previous !== key) await markPresent(tx,key);
     await tx.setEntry(NAVIGATION_PATH, key, serializeSessionSummary(session));
     await tx.setEntry(NAVIGATION_PATH, location, key);
     await indexRecent(tx, session, before);
@@ -128,7 +133,10 @@ export async function indexSessionSummary(tx: ISeqFileTransaction, session: Sess
 export async function removeSessionSummary(tx: ISeqFileTransaction, id: string): Promise<void> {
     const location = `navigation-location/${id}`;
     const key = await tx.getEntry(NAVIGATION_PATH, location);
-    if (key) await tx.deleteEntry(NAVIGATION_PATH, key);
+    if (key) {
+        await tx.deleteEntry(NAVIGATION_PATH,key);
+        await clearIfEmpty(tx,key);
+    }
     await tx.deleteEntry(NAVIGATION_PATH, location);
     const recentLocation = `recent-location/${id}`;
     const recent: string[] = JSON.parse(await tx.getEntry(NAVIGATION_PATH, recentLocation) ?? '[]');

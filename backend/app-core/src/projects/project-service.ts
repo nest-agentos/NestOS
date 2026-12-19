@@ -198,6 +198,12 @@ export class ProjectService {
     async withNavigationSnapshot<T>(read:()=>Promise<T>):Promise<T>{
         const context=this.listReadContext;
         if(!context)return read();
+        const repository=this.repository as {withNavigationSnapshot?<R>(read:()=>Promise<R>):Promise<R>};
+        if (repository.withNavigationSnapshot) return repository.withNavigationSnapshot(async()=>{
+            const current=context.getStore();
+            try {return await read();}
+            finally {if (current) this.scopedFolders.delete(current);}
+        });
         const token={};
         try{return await context.run(token,read);}
         finally{this.scopedFolders.delete(token);}

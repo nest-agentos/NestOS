@@ -18,8 +18,8 @@ export async function readUiDocuments(vfs: IVFSManager, names: string[]): Promis
     const fs = await vfs.openFileSystem('/etc');
     return Object.fromEntries(await Promise.all(files.map(async ([name, file]) => {
         try {
-            const content = await fs.driver.readContent(`/ui/${file}`);
-            return [name, JSON.parse(typeof content === 'string' ? content : new TextDecoder().decode(content))];
+            const content = await fs.driver.readContent(`/ui/${file}`, {representation:'bytes', encoding:'utf-8'});
+            return [name, JSON.parse(content)];
         } catch { return [name, undefined]; }
     })));
 }
@@ -45,7 +45,7 @@ function queueWrite(vfs: IVFSManager, write: (fs: FileSystem) => Promise<void>):
 async function writeDocument(fs: FileSystem, file: string, content: string): Promise<void> {
     const path = `/ui/${file}`;
     if (await fs.driver.exists(path)) {
-        if (await fs.driver.readContent(path, {encoding: 'utf-8'}) !== content) await fs.driver.writeContent(path, content);
+        if (await fs.driver.readContent(path, {encoding: 'utf-8', representation: 'bytes'}) !== content) await fs.driver.writeContent(path, content);
     } else await fs.driver.createFile({name: file, parentPath: '/ui', content, recursive: true});
 }
 
@@ -61,8 +61,8 @@ function validWindow(value: unknown): value is PinnedWindow {
 
 async function readPins(fs: FileSystem): Promise<PinnedWindow[]> {
     try {
-        const content = await fs.driver.readContent(`/ui/${pinFile}`, {encoding: 'utf-8'});
-        const pins: unknown = JSON.parse(typeof content === 'string' ? content : new TextDecoder().decode(content));
+        const content = await fs.driver.readContent(`/ui/${pinFile}`, {encoding: 'utf-8', representation: 'bytes'});
+        const pins: unknown = JSON.parse(content);
         if (!Array.isArray(pins) || !pins.every(validWindow)) throw new FSError('EINVAL', 'Invalid pinned windows');
         return pins;
     } catch (error) {

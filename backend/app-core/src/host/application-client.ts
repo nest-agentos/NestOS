@@ -144,7 +144,13 @@ export function bindApplicationBackend(services: LocalApplicationServices, optio
         openView: async request => {
             if (opening) throw new FSError('EBUSY', 'A view is already opening');
             opening = true;
-            try { return await scope.own(await openView(services, backend, request, createWorkbench)); }
+            const read=()=>openView(services,backend,request,createWorkbench);
+            const navigation=projects as {withNavigationSnapshot?<T>(read:()=>Promise<T>):Promise<T>} | undefined;
+            try {
+                if (!request.workbench.initialSessionId && !request.resourceId && navigation?.withNavigationSnapshot)
+                    return await scope.own(await navigation.withNavigationSnapshot(read));
+                return await scope.own(await read());
+            }
             finally { opening = false; }
         },
         prepareSessionBranch: request => prepareSessionBranch(services, request),

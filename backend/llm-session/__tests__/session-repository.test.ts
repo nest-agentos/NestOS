@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createVFS, MemoryBackend, type IVFSManager, type IFileSystem } from '@nestos/vfs-core';
 import { SessionRepository } from '../src/persistence/session-repository';
@@ -509,4 +510,19 @@ it('maintains the active root window across folder moves, archive, deletion and 
         await reopened.init();
         expect(await reopened.listActiveRootWindow(['/One', '/Two'], 10)).toMatchObject([{id: root}]);
     } finally {await reopened.dispose();}
+});
+
+it('refreshes folder presence and pending deletion between navigation snapshots', async () => {
+    repository.setNavigationContext(new AsyncLocalStorage<object>());
+    const read = (folder: string | null) => repository.withNavigationSnapshot(async () =>
+        Promise.all([repository.listSummariesInFolder(folder), repository.pendingSessionDeletions()]));
+    expect(await read(null)).toEqual([[], []]);
+    const id = await repository.createSession('Directory');
+    expect((await read(null))[0]).toMatchObject([{id}]);
+    await repository.createFolder('/Work');
+    await repository.updateManifest(id, {folder: '/Work'});
+    expect(await read(null)).toEqual([[], []]);
+    expect((await read('/Work'))[0]).toMatchObject([{id}]);
+    await repository.requestSessionDeletion(id, 'remove-directory');
+    expect((await read('/Work'))[1]).toMatchObject([{id}]);
 });
