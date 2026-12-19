@@ -86,6 +86,10 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         this.offSnapshot = this.binding.source.subscribe(() => this.announce()); this.announce();
         if (!this.handoff && this.options.initialInputState?.text) this.view.setText(this.options.initialInputState.text);
         this.options.signal?.throwIfAborted(); this.schedule(); this.emit('ready', undefined);
+        this.afterPaint(() => this.loadModelControls());
+    }
+    private loadModelControls(): void {
+        if (!this.options.readOnly && this.binding?.observationSnapshot()?.supportsModels) this.binding.startMetadata();
     }
     private afterPaint(task: () => void): void {
         this.cancelPaint();
@@ -244,6 +248,7 @@ export class IndependentConversationEditor extends BaseSettingsEditor<Conversati
         if (this.closed || this.active) return;
         this.active = true; this.historyBranches?.setActive(true); this.view?.setActive(true);
         this.afterPaint(() => {
+            this.loadModelControls();
             const state = this.service.snapshot?.();
             if (!this.service.subscribe || !state?.observation || state.gap || state.disconnected || state.observation.stale
                 || Date.now() - state.observation.observedAt > 30_000)
