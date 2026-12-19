@@ -716,3 +716,14 @@ it('retains decision Harness references inside the admitted recurring run snapsh
  const run=await f.journal.run('source',intent.id);
  expect(run).toMatchObject({rootItemId:expect.any(String),record:{externalRefs}});
 });
+
+it('uses navigation only for board labels and checks the live project when validating',async()=>{
+    const row={path:'/one',name:'One',project:{id:'one',source:{kind:'remote'}}};
+    const list=vi.fn(),get=vi.fn(async()=>row),listBoardProjects=vi.fn(async()=>[row]);
+    const catalog=projectResourceCatalog({list,get,listBoardProjects} as unknown as ProjectService);
+    const labels=await catalog.list!();
+    expect(labels[0]!.label).toBe('One');
+    expect(list).not.toHaveBeenCalled();
+    await catalog.validate!([labels[0]!.reference]);
+    expect(get).toHaveBeenCalledWith('one');
+});

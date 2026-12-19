@@ -1041,10 +1041,7 @@ export async function createApplicationRuntime(options: ApplicationRuntimeOption
                 const scopes=managementOperationScopes({...review,basePlan:developmentDeliveryPlan(context.journal,context.service)});
                 const report=itemOperationReporter(context);
                 if(options.serviceControl)batchVerification=developmentBatchVerification({...review,control:options.serviceControl,events,client:()=>batchVerificationClient(),
-                    projectNames:async ids=>{
-                        const visible=new Set(ids);
-                        return new Map((await projects.storedProjectSummaries()).filter(project=>visible.has(project.id)).map(project=>[project.id,project.name]));
-                    }});
+                    projectNames:ids=>projects.boardProjectNames(ids)});
                 const published=publishedOperation({calls:independentCalls,kernel:kernelCore,ensureSession:(id,title)=>sessionRepository.ensureSession(id,title),
                     prepareSession:async id=>{await initializeProjects();await prepareChildExecution(id);return recovery.acquireLater(id);}});
                 const archiveTemporary=archiveKanbanSession&&archiveTemporaryReviewSession({journal:context.journal,inspect:published.inspect,

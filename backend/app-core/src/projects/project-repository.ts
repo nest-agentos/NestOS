@@ -33,6 +33,11 @@ export class ProjectRepository {
     private pending?: Promise<StoredProject[]>;
     private revision = 0;
     invalidate(): void { this.revision++; this.snapshot = undefined; this.pending = undefined; }
+    // Display labels may reuse the last verified catalog until an identity event or refresh.
+    // Opening a project always goes through list() and its freshness checks.
+    async displayCatalog(): Promise<StoredProject[]> {
+        return this.snapshot ? structuredClone(this.snapshot.rows) : this.list();
+    }
     async list(): Promise<StoredProject[]> {
         if (this.snapshot && this.snapshot.until > Date.now()) return structuredClone(this.snapshot.rows);
         if (!this.pending) {

@@ -219,15 +219,30 @@ export class ProjectService {
         }
         return pending;
     }
+    // Labels only. Opening a project and validating references still use the identity catalog.
+    async listBoardProjects():Promise<ProjectFolder[]> {
+        if (!this.listReadContext?.getStore()) return this.list();
+        const [folders,projects]=await Promise.all([this.scopedListFolders(),this.projectRepository.displayCatalog()]);
+        return this.projectLabels(folders,projects);
+    }
     /** When the caller already read the folder catalog, reuse it instead of re-reading. */
     async list(folders?: readonly SessionFolder[]): Promise<ProjectFolder[]> {
         const [navigation, projects] = await Promise.all([folders ?? this.scopedListFolders(), this.projectRepository.list()]);
+        return this.projectLabels(navigation,projects);
+    }
+    private projectLabels(navigation:readonly SessionFolder[],projects:StoredProject[]):ProjectFolder[] {
         const byId = new Map<string,SessionFolder>();
         for (const folder of navigation) if (folder.project && !byId.has(folder.project.id)) byId.set(folder.project.id, folder);
         const roots = projects.map(project => this.projectFolder(project, byId.get(project.id)));
         return projectNavigation(roots, this.remoteMounts)
             .filter(project => this.remoteMounts?.projectVisible?.(project.project.id) !== false
                 && (project.project.id !== SUPERADMIN_PROJECT_ID || this.canViewManagementProject?.()));
+    }
+    async boardProjectNames(ids:readonly string[]) {
+        const visible=new Set(ids);
+        const projects=await this.projectRepository.displayCatalog();
+        return new Map(projects.filter(p=>visible.has(p.id) && this.remoteMounts?.projectVisible?.(p.id)!==false)
+            .map(p=>[p.id,p.name]));
     }
     async storedProjectSummaries(): Promise<Array<{id: string; name: string; remote: boolean}>> {
         return (await this.projectRepository.list()).filter(project => this.remoteMounts?.projectVisible?.(project.id) !== false)
