@@ -21,8 +21,12 @@ async function setup() {
     const service = runtime.superadmin!, {sessionId} = await service.createSessionDraft({title:'Mail archive'});
     const context: ResourceContext = {runtime,userId:'admin',sessionId,branch:'main',revision:1,clientId:'external',grantId:'grant',
         signal:new AbortController().signal,scopes:['mail.list','mail.archive.propose'],verify,require:() => {}};
-    const query = (options:Record<string,unknown>) => invokeResource(context,operationKey(context),'fs_query',
-        {path:'/mail',...options}) as Promise<{collectionId:string;selected:number}>;
+    let queryId = 0;
+    const query = (options:Record<string,unknown>) => {
+        const operationId = 'archive-query-' + ++queryId;
+        return invokeResource(context,operationKey(context,operationId),'fs_query',
+            {path:'/mail',...options,operationId}) as Promise<{collectionId:string;selected:number}>;
+    };
     const propose = async (collectionId:string, operationId:string, archived = true) => {
         const action = archived ? 'fs_archive' : 'fs_restore';
         const {requestId} = await invokeResource(context,operationKey(context,operationId),action,
