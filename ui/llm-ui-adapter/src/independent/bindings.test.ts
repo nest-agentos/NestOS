@@ -791,3 +791,22 @@ it('reuses the queued model for a rapid correction and preserves an explicit nex
         expect(host.controls.steer).not.toHaveBeenCalled();
     } finally {binding.dispose();}
 });
+
+it('keeps failed model controls visible and validates the restored choice after a manual refresh', async () => {
+    const host = fixture(); host.emit({supportsModels: true});
+    host.controls.models = vi.fn().mockRejectedValueOnce(new Error('EIO')).mockResolvedValue({
+        models: [{id: 'native', label: 'Native', reasoningEfforts: [{id: 'high', label: 'High'}]}]});
+    host.controls.send = vi.fn(async () => ({...host.state(), submittedTurnId: 'turn'}));
+    const binding = await createNativeChatBinding(host.options);
+    const input = {text: 'Prompt', attachments: [], selection: {modelId: 'native', reasoningEffort: 'high'}};
+    const context = {operationId: 'first', viewId: binding.source.getSnapshot().viewId};
+    try {
+        expect(binding.source.getSnapshot().selectors?.map(s => s.disabled)).toEqual([true, true]);
+        expect(await binding.actions.send!(input, context)).toMatchObject({status: 'rejected', code: 'MODEL_CATALOG_UNAVAILABLE'});
+        expect(host.controls.send).not.toHaveBeenCalled();
+        await binding.source.refresh!();
+        expect(binding.source.getSnapshot().selectors?.map(s => s.placement)).toEqual(['end', 'end']);
+        expect(await binding.actions.send!(input, {...context, operationId: 'second'})).toMatchObject({status: 'accepted'});
+        expect(host.controls.send).toHaveBeenCalledExactlyOnceWith(input.text, [], input.selection, 'second');
+    } finally {binding.dispose();}
+});

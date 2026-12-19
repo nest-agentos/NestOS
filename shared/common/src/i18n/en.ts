@@ -3664,6 +3664,10 @@ export const en: LocaleStrings = {
     "image.groupHint": "Size settings apply to all pending images.",
     "image.agentDefault": "image-parser \u00b7 Follow default (1024)",
 
+    'harness.modelsRetry': 'Model list unavailable. Refresh from the conversation menu and try again.',
+    'harness.selectionInvalid': 'The selected model or reasoning effort is unavailable. Choose again.',
+    'harness.modelsOffline': 'Models unavailable',
+    'harness.chooseModel': 'Choose a model first.',
     'harness.followNativeSettings': 'Follow native settings',
     'harness.executedModel': 'Last used model',
     'harness.executedEffort': 'Actual reasoning level',

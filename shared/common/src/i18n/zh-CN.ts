@@ -3665,6 +3665,10 @@ export const zhCN = {
     "image.groupHint": "尺寸设置适用于全部待发送图片。",
     "image.agentDefault": "image-parser · 跟随默认（1024）",
 
+    'harness.modelsRetry': '模型目录暂不可用，请在会话菜单中刷新后重试。',
+    'harness.selectionInvalid': '所选模型或推理强度已不可用，请重新选择。',
+    'harness.modelsOffline': '模型暂不可用',
+    'harness.chooseModel': '请先选择模型。',
     'harness.followNativeSettings': '跟随原生配置',
     'harness.executedModel': '最近使用的模型',
     'harness.executedEffort': '实际推理等级',

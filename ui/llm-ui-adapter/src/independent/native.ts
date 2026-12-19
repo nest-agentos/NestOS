@@ -72,7 +72,7 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         const catalog = commands(state);
         source.publish({ composerIndicators: nativeComposerIndicators(state),
             canRefreshComposerIndicators: !!state.sessionId && !!state.supportsMetrics && !!options.controls.refreshMetrics && !state.disconnected,
-            title: harnessSessionDisplayTitle(state), selectors: capabilities.selectors(), error: nativeResultNotice(state) ?? nativeQueueNotice(state) ?? nativeCatalogNotice(state) ?? preparedNotice,
+            title: harnessSessionDisplayTitle(state), selectors: capabilities.selectors(), error: nativeResultNotice(state) ?? nativeQueueNotice(state) ?? capabilities.modelNotice() ?? nativeCatalogNotice(state) ?? preparedNotice,
             commands: state.supportsSlashCommands || options.commandProviders?.length ? catalog : undefined,
             operationReceipts: nativeReceipts(state, options.operations, options.conversationId),
             operationMessages: [...(nativeQueueMessages(state, options.operations, options.conversationId) ?? []), ...nativeSteeringPreviews(state, options.operations, options.conversationId)],
@@ -162,10 +162,12 @@ export async function createNativeChatBinding(options: NativeChatBindingOptions)
         async send(input, context) {
             if (!valid(context.viewId)) return { status: 'rejected', operationId: context.operationId, code: 'STALE_VIEW', message: 'Observation binding expired' };
             if (input.input) return reject(context, 'UNSUPPORTED_INPUT', 'Native message input has no declared structured argument binding');
-            if (deferred && (input.selection?.modelId || input.selection?.reasoningEffort)) {
+            if (capabilities.modelNotice() || deferred && (input.selection?.modelId || input.selection?.reasoningEffort)) {
                 await startMetadata();
                 if (!valid(context.viewId)) return reject(context, 'STALE_VIEW', 'Observation binding expired');
             }
+            const issue = capabilities.modelNotice();
+            if (issue) return reject(context, issue.code, issue.message);
             const next = input.delivery === 'next-turn';
             const follow = !next && !input.text.trimStart().startsWith('/') && capabilities.canSteerSelection(input.selection, native);
             const policy = nativeInputPolicy(native!, options.controls, follow);
