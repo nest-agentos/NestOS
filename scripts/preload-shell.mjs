@@ -2,7 +2,8 @@ import {staticChunks} from './startup-chunks.mjs';
 import {checkStartupAssets} from './deferred-ui.mjs';
 
 /** Preload the chosen route's static dependencies from the document head. */
-export function preloadShell({fallback, defaultSlug, routes, nativeConversation = [], workbenchRoot = [], projectDraft = []}) {
+export function preloadShell({fallback, defaultSlug, routes, nativeConversation = [], workbenchRoot = [], projectDraft = [],
+    notes = [], noteDocument = []}) {
     return {name: 'nestos-preload-shell', transformIndexHtml: {order: 'post', handler(_html, context) {
         if (!context.bundle) return;
         const entryAssets = staticAssets(context.bundle);
@@ -14,9 +15,12 @@ export function preloadShell({fallback, defaultSlug, routes, nativeConversation 
         const native = [...new Map([...shell, ...collect(nativeConversation, true)])];
         const root = [...new Map([...shell, ...collect(workbenchRoot, true)])];
         const draft = [...new Map([...shell, ...collect(projectDraft, true)])];
+        const list = [...new Map([...shell, ...collect(notes, true)])];
+        const documentAssets = [...new Map([...list, ...collect(noteDocument, true)])];
         checkStartupAssets(context.bundle, new Map([...entryAssets, ...root, ...draft, ...native, ...(byRoute.start ?? [])]), entryAssets);
         const sidebar = Object.keys(context.bundle).find(name => /(?:^|\/)workspace-sidebar-[\w-]+\.css$/.test(name));
-        const args = [byRoute, shell, defaultSlug, native, root, draft, sidebar ?? null].map(value => JSON.stringify(value).replace(/</g, '\\u003c'));
+        const args = [byRoute, shell, defaultSlug, native, root, draft, sidebar ?? null, list, documentAssets]
+            .map(value => JSON.stringify(value).replace(/</g, '\\u003c'));
         return [{tag: 'script', children: `(${preloadSelectedRoute})(${args.join(',')});`, injectTo: 'head'}];
     }}};
 }
@@ -30,7 +34,7 @@ function staticAssets(bundle, paths) {
     return assets;
 }
 
-function preloadSelectedRoute(routes, fallback, defaultSlug, native, root, draft, sidebar) {
+function preloadSelectedRoute(routes, fallback, defaultSlug, native, root, draft, sidebar, notes, noteDocument) {
     function isNativeAddress(slug, segments, resource) {
         if (slug === 'workbench') {
             const address = segments.join('/');
@@ -47,10 +51,19 @@ function preloadSelectedRoute(routes, fallback, defaultSlug, native, root, draft
     const nativeDetail = workbench && isNativeAddress(slug, segments, resource);
     const sessionDetail = workbench && /^[\w-]+\/session\/[\w-]+$/.test(resource) && segments.length === 3;
     const projectDraft = slug === 'workbench' && /^[\w-]+\/draft$/.test(resource) && segments.length === 2;
-    const selected = sessionDetail ? [] : projectDraft ? draft : nativeDetail ? native : (workbench && (!resource || resource === '/')) ? root : Object.hasOwn(routes, slug) ? routes[slug] : fallback;
+    const isNotes = slug === 'notes' || slug === 'minds';
+    function select() {
+        if (isNotes) return /\.(?:md|mdx|markdown)$/i.test(resource) ? noteDocument : notes;
+        if (sessionDetail) return [];
+        if (projectDraft) return draft;
+        if (nativeDetail) return native;
+        if (workbench && (!resource || resource === '/')) return root;
+        return Object.hasOwn(routes, slug) ? routes[slug] : fallback;
+    }
+    const selected = select();
     const mobileDetail = document.documentElement?.hasAttribute('data-http-entry-detail')
         && globalThis.matchMedia?.('(max-width: 768px)').matches;
-    if (sidebar && (workbench || slug === 'emails') && !mobileDetail) selected.push([sidebar, 'style']);
+    if (sidebar && (workbench || isNotes || slug === 'emails') && !mobileDetail) selected.push([sidebar, 'style']);
     const links = document.createDocumentFragment();
     for (const [path, kind] of selected) {
         const link = document.createElement('link');

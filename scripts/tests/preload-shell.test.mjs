@@ -10,6 +10,8 @@ const routes = {
     nativeConversation: ['/client/conversation.ts'],
     projectDraft: ['/client/draft.ts'],
     workbenchRoot: ['/client/workbench.ts'],
+    notes: ['/client/files.ts'],
+    noteDocument: ['/client/markdown.ts'],
     routes: {start: ['/client/direct.ts', '/client/start.ts'], emails: ['/client/direct.ts', '/client/mail.ts']},
 };
 const handler = preloadShell(routes).transformIndexHtml.handler;
@@ -175,4 +177,83 @@ test('preloads the separate sidebar style only on routes showing a list', () => 
     assert.ok(!sidebar('#/workbench/x1/session/harness/codex/key', true));
     assert.ok(!sidebar('#/emails/inbox/thread', true));
     assert.ok(!sidebar('#/start'));
+});
+
+test('Notes preloads the editor for Markdown deep links, skipping hidden sidebars and other editors', () => {
+    const sidebar = 'assets/workspace-sidebar-abcdefgh.css';
+    const context = {bundle: {...bundle, [sidebar]: {type: 'asset'},
+        'files.js': chunk('files.js', '/client/files.ts', ['shared.js']),
+        'markdown.js': {...chunk('markdown.js', '/client/markdown.ts', ['shared.js'], ['optional.js']),
+            viteMetadata: {importedCss: new Set(['markdown.css'])}},
+    }};
+    const paths = (path, mobile = false) => preloaded('#/' + path, context, mobile).map(([href]) => href.slice(2));
+    for (const path of ['notes', 'notes/project', 'notes/file.png', 'minds/dir', 'notes/%ZZ']) {
+        const list = paths(path);
+        assert.ok(list.includes('files.js') && list.includes(sidebar));
+        assert.ok(!list.includes('markdown.js'));
+    }
+    for (const path of ['notes/dir/%E7%AC%AC%2Emd', 'notes/dir/Note.MD?foo=1', 'minds/a.mdx']) {
+        const detail = paths(path, true);
+        assert.ok(['files.js', 'markdown.js', 'markdown.css', 'shell.js'].every(file => detail.includes(file)));
+        assert.equal(detail.length, new Set(detail).size);
+        assert.ok(![sidebar, 'optional.js', 'editor.js', 'draft.js', 'workbench.js'].some(file => detail.includes(file)));
+        assert.ok(paths(path).includes(sidebar));
+    }
+});
+
+test('precompresses hashed startup code, styles and sidebar but skips optional pages and tiny files', async () => {
+    const {brotliDecompressSync} = await import('node:zlib');
+    const {plugins} = startupOutputs(routes)[1];
+    const file = name => 'assets/' + name + '-hashed00.js';
+    const css = 'assets/chat-content-hashed00.css', sidebar = 'assets/workspace-sidebar-hashed00.css';
+    const code = 'const sample = "启动";'.repeat(900), style = '.item{color:blue}'.repeat(600);
+    const chunks = {
+        [file('entry')]: {...chunk(file('entry'), '/entry.ts'), isEntry: true, code},
+        [file('draft')]: {...chunk(file('draft'), '/client/draft.ts', [file('small')], [file('optional')]),
+            code, viteMetadata: {importedCss: new Set([css])}},
+        [file('small')]: {...chunk(file('small'), null), code:'export {}'},
+        [file('optional')]: {...chunk(file('optional'), '/other.ts'), code},
+        [css]: {type: 'asset', source: style}, [sidebar]: {type: 'asset', source: Buffer.from(style)},
+        'index.html': {type: 'asset', source: style},
+    };
+    const result = new Map();
+    await plugins[0].generateBundle.handler.call({emitFile: ({fileName, source}) => result.set(fileName, source)}, {}, chunks);
+    const expected = new Set([file('entry'), file('draft'), css, sidebar].map(path => path + '.br'));
+    assert.deepEqual(new Set(result.keys()), expected);
+    for (const [name, source] of result) assert.equal(brotliDecompressSync(source).toString(), name.endsWith('.css.br') ? style : code);
+});
+
+test('file routes share only the modules needed by both editors and preserve standalone rendering', () => {
+    const graph = {};
+    const add = (name, imports = []) => {
+        const id = '/client/' + name + '.ts';
+        graph[name] = {...chunk(name, id, imports), modules: {[id]: {renderedLength: 100}}};
+    };
+    add('entry'); graph.entry.isEntry = true;
+    for (const name of ['tabs', 'parser', 'print', 'compose', 'shell']) add(name);
+    add('workbench', ['tabs']);
+    add('draft', ['tabs', 'compose']);
+    add('conversation', ['parser', 'compose']);
+    add('files', ['tabs']);
+    add('reader', ['parser', 'print']);
+    add('markdown', ['parser', 'print']);
+    const plan = startupPlan(graph, {...routes, markdownReader: ['/client/reader.ts']});
+    const group = name => plan.get('/client/' + name + '.ts');
+    assert.equal(group('tabs'), 'shell');
+    assert.equal(group('workbench'), 'workbench');
+    assert.equal(group('files'), 'file-workspace');
+    assert.equal(group('compose'), 'chat');
+    assert.equal(group('parser'), 'markdown-shared');
+    assert.equal(group('print'), 'markdown-reader');
+    assert.equal(group('markdown'), 'markdown-editor');
+    assert.equal(group('conversation'), 'conversation');
+});
+
+test('rejects transitive editor imports from the reader or Notes list after linking', async () => {
+    const {plugins} = startupOutputs({...routes, markdownReader: ['/client/reader.ts']})[1];
+    for (const entry of ['reader', 'files']) {
+        const graph = {page: chunk('page', '/client/' + entry + '.ts', ['shared']),
+            shared: chunk('shared', null, ['editor']), editor: {...chunk('editor', null), name: 'markdown-editor'}};
+        await assert.rejects(plugins[0].generateBundle.handler({}, graph), /Unexpected startup dependency: editor/);
+    }
 });

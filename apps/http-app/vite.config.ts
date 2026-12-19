@@ -21,6 +21,9 @@ const startupRoutes = {
     projectDraft: [entry('@nestos/llm-ui-adapter/session-editor'), '/shell/drafts/ChatDraftEditor.ts', entry('@nestos/app-shell/projects'),
         '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
     workbenchRoot: [entry('@nestos/app-shell/projects')],
+    notes: ['/app-shell/src/core/Workbench.ts', '/app-shell/src/browser/study-workspace.ts'],
+    markdownReader: [entry('@nestos/mdxeditor/render')],
+    noteDocument: [entry('@nestos/mdx-adapter'), entry('@nestos/app-shell/document-selection')],
     routes: {
         start: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-start'), entry('nestos-web/workspaces')],
         emails: ['/client/browser-appbus.ts', '/client/direct-page.ts', entry('@nestos/app-shell/http-mail')],
