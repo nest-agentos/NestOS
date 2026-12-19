@@ -109,6 +109,18 @@ it('hides a management deletion batch before background cleanup and preserves it
     });
 });
 
+it('delivers the tag landing projection in the authenticated view without fetching hidden modules', async () => {
+    const peer = new HttpViewClient('prepared-tag-list', server.origin + '/api/application', auth.fetcher);
+    clients.push(peer);
+    const root = await peer.start({deferEvents: true, initialView: {tagLanding: 'list', documents: [],
+        modules: {assistant: 'required', flows: 'required', templates: 'required'}, workbench: {initialNavigation: false}}});
+    expect(root.initialView?.initialTags?.rows).toEqual(expect.any(Array));
+    expect(root.initialView?.initial).toBeUndefined();
+    expect(root.flowLibrary).toEqual([]);
+    expect(root.fileTemplates).toEqual({});
+    expect(root.modules?.assistant?.value).toEqual({level: 'required', data: {unread: expect.any(Number)}});
+});
+
 it('returns the workbench root directory in the authenticated bootstrap', async () => {
     const setup = await client('root-directory-setup');
     await setup.services.projects.create('Visible root project');

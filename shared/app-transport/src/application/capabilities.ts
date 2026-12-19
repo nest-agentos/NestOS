@@ -17,7 +17,7 @@ export const CAPABILITIES: Readonly<Record<string, CapabilitySchema>> = {
             openSession: 'async', prepareDraftSession: 'async', hideAndRead: 'async', setVisible: 'async', dispose: 'async'}},
     "OpenedApplicationView": {markers: ['workbench', 'observation', 'cursor', 'dispose'],
         domain: 'opened-view', invalidates: [],
-        fields: ['eventBaseline', 'initialUnreadNotifications', 'sharedEventHints', 'conversationWorkbench', 'documents', 'workbench', 'initial', 'management', 'taskAttachmentKey', 'connectionInterests', 'observation', 'cursor'], methods: {dispose: 'async'}},
+        fields: ['eventBaseline', 'initialUnreadNotifications', 'initialTags', 'sharedEventHints', 'conversationWorkbench', 'documents', 'workbench', 'initial', 'management', 'taskAttachmentKey', 'connectionInterests', 'observation', 'cursor'], methods: {dispose: 'async'}},
     "ApplicationViewObservation": {markers: ['getViewCursor', 'getSessionBaseline', 'observeView', 'dispose'], fields: [], scopedObserver: true, observer: observeApplication,
         snapshotView: applicationSnapshot, sharedSnapshots: true,
         methods: {getViewCursor: 'snapshot', getSessionBaseline: 'snapshot', observeView: 'async-subscribe', dispose: 'async'}},
