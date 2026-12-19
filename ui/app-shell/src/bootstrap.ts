@@ -49,7 +49,7 @@ import {afterPaint} from './lifecycle/after-paint';
 import {initialTwinRequest} from './digital-twin/startup';
 import {isFileWorkspace} from './lifecycle/startup-read';
 import { setupHitlVfsBridge } from './workspaces/hitl-bridge';
-import { createWorkspaceModule, initialWorkspaceResource, restoreWorkspaceResource, type WorkspaceHandle, type WorkspaceModule } from './workspaces/module';
+import { createWorkspaceModule, restoreWorkspaceResource, type WorkspaceHandle, type WorkspaceModule } from './workspaces/module';
 import { mountWorkspaceLayout } from './workspaces/layout';
 import { workspaceRoot, type WorkspaceController, type WorkspaceCreation } from '@nestos/app-contracts';
 import { parseWorkspaceHash, resolveLegacyProjectResource } from './navigation/workspace-route';
@@ -820,10 +820,6 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation, navigationRead) : undefined;
             if (closed || revision !== navigationRevision) return;
-            if (mgr && !resourceId && !historyReplay && !window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches) {
-                resourceId = await initialWorkspaceResource(mgr, resourceId);
-                if (closed || revision !== navigationRevision) return;
-            }
             if (mgr && resourceId) {
                 stage = 'resource';
                 const wasAlreadyOpen = mgr.getActiveResourceId() === resourceId;
@@ -948,9 +944,9 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         timestamp: Date.now(),
                     }));
                 }
-                if (!req.resourceId && isProjectWorkspace(targetWsId) && window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches)
+                if (!req.resourceId && isProjectWorkspace(targetWsId))
                     return showWorkspaceNavigation(targetWsId, true);
-                const resourceId = req.resourceId ?? (isProjectWorkspace(targetWsId) ? '/' : undefined);
+                const resourceId = req.resourceId;
                 updateHistory(targetWsId, resourceId ?? null, 'push');
                 await performNavigation(targetWsId, resourceId, req.target, undefined, req.options?.newTab?{newTab:true}:undefined, failOnError, source);
             }
@@ -976,7 +972,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
     const navigateWorkspace = async (targetId: string): Promise<void> => {
         rememberCurrentPage();
-        if (isProjectWorkspace(targetId) && window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches)
+        if (isProjectWorkspace(targetId))
             return showWorkspaceNavigation(targetId, true);
         const lastId = entryResource(targetId);
         const type = workspaces.find(workspace => workspace.elementId === targetId)?.type;
@@ -1023,10 +1019,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const replay = Symbol(), operationId = randomUUID(), started = performance.now(); replayingHistory = replay;
         const target = state?.workspaceId ?? resolveTarget(slug, resource);
         // A list entry may retain the URL of the editor behind it.
-        const showList = state?.mobileView === 'list' && window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches;
+        const showList = state?.mobileView === 'list' && (!state.resourceId || window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches);
         if (showList) {
             const layout = document.getElementById(target)?.querySelector<HTMLElement>('.mm-layout');
-            if (layout) layout.dataset.mobileView = 'list';
+            if (layout?.querySelector('.mm-sidebar')) revealWorkspaceNavigation(layout);
         }
         void performNavigation(target, showList ? undefined : state?.resourceId ?? resource, state ? undefined : slug, replay)
             .then(async () => {
@@ -1045,10 +1041,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) cleanupFns.push(installStartPage(workspaces, navigationSignal, id => {void navigateWorkspace(id);}));
     const initialRoute = parseWorkspaceHash(location.hash, resolvedDefault);
     const initWs = resolveTarget(initialRoute.slug, initialRoute.resource);
-    const projectLanding = isProjectWorkspace(initWs) && initialRoute.resource === '/';
-    const first = initialMobile ? undefined : opened?.initialTags?.rows.find(row => row.kind !== 'directory')?.path;
-    const mobileRoot = initialMobile && projectLanding;
-    const initialLoad = performNavigation(initWs, projectLanding ? first : initialRoute.resource, initialRoute.slug);
+    const projectLanding = isProjectWorkspace(initWs) && (!initialRoute.resource || initialRoute.resource === '/');
+    const initialLoad = performNavigation(initWs, projectLanding ? undefined : initialRoute.resource, initialRoute.slug);
     const initialRevision = navigationRevision;
     options.onShellReady?.();
     await initialLoad;
@@ -1074,14 +1068,15 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
             if (layout && ['list', 'detail'].includes(presentation.mobileView ?? '')) layout.dataset.mobileView = presentation.mobileView;
         }
-        const mobileList = initialMobile && (!initialRoute.resource || mobileRoot);
-        if (mobileList) {
+        const activeResource = managerCache.get(initWs)?.getActiveResourceId() ?? null;
+        const listLanding = projectLanding || (!initialRoute.resource && (initialMobile || !activeResource));
+        if (listLanding) {
             if (isProjectWorkspace(initWs) && !options.recovery) managerCache.get(initWs)?.expandNavigation?.(true);
             const layout = document.getElementById(initWs)?.querySelector<HTMLElement>('.mm-layout');
-            if (layout) layout.dataset.mobileView = 'list';
+            if (layout?.querySelector('.mm-sidebar')) revealWorkspaceNavigation(layout);
         }
-        const initialResource = mobileList ? null : managerCache.get(initWs)?.getActiveResourceId() ?? null;
-        updateHistory(initWs, initialResource, 'replace', mobileList ? 'list' : undefined);
+        const initialResource = listLanding ? null : activeResource;
+        updateHistory(initWs, initialResource, 'replace', listLanding ? 'list' : undefined);
     }
 
     // ── AppHandle ──────────────────────────────────────────────────────────────

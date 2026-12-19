@@ -141,8 +141,9 @@ it('shares one refresh plan across detail routes and retains full startup', () =
 });
 
 it('uses the shared mobile breakpoint for list-only and content-only reads', () => {
-    expect(initialView('#/workbench').request?.tagLanding).toBe('first');
-    expect(initialView('#/emails').initialRead?.inboxPreview).toBe(true);
+    expect(initialView('#/workbench').request?.tagLanding).toBe('list');
+    expect(initialView('#/kanban').initialRead?.kanbanCatalog).toBe(true);
+    expect(initialView('#/emails').initialRead?.inboxPreview).toBeUndefined();
     vi.stubGlobal('matchMedia', (rule: string) => ({matches: rule === '(max-width: 768px)'}));
     try {
         expect(initialView('#/workbench').request?.tagLanding).toBe('list');

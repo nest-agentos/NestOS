@@ -671,14 +671,14 @@ it('opens a Kanban Session in a new NestOS tab and retains the source workspace'
 
 
 it.each([
-    {label: 'a bare route', hash: '#/settings', active: null, mobile: false, open: '/first.md'},
+    {label: 'a bare route', hash: '#/settings', active: null, mobile: false, open: undefined},
     {label: 'a resource route', hash: '#/settings/%2Fsecond.md', active: null, mobile: false, open: '/second.md'},
     {label: 'a retained view', hash: '#/settings', active: '/retained.md', mobile: false, open: undefined},
     {label: 'an explicit mobile list', hash: '#/settings', active: null, mobile: true, list: true, open: undefined},
     {label: 'a fresh mobile route', hash: '#/settings', active: null, mobile: true, open: undefined},
     {label: 'a mobile route with an internal overview', hash: '#/settings', active: '/overview', mobile: true, open: undefined},
     {label: 'a mobile deep link', hash: '#/settings/%2Fsecond.md', active: null, mobile: true, open: '/second.md'},
-])('selects a default only when starting with $label', async ({hash, active, mobile, list, open}) => {
+])('opens only an explicit resource when starting with $label', async ({hash, active, mobile, list, open}) => {
     document.body.innerHTML = '<div id="settings-workspace"></div>';
     history.replaceState(list ? {workspaceId: workspace.elementId, mobileView: 'list', nestosPage: 0} : null, '', hash);
     vi.stubGlobal('matchMedia', vi.fn(() => ({matches: mobile, addEventListener: vi.fn(), removeEventListener: vi.fn()})));
@@ -689,7 +689,7 @@ it.each([
     const app = await initTestApp({services: makeRuntime(), workspaces: [workspace], ui: testUI()});
     try {
         expect(lifecycle.open.mock.calls).toEqual(open ? [[open]] : []);
-        expect(lifecycle.first.mock.calls).toHaveLength(hash === '#/settings' && !active && !mobile ? 1 : 0);
+        expect(lifecycle.first).not.toHaveBeenCalled();
         expect(push).not.toHaveBeenCalled();
         expect(history.state.resourceId).toBe(mobile && !open ? null : open ?? active);
         if (mobile && !open) {

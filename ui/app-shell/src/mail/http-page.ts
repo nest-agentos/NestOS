@@ -32,7 +32,7 @@ export async function mountHttpMail(options: Options, resource?: string) {
     if (!workspace) throw new Error('Mail workspace is missing');
     activateHttpPage(workspace);
     const preview = options.startup.inboxThread?.value;
-    const detail = resource && resource !== '/' ? resource : preview?.id;
+    const detail = resource && resource !== '/' ? resource : undefined;
     const {layout, sidebar, editor} = mountWorkspaceLayout(workspace, !!detail);
     let opening = true;
     const selected = (id: string) => {layout.dataset.mobileView = 'detail'; if (!opening) historyEntry(id, 'push');};

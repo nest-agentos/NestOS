@@ -205,11 +205,14 @@ describe('saved project routes at bootstrap', () => {
     });
 });
 
-it.each(['#/chat/%2F', '#/workbench/%2F', '#/workbench', '#/workbench/'])('opens the Workbench root from %s', async hash => {
+it.each(['#/chat/%2F', '#/workbench/%2F', '#/workbench', '#/workbench/'])('shows the Workbench sidebar without opening a directory from %s', async hash => {
     const f = await fixture(); history.replaceState(null, '', hash);
     const app = await f.start({workspaces: [{...workspace, slug: 'workbench', title: 'Workbench'}], defaultSlug: 'workbench'});
     try {
-        expect(document.querySelector('.workbench-directory')).not.toBeNull();
+        expect(document.querySelector('.workbench-directory')).toBeNull();
+        expect(document.querySelector('.mm-layout')?.getAttribute('data-mobile-view')).toBe('list');
+        expect(document.querySelector('.mm-sidebar:not(.is-collapsed)')).not.toBeNull();
+        expect(history.state.resourceId).toBeNull();
         expect(location.hash).toBe('#/workbench');
         expect(parseWorkspaceHash(location.hash, 'workbench').resource).toBe('/');
         await app.navigate('chat'); expect(parseWorkspaceHash(location.hash, 'workbench').slug).toBe('workbench');

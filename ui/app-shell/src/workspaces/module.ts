@@ -54,9 +54,3 @@ export function restoreWorkspaceResource(workspace: WorkspaceHandle, id: string,
     if (workspace.restoreResource) return options ? workspace.restoreResource(id, options) : workspace.restoreResource(id);
     return options ? workspace.openResource(id, options) : workspace.openResource(id);
 }
-
-/** A restored route takes precedence over workspace and list defaults. */
-export async function initialWorkspaceResource(workspace: WorkspaceHandle, requested: string | undefined): Promise<string | undefined> {
-    if (requested || workspace.getActiveResourceId()) return requested;
-    return workspace.firstSidebarResource?.();
-}

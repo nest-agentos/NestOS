@@ -1498,7 +1498,7 @@ export class SessionWorkbench implements WorkspaceController {
             await this.setVisible(false);
             return;
         }
-        const page = opening.hideAndRead(target,window.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches ? undefined : navigator.language);
+        const page = opening.hideAndRead(target);
         await this.setVisible(false, page);
         return page;
     }

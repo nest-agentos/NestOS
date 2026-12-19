@@ -10,7 +10,7 @@ export function deferSidebar(resource?: string, level: StartupLevel = 'required'
     return level === 'required' && !!resource && resource !== '/';
 }
 
-/** Nav and content share one authenticated read. A list landing can own the initial selection. */
+/** Nav and content share one authenticated read. Bare routes request only the sidebar. */
 export function pageRefresh(route: Route, workbench: boolean, level: StartupLevel = 'required') {
     const mobile = globalThis.matchMedia?.(MOBILE_NAVIGATION_QUERY).matches === true;
     const late = deferSidebar(route.resource, mobile ? 'required' : level);
@@ -23,7 +23,7 @@ export function pageRefresh(route: Route, workbench: boolean, level: StartupLeve
     if (request) request.modules = modules;
     if (read) read.modules = modules;
     if (request?.resourceId === '/') {
-        request.tagLanding = mobile ? 'list' : 'first';
+        request.tagLanding = 'list';
         delete request.resourceId;
     }
     if (late) {

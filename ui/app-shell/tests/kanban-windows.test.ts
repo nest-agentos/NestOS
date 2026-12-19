@@ -301,22 +301,24 @@ it('opens the same execution and harness settings from the board menu and sideba
 });
 
 
-it('defaults the Kanban entry to decisions and keeps an explicit task board accessible', async () => {
+it('shows the single-board catalog and keeps an explicit task board accessible', async () => {
     const f = await fixture('/');
-    expect(f.workbench.getActiveResourceId()).toBe('/board/b/@decision');
-    expect(f.active().querySelector('.kanban__decision-table')).not.toBeNull();
+    expect(f.workbench.getActiveResourceId()).toBe('/');
+    expect(f.active().querySelector('.kanban__decision-table')).toBeNull();
     expect(f.queries).not.toHaveBeenCalled();
     await f.workbench.openResource('/board/b');
     expect(f.active().querySelector('[data-context=board]')?.getAttribute('aria-current')).toBe('page');
 });
 
-it('opens the first visible board and keeps other boards available in the sidebar', async () => {
+it('waits for board selection before opening decisions', async () => {
     const seed = await fixture('/board/b');
     await seed.service.create({id: 'second', title: 'Second', scope: {kind: 'system'}, members: [{kind: 'human', id: 'admin', responsibility: 'Work', roles: ['coordinator', 'worker']}]});
     const f = await fixture('/', seed);
     const view = f.active();
-    expect(f.workbench.getActiveResourceId()).toBe('/board/b/@decision');
+    expect(f.workbench.getActiveResourceId()).toBe('/');
     expect(f.sidebar.textContent).toContain('Second');
+    f.active().querySelector<HTMLButtonElement>('[data-board=b]')!.click();
+    await vi.waitFor(() => expect(f.workbench.getActiveResourceId()).toBe('/board/b/@decision'));
     await idle(f.active); expect(f.active().querySelector('.kanban__decision-table')).not.toBeNull();
     expect(f.active()).toBe(view);
     expect(f.registry.items().map(item => item.id)).toEqual(['/board/b/@decision']);
