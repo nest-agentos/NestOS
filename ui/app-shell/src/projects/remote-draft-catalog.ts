@@ -31,11 +31,16 @@ export function remoteDraftCatalog(projects: ProjectService, folder: string, ini
 async function readProfiles(projects: ProjectService, project: ProjectFolder) {
     const remote = projects.remoteMounts!, mount = remote.list(project.project.id).find(m => m.at === '/' && m.serverProjectId && m.access === 'rw');
     if (!mount) return [];
-    const client = await remote.projectHarness(project.project.id, {timeoutMs: 3000});
-    try {
-        return (await client.profiles({timeoutMs: 3000})).profiles.filter(p => p.projectRuntime && p.capabilities.create)
-            .map(p => ({id: 'remote:' + encodeURIComponent(JSON.stringify([mount.connectionId, mount.serverProjectId, p.id])),
+    const profiles = remote.projectDraftProfiles
+        ? await remote.projectDraftProfiles(project.project.id, {timeoutMs: 3000})
+        : await legacyProfiles(remote, project.project.id);
+    return profiles.map(p => ({id: 'remote:' + encodeURIComponent(JSON.stringify([mount.connectionId, mount.serverProjectId, p.id])),
                 name: `${remote.connectionName(mount.connectionId!) ?? project.displayName ?? project.name} · ${p.kind} · ${p.id}`,
                 icon: ENTITY_ICONS.remoteAgent, category: t('harness.remoteAgents'), supportsModels: !!p.capabilities.models, attachmentKinds: p.capabilities.attachments}));
+}
+async function legacyProfiles(remote: NonNullable<ProjectService['remoteMounts']>, id: string) {
+    const client = await remote.projectHarness(id, {timeoutMs: 3000});
+    try {
+        return (await client.profiles({timeoutMs: 3000})).profiles.filter(p => p.projectRuntime && p.capabilities.create);
     } finally {await client.close();}
 }

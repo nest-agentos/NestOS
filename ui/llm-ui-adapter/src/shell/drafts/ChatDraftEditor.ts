@@ -70,6 +70,7 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
     private configurationReady = false;
     private configurationWork?: Promise<void>;
     private configurationError?: unknown;
+    private activationLoading?: ReturnType<typeof draftLoading>;
     private configurationLoading?: ReturnType<typeof draftLoading>;
     private readonly stops: (() => void)[] = [];
     private readonly events = new Map<EditorEvent, Set<(payload: unknown) => void>>();
@@ -485,19 +486,39 @@ export class ChatDraftEditor extends BaseSettingsEditor<IAgentConfigService> {
     focus(): void {this.view?.focus();}
     isDirty(): boolean {return this.delegate?.isDirty() ?? (!!this.view && this.store.dirty(this.view.getDraft()));}
     async flushPendingSave(): Promise<void> {if (this.suspended) return; if (this.delegate) await this.delegate.flushPendingSave?.(); else await this.view?.flushDraft();}
-    cancelPendingRender(): void {this.active = false; this.view?.setActive(false); this.delegate?.cancelPendingRender?.();}
+    cancelPendingRender(): void {
+        this.active = false; this.view?.setActive(false); this.delegate?.cancelPendingRender?.();
+        this.activationLoading?.finish(); this.activationLoading = undefined;
+    }
     async activate(): Promise<void> {
         this.check(); this.active = true;
         if (this.delegate) {await this.delegate.activate?.(); return;}
-        await this.refreshDraft();
-        if (this.configurationReady) {await this.refreshConfiguration(); this.publish();}
-        else await (this.configurationWork ?? this.scheduleConfiguration());
-        if (this.active && !this.suspended) this.view?.setActive(true);
+        this.activationLoading?.finish();
+        const loading = this.activationLoading = draftLoading(this.container, this.config.signal);
+        try {
+            await loading.read('configuration', async () => {
+                if (this.configurationReady) {
+                    await Promise.all([this.refreshDraft(), this.refreshConfiguration()]);
+                    this.publish();
+                } else {
+                    await this.refreshDraft();
+                    await (this.configurationWork ?? this.scheduleConfiguration());
+                }
+            });
+            loading.finish();
+            if (this.activationLoading === loading && this.active && !this.suspended) this.view?.setActive(true);
+        } catch (error) {
+            if (this.activationLoading !== loading || this.closed || this.config.signal?.aborted) loading.finish();
+            else {
+                this.report(error);
+                loading.retry(() => {void this.activate().catch(failure => this.report(failure));});
+            }
+        }
     }
     captureRecovery(): unknown {return this.delegate?.captureRecovery?.() ?? this.view?.captureRecovery();}
     restoreRecovery(value: unknown): void {if (this.delegate) this.delegate.restoreRecovery?.(value); else this.view?.restoreRecovery(value as ReturnType<ChatView['captureRecovery']>);}
     suspendForRecovery(): void {this.suspended = true; if (this.delegate) this.delegate.suspendForRecovery?.(); this.cancelPendingRender();}
-    destroy(): Promise<void> {return this.closing ??= disposeEditorResources([{stage: 'draft.flush', release: () => this.flushPendingSave()}, () => {this.closed = true; this.configurationLoading?.finish();},
+    destroy(): Promise<void> {return this.closing ??= disposeEditorResources([{stage: 'draft.flush', release: () => this.flushPendingSave()}, () => {this.closed = true; this.activationLoading?.finish(); this.configurationLoading?.finish();},
         () => this.delegate?.destroy(), () => this.owned ? this.view?.destroy() : undefined,
         () => window.removeEventListener('beforeunload', this.beforeUnload),
         () => {this.offConfiguration?.(); this.targets?.dispose(); this.stops.forEach(stop => stop()); this.events.clear();}]);}

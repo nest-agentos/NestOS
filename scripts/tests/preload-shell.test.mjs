@@ -7,6 +7,7 @@ const handler = preloadShell({
     defaultSlug: 'start',
     fallback: ['/client/shell.ts'],
     nativeConversation: ['/client/conversation.ts'],
+    projectDraft: ['/client/draft.ts'],
     workbenchRoot: ['/client/workbench.ts'],
     routes: {start: ['/client/direct.ts', '/client/start.ts'], emails: ['/client/direct.ts', '/client/mail.ts']},
 }).transformIndexHtml.handler;
@@ -26,6 +27,7 @@ const bundle = {
     'shell.js': {...chunk('shell.js', null, ['appbus.js', 'rpc.js'], ['editor.js']),
         modules: {'/client/shell.ts': {}}, viteMetadata: {importedCss: new Set(['shell.css'])}},
     'rpc.js': chunk('rpc.js', null),
+    'draft.js': chunk('draft.js', '/client/draft.ts', ['rpc.js']),
     'editor.js': chunk('editor.js', '/client/conversation.ts', ['rpc.js']),
     'session-editor.js': chunk('session-editor.js', '/client/session-editor.ts', ['rpc.js']),
     'workbench.js': chunk('workbench.js', '/client/workbench.ts', ['rpc.js']),
@@ -91,4 +93,11 @@ test('leaves first-wave bandwidth for entry script and bootstrap on standard ses
     assert.deepEqual(links, []);
     for (const path of ['root/vfs/session/abc','root/session/harness/codex/id','root/session/','root/session/abc/files'])
         assert.ok(!preloaded('#/workbench/'+path).some(([href]) => href === './session-editor.js'));
+});
+
+test('only preloads the project draft on its own route', () => {
+    const draft = hash => preloaded(hash).some(([href]) => href === './draft.js');
+    assert.ok(draft('#/workbench/x1/draft'));
+    assert.ok(!draft('#/workbench/x1/vfs/draft'));
+    assert.ok(!draft('#/workbench/x1/session/harness/codex/native'));
 });

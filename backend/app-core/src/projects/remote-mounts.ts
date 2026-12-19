@@ -1097,6 +1097,14 @@ export class ProjectRemoteMountService {
     async projectHourlyUsage(projectId: string, fromMs: number, untilMs: number) {
         return readProjectHours(this, projectId, fromMs, untilMs);
     }
+    async projectDraftProfiles(projectId: string, options?: OperationOptions) {
+        const client = await this.projectHarness(projectId, options);
+        try {
+            const {profiles} = await client.profiles(options);
+            return profiles.filter(profile => profile.projectRuntime && profile.capabilities.create)
+                .map(({id, kind, capabilities}) => ({id, kind, capabilities}));
+        } finally {await client.close();}
+    }
     async projectModels(projectId: string, profileId: string, options?: OperationOptions): Promise<import('@nestos/cells-driver').HarnessModelCatalog> {
         const client = await this.projectHarness(projectId, options);
         const fingerprint = JSON.stringify(this.list(projectId));

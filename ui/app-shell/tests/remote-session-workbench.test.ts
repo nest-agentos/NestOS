@@ -507,8 +507,19 @@ it.each([
             await opening; return projectConversation(...args);
         });
         const refreshDraft = vi.spyOn(draftEditor.config.sessionDraft, 'refresh');
-        textarea.value = 'remote task'; textarea.dispatchEvent(new Event('input', {bubbles: true}));
         const send = mount.querySelector<HTMLButtonElement>('.llm-chat__composer button[type=submit]')!;
+        let resume!: () => void;
+        refreshDraft.mockImplementationOnce(() => new Promise<void>(resolve => {resume = resolve;}));
+        draftEditor.cancelPendingRender();
+        const activation = draftEditor.activate();
+        await vi.waitFor(() => expect(refreshDraft).toHaveBeenCalledOnce());
+        expect(mount.querySelector('.llm-draft-loading')).toBeTruthy();
+        expect(send.disabled).toBe(true); send.click();
+        resume(); await activation;
+        expect(handoff).not.toHaveBeenCalled();
+        expect(mount.querySelector('.llm-draft-loading')).toBeNull();
+        refreshDraft.mockClear();
+        textarea.value = 'remote task'; textarea.dispatchEvent(new Event('input', {bubbles: true}));
         await vi.waitFor(() => expect(send.disabled).toBe(false)); send.click();
         try {
             await vi.waitFor(() => expect(handoff).toHaveBeenCalledOnce());

@@ -33,7 +33,10 @@ export default defineConfig({
     }, firstPaintStyles(), preloadShell({
         defaultSlug: 'start',
         fallback: ['/client/hosted-application.ts'],
-        nativeConversation: [entry('@nestos/llm-ui-adapter/conversation'), entry('@nestos/app-shell/projects')],
+        nativeConversation: [entry('@nestos/llm-ui-adapter/conversation'), entry('@nestos/app-shell/projects'),
+            '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
+        projectDraft: [entry('@nestos/llm-ui-adapter/session-editor'), entry('@nestos/app-shell/projects'),
+            '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
         workbenchRoot: [entry('@nestos/app-shell/projects')],
         routes: {
             start: ['/client/direct-page.ts', entry('@nestos/app-shell/http-start'), entry('nestos-web/workspaces')],

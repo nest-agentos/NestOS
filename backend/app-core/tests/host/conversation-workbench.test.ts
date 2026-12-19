@@ -177,6 +177,23 @@ it('releases late resources if closure races preparation', async () => {
     await expect(opening).rejects.toMatchObject({code: 'EIO'});
     expect(f.conversation.close).toHaveBeenCalledOnce(); expect(f.browser.dispose).toHaveBeenCalledOnce();
 });
+it('opens with the selected native status and publishes the latest complete sidebar through the observation', async () => {
+    const f = fixture(), rows = Array.from({length: 80}, (_, i) => ({profileId: 'native', sessionId: String(i)}));
+    rows.push({profileId: 'native', sessionId: 'native'});
+    Object.assign(f.projects.remoteMounts, {list: () => [{at: '/', serverProjectId: 'native'}],
+        sessionStatus: {subscribe: () => () => {}, records: () => rows}});
+    f.browser.readDirectory.mockResolvedValueOnce({node: {} as never, nodes: [], directories: [],
+        navigation: {projects: [{project: {id: 'p'}}]} as never});
+    vi.useFakeTimers();
+    const view = new ConversationWorkbench(f.services);
+    try {
+        await view.initialize(f.backend, {...request, initialPage: {sidebar: true, composer: false}});
+        expect(view.initialNavigation?.statuses.p).toEqual([rows.at(-1)]);
+        const receive = vi.fn(); await view.subscribe(receive);
+        rows.shift(); await vi.advanceTimersByTimeAsync(150);
+        expect(receive).toHaveBeenCalledExactlyOnceWith({sequence: view.cursor + 1, topic: 'remoteStatus', value: {projectId: 'p', rows}});
+    } finally {vi.useRealTimers(); await view.dispose();}
+});
 it('samples a burst of project status snapshots before sequencing and cancels pending reads on hide', async () => {
     const f = fixture(), records = vi.fn(() => []); let changed!: () => void;
     Object.assign(f.projects.remoteMounts, {sessionStatus: {records, subscribe: (_: string, notify: () => void) => {

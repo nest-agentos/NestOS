@@ -34,6 +34,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     private readonly interests = new Set<string>();
     private closing?: Promise<void>;
     private readonly resources = new ViewScope();
+    private readonly deferredStatuses = new Set<string>();
+    private readonly scheduleStatus = new Map<string, () => void>();
     private readonly statusStops = new Map<string, () => void>();
     constructor(private readonly services: LocalApplicationServices, private readonly chatFactory?: () => Promise<NonNullable<WorkbenchView['chat']>>) {this.eventSource = new ViewObservation(services);}
     private backend?:ApplicationBackend;
@@ -64,6 +66,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             if (request.resourceId === '/') await this.prepareInitialNavigation('/');
             if (this.closed) throw new FSError('EIO', 'Workbench closed');
             this.cursor = this.eventSource.getViewCursor();
+            for (const id of this.deferredStatuses) this.scheduleStatus.get(id)?.();
             log.info('resource.open', {operation: 'workbench.open', operationId, stage: 'prepare', result: 'success', resourceKind: target.kind, durationMs: Math.round(performance.now() - started)});
             return this;
         } catch (error) {
@@ -100,8 +103,15 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         const cursor = this.eventSource.getViewCursor();
         const navigation = await this.readNavigation({resourceId, projectId}).catch(() => undefined);
         if (!navigation || navigation.directories.some(directory => directory.stale) || this.navigationChangedSince(cursor)) return;
-        for (const id of Object.keys(navigation.statuses))
-            navigation.statuses[id] = this.services.projects.remoteMounts?.sessionStatus.records?.(id) ?? [];
+        const target = resolveBrowserTarget(resourceId);
+        for (const id of Object.keys(navigation.statuses)) {
+            const rows = this.services.projects.remoteMounts?.sessionStatus.records?.(id) ?? [];
+            if (id === projectId && rows.length > 64 && target.kind === 'remote' && target.nativeSessionId && this.scheduleStatus.has(id)) {
+                // Keep the selected session on the critical path. The existing stream supplies the sidebar.
+                navigation.statuses[id] = rows.filter(row => row.profileId === target.profileId && row.sessionId === target.nativeSessionId);
+                this.deferredStatuses.add(id);
+            } else navigation.statuses[id] = rows;
+        }
         this.initialNavigation = navigation;
     }
     private shouldPrepareSidebar(page: ConversationWorkbenchRequest['initialPage']): boolean {
@@ -291,7 +301,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     }
     private selectProject(projectId: string): void {
         for (const id of this.interests) if (id !== projectId) {
-            this.interests.delete(id); this.statusStops.get(id)?.();
+            this.interests.delete(id); this.deferredStatuses.delete(id); this.statusStops.get(id)?.();
         }
         this.observeStatus(projectId);
     }
@@ -302,13 +312,17 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         const stop = this.eventSource.addSource('remoteStatus', listener => {
             // Read the latest complete projection once per window, before assigning a view sequence.
             let timer: ReturnType<typeof setTimeout> | undefined;
-            const unsubscribe = status.subscribe(projectId, () => {
+            const schedule = () => {
                 timer ??= setTimeout(() => {
                     timer = undefined;
+                    this.deferredStatuses.delete(projectId);
                     listener({projectId, rows: status.records?.(projectId) ?? []});
                 }, 150);
-            });
-            return () => {clearTimeout(timer); unsubscribe();};
+            };
+            const unsubscribe = status.subscribe(projectId, schedule);
+            this.scheduleStatus.set(projectId, schedule);
+            if (this.deferredStatuses.has(projectId)) schedule();
+            return () => {clearTimeout(timer); this.scheduleStatus.delete(projectId); unsubscribe();};
         });
         this.statusStops.set(projectId, () => {stop(); this.statusStops.delete(projectId);});
     }
