@@ -31,15 +31,11 @@ export function roomLinkState(db:WorkflowDatabase,roomId:string) {
 }
 
 export function roomSummaryRows(db:WorkflowDatabase):RoomSummary[] {
-    const rows=db.prepare(`SELECT d.room_id AS id,json_extract(d.document,'$.room.settings.title') AS title,
-        json_extract(d.document,'$.room.createdAt') AS createdAt,json_extract(d.document,'$.room.updatedAt') AS updatedAt,
-        json_extract(d.document,'$.room.archive.at') AS archivedAt,json_extract(d.document,'$.room.archive.expiresAt') AS archiveExpiresAt,
-        json_extract(d.document,'$.room.branches') AS branches
-        FROM workflow_room_documents d JOIN node_invocations i USING(room_id) JOIN chain_branches b USING(branch_id)
-        JOIN chain_runs r USING(run_id) LEFT JOIN workflow_branch_plans p USING(branch_id)
-        WHERE json_extract(d.document,'$.room.lifecycleMode')='interactive' AND b.parent_branch_id IS NULL
-        AND json_extract(d.document,'$.purged') IS NULL
-        AND json_array_length(coalesce(p.plan,r.plan),'$.nodes')=1`).all() as (Omit<RoomSummary,'branches'> & {branches:string|null})[];
+    const rows=db.prepare(`SELECT d.room_id AS id,d.title,d.created_at AS createdAt,d.updated_at AS updatedAt,
+        d.archived_at AS archivedAt,d.expires_at AS archiveExpiresAt,d.branches
+        FROM workflow_room_documents_navigation d JOIN node_invocations i USING(room_id) JOIN chain_branches b USING(branch_id)
+        JOIN chain_runs_navigation r USING(run_id) LEFT JOIN workflow_branch_plans_navigation p USING(branch_id)
+        WHERE d.mode='interactive' AND b.parent_branch_id IS NULL AND d.purged IS NULL AND coalesce(p.stages,r.stages)=1`).all() as (Omit<RoomSummary,'branches'> & {branches:string|null})[];
     return rows.map(({branches,archivedAt,archiveExpiresAt,...row})=>({...row,managed:true,archivedAt:archivedAt ?? undefined,archiveExpiresAt:archiveExpiresAt ?? undefined,
         branches:(JSON.parse(branches ?? '[]') as NonNullable<RoomSummary['branches']>).filter(b=>b.id!=='main')}));
 }

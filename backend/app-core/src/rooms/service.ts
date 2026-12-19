@@ -34,8 +34,9 @@ const log = createModuleLogger('room');
 export class RoomService implements RoomBackend {
     private disposed = false;
     constructor(private readonly services: Services,private readonly workflows?:RoomWorkflowAccess,private readonly speech?:RoomSpeech, private readonly requireAccess?: () => void) {}
-    async listRooms(projectId: string) {
-        return roomSummaries(await this.store(projectId), this.services.kernel.kernel, projectId);
+    async listRooms(projectId: string, selection?:'unmanaged') {
+        const store=await this.store(projectId);
+        return roomSummaries(selection==='unmanaged'?{list:id=>store.unmanaged(id)}:store,this.services.kernel.kernel,projectId);
     }
     async roomTargets(projectId: string) {
         await this.authorize(projectId);

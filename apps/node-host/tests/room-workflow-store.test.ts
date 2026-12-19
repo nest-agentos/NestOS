@@ -193,7 +193,7 @@ it('upgrades a version-one checkpoint and reconciles its existing Room reservati
         raw.exec("INSERT INTO node_invocations VALUES('inv','main','one','',1,'running','[]','[]','room',NULL,NULL)");
         raw.exec("INSERT INTO budget_reservations VALUES('inv-room','run',25,0); INSERT INTO workflow_exchanges VALUES('inv',0,'digest')");
         const db=await openStore();
-        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:10});
+        expect(raw.prepare('PRAGMA user_version').get()).toMatchObject({user_version:11});
         expect(db.turnState('room')).toMatchObject({invocationId:'inv',phaseId:undefined,status:'running'});
         expect(raw.prepare('SELECT phase FROM workflow_exchanges').get()).toMatchObject({phase:'inv'});
         expect(db.hasLegacyRoomBudget('inv')).toBe(true);
@@ -757,4 +757,28 @@ it('keeps a staged remote result retryable on storage faults and releases downst
     expect(view.budget).toMatchObject({spent:cap,reserved:0});
     expect(view.snapshots.filter(s=>s.producer.nodeId==='remote')).toHaveLength(1);
     expect(view.invocations.find(i=>i.nodeId==='sink')?.status).toBe('queued');
+});
+
+it('keeps navigation synchronized for Room edits, archive, purge and rollback',async()=>{
+    const db=await openStore();
+    db.createRun('start','run','main',{...plan,nodes:[{nodeId:'one'}]} as unknown as typeof plan,'confirmed');
+    const {roomId}=db.beginAttempt('attempt',attempt);
+    const raw=await rawDatabase();
+    try{
+        const document=JSON.stringify({room:{settings:{title:'Title'},createdAt:10,updatedAt:11,
+            lifecycleMode:'interactive',branches:[],messages:['PRIVATE']}});
+        raw.prepare('INSERT INTO workflow_room_documents VALUES(?,?,?)').run(roomId,1,document);
+        expect(db.adoptedRooms([roomId,'unknown'])).toEqual(new Set([roomId]));
+        expect(db.roomSummaries()).toMatchObject([{id:roomId,title:'Title'}]);
+        expect(db.listRuns(undefined,true,undefined,false).runs).toHaveLength(1);
+        raw.exec("UPDATE workflow_room_documents SET document=json_set(document,'$.room.archive.at',20,'$.room.settings.title','Changed')");
+        expect(db.listRuns(undefined,true,undefined,false).runs).toHaveLength(0);
+        expect(db.roomSummaries()).toMatchObject([{title:'Changed',archivedAt:20}]);
+        raw.exec("BEGIN; UPDATE workflow_room_documents SET document=json_set(document,'$.purged',1); ROLLBACK");
+        expect(db.roomSummaries()).toHaveLength(1);
+        raw.exec("UPDATE workflow_room_documents SET document=json_set(document,'$.purged',1)");
+        expect(db.roomSummaries()).toEqual([]);
+        expect(db.listRuns().runs).toEqual([]);
+        expect(db.adoptedRooms([roomId])).toEqual(new Set([roomId]));
+    }finally{raw.close();}
 });

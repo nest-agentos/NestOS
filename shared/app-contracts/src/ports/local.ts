@@ -21,7 +21,9 @@ export interface LocalApplicationServices {
     };
     roomWorkflows?: import('./room-chains').RoomWorkflowOperatorPort;
     roomBackend?: Pick<import('./application-client').ApplicationBackend,
-        'listRooms'|'roomTargets'|'roomMentions'|'previewRoomReferences'|'readRoom'|'changeRoom'>;
+        'roomTargets'|'roomMentions'|'previewRoomReferences'|'readRoom'|'changeRoom'> & {
+            listRooms?(projectId:string,selection?:'unmanaged'):Promise<import('./rooms').RoomSummary[]>;
+        };
     sessionArchiveFiles?: import('./session-archive').SessionArchiveFiles;
     archivedNativeDeletion?: {
         request: NonNullable<import('./application-client').ApplicationBackend['requestArchivedNativeDeletion']>;

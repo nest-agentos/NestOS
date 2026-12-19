@@ -34,7 +34,7 @@ function runStatusFilter(status:WorkflowRunFilter):string {
     if (status==='waiting_approval') return 'EXISTS ('+latest+" AND i.status='waiting_approval')";
     if (status==='running') return 'EXISTS ('+latest+" AND i.status IN ('running','queued','canceling'))";
     if (status==='completed') return '(SELECT count(*) FROM ('+latest+
-        ") AS stages WHERE stages.status IN ('completed','partial_completed'))=json_array_length(coalesce(p.plan,r.plan),'$.nodes')";
+        ") AS stages WHERE stages.status IN ('completed','partial_completed'))=coalesce(p.stages,r.stages)";
     return fail('INVALID_WORKFLOW_FILTER');
 }
 
@@ -149,6 +149,11 @@ export class SqliteRoomWorkflowStore {
     roomDocument(roomId:string) {return readRoomDocument(this.db,roomId);}
     roomLink(roomId:string) {return roomLink(this.db,roomId);}
     roomSummaries() {return roomSummaryRows(this.db);}
+    adoptedRooms(ids:string[]){
+        const rows=this.db.prepare('SELECT room_id FROM workflow_room_documents_navigation WHERE room_id IN (SELECT value FROM json_each(?))')
+            .all(JSON.stringify(ids)) as Array<{room_id:string}>;
+        return new Set(rows.map(row=>row.room_id));
+    }
 
     enrollDiscussion(op:string,document:RoomDocument,plan:SubPlanSpec,confirmation:string,spent:number) {
         const {room}=document,run=room.id;
@@ -620,25 +625,25 @@ export class SqliteRoomWorkflowStore {
     listRuns(after?:WorkflowRunCursor,rootsOnly=false,status?:WorkflowRunFilter,archived?:boolean) {
         if (after && (!Number.isSafeInteger(after.createdAt) || typeof after.runId!=='string' || typeof after.branchId!=='string'))
             return fail('INVALID_WORKFLOW_CURSOR');
-        const sql=`SELECT run_id AS runId,branch_id AS branchId,r.created_at AS createdAt,
-            json_extract(coalesce(p.plan,r.plan),'$.title') AS title,d.room_id AS roomId,
-            coalesce(b.archived_at,json_extract(d.document,'$.room.archive.at')) AS archivedAt,
+        const sql=`SELECT run_id AS runId,branch_id AS branchId,clock.created_at AS createdAt,
+            CASE WHEN p.branch_id IS NULL THEN r.title ELSE p.title END AS title,d.room_id AS roomId,
+            coalesce(b.archived_at,d.archived_at) AS archivedAt,
             (d.room_id IS NULL OR EXISTS(SELECT 1 FROM chain_branches child WHERE child.parent_branch_id=b.branch_id)) AS hasChildren
-            FROM chain_runs r JOIN chain_branches b USING(run_id)
-            LEFT JOIN workflow_branch_plans p USING(branch_id)
-            LEFT JOIN workflow_room_documents d ON d.room_id=(SELECT i.room_id FROM node_invocations i
+            FROM chain_runs clock JOIN chain_runs_navigation r USING(run_id) JOIN chain_branches b USING(run_id)
+            LEFT JOIN workflow_branch_plans_navigation p USING(branch_id)
+            LEFT JOIN workflow_room_documents_navigation d ON d.room_id=(SELECT i.room_id FROM node_invocations i
                 WHERE i.branch_id=b.branch_id AND i.room_id IS NOT NULL ORDER BY i.attempt_seq DESC LIMIT 1)
-                AND json_array_length(coalesce(p.plan,r.plan),'$.nodes')=1
-                AND json_extract(d.document,'$.room.lifecycleMode')='interactive'`;
-        const archivedExpr="coalesce(b.archived_at,json_extract(d.document,'$.room.archive.at'))";
-        const terms=["json_extract(d.document,'$.purged') IS NULL",
+                AND coalesce(p.stages,r.stages)=1
+                AND d.mode='interactive'`;
+        const archivedExpr="coalesce(b.archived_at,d.archived_at)";
+        const terms=["d.purged IS NULL",
             ...(archived===true ? [`${archivedExpr} IS NOT NULL`] : archived===false ? [`${archivedExpr} IS NULL`] : []),
             ...(rootsOnly?['b.parent_branch_id IS NULL']:[])];
         if (status!==undefined) terms.push(runStatusFilter(status));
-        if (after) terms.push(rootsOnly?'(r.created_at<? OR (r.created_at=? AND (r.run_id,b.branch_id)>(?,?)))':
-            '(r.created_at,r.run_id,b.branch_id)<(?,?,?)');
-        const rows=this.db.prepare(sql+' WHERE '+terms.join(' AND ')+(rootsOnly?' ORDER BY r.created_at DESC,r.run_id,b.branch_id':
-            ' ORDER BY r.created_at DESC,r.run_id DESC,b.branch_id DESC')+' LIMIT 51')
+        if (after) terms.push(rootsOnly?'(clock.created_at<? OR (clock.created_at=? AND (clock.run_id,b.branch_id)>(?,?)))':
+            '(clock.created_at,clock.run_id,b.branch_id)<(?,?,?)');
+        const rows=this.db.prepare(sql+' WHERE '+terms.join(' AND ')+(rootsOnly?' ORDER BY clock.created_at DESC,clock.run_id,b.branch_id':
+            ' ORDER BY clock.created_at DESC,clock.run_id DESC,b.branch_id DESC')+' LIMIT 51')
             .all(...(after?[after.createdAt,...(rootsOnly?[after.createdAt]:[]),after.runId,after.branchId]:[])) as WorkflowRunSummary[];
         const runs=this.runProgress(rows.slice(0,50)).map(row=>({...row,archivedAt:row.archivedAt ?? undefined})),last=runs.at(-1);
         return {runs,next:rows.length>50 && last ? {createdAt:last.createdAt,runId:last.runId,branchId:last.branchId}:undefined};
@@ -658,11 +663,11 @@ export class SqliteRoomWorkflowStore {
 
     private runProgress(rows:WorkflowRunSummary[]):WorkflowRunSummary[] {
         if (!rows.length) return rows;
-        const stages=this.db.prepare(`SELECT b.branch_id AS id,json_array_length(coalesce(p.plan,r.plan),'$.nodes') AS total,
+        const stages=this.db.prepare(`SELECT b.branch_id AS id,coalesce(p.stages,r.stages) AS total,
             sum(CASE WHEN i.status IN ('completed','partial_completed') THEN 1 ELSE 0 END) AS done,
             max(CASE i.status WHEN 'waiting_approval' THEN 6 WHEN 'paused_human' THEN 5 WHEN 'paused_auth' THEN 4
                 WHEN 'running' THEN 3 WHEN 'queued' THEN 3 WHEN 'blocked' THEN 2 WHEN 'canceled' THEN 1 ELSE 0 END) AS activity
-            FROM chain_branches b JOIN chain_runs r USING(run_id) LEFT JOIN workflow_branch_plans p USING(branch_id)
+            FROM chain_branches b JOIN chain_runs_navigation r USING(run_id) LEFT JOIN workflow_branch_plans_navigation p USING(branch_id)
             LEFT JOIN node_slots n ON n.branch_id=b.branch_id AND n.node_id<>'$input' AND n.scope_tag=''
             LEFT JOIN node_invocations i ON i.branch_id=b.branch_id AND i.node_id=n.node_id AND i.scope_tag='' AND i.attempt_seq=n.allocated_seq
             WHERE b.branch_id IN (SELECT value FROM json_each(?)) GROUP BY b.branch_id`).all(JSON.stringify(rows.map(row=>row.branchId))) as

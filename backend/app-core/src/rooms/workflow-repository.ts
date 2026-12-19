@@ -20,6 +20,7 @@ export interface WorkflowRepository {
     roomDocument(roomId:string):RoomDocument|undefined;
     roomLink(roomId:string):RoomWorkflowLink|undefined;
     roomSummaries():RoomSummary[];
+    adoptedRooms?(ids:string[]):Set<string>;
     enrollDiscussion(op:string,roomData:RoomDocument,plan:SubPlanSpec,confirmation:string,spent:number):void;
     writeRoomDocument(roomId:string,expected:number,roomData:RoomDocument,operationId:string,actor?:string):void;
     openStageRoom(roomId:string,roomData:RoomDocument):void;

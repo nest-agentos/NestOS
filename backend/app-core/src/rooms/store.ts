@@ -117,6 +117,14 @@ export class RoomStore {
     private path(projectId: string): string {
         return `/var/lib/projects/${projectId}/rooms.seq`;
     }
+    async unmanaged(projectId:string):Promise<RoomSummary[]>{
+        const legacy=await this.listLegacy(projectId);
+        if(!legacy.length)return legacy;
+        const db=await this.workflow(projectId);
+        if(!db)return legacy;
+        const adopted=db.adoptedRooms?.(legacy.map(row=>row.id));
+        return legacy.filter(row=>!(adopted?.has(row.id)??db.roomDocument(row.id)));
+    }
     async list(projectId: string): Promise<RoomSummary[]> {
         const [legacy,db]=await Promise.all([this.listLegacy(projectId),this.workflow(projectId)]);
         const current=db?.roomSummaries() ?? [];
