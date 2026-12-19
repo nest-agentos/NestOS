@@ -173,7 +173,12 @@ it.each([
                 expect(peer.read).toHaveBeenCalledTimes(nativeReads);
                 const panel = coldEditor.querySelector('.workbench-tabs__panel:not([hidden])')!;
                 const openDocument = vi.spyOn(cold, 'openResource').mockResolvedValueOnce(undefined);
-                panel.querySelector<HTMLAnchorElement>('a[href="doc/design/session-swarm-kanban-event-flows.md"]')!.click();
+                const link = await vi.waitFor(() => {
+                    const anchor = panel.querySelector<HTMLAnchorElement>('a[href="doc/design/session-swarm-kanban-event-flows.md"]');
+                    expect(anchor).not.toBeNull();
+                    return anchor!;
+                });
+                link.click();
                 await vi.waitFor(() => expect(openDocument).toHaveBeenCalledWith(
                     folderBrowserPath(project.path) + '/@files/doc/design/session-swarm-kanban-event-flows.md'));
                 openDocument.mockRestore();
