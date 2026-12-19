@@ -3,7 +3,7 @@ import {projectReference} from './project-reference';
 import {reportChatDispatchFailure} from './chat-dispatch-diagnostics';
 import {composerNavigation} from './composer-navigation';
 import {sessionReferenceCandidates} from '../independent/session-references';
-import {resolveChatImageResize} from '../components/input/image-processing-session';
+import {resolveChatImageResize} from '../components/input/chat-image-resize';
 import {mountEditorTitleBar} from './content-titlebar';
 import {mountEditableChatTitle} from './editable-chat-title';
 import {chatAttachmentMenu} from './chat-attachment-menu';

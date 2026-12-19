@@ -1,4 +1,4 @@
-import {resolveChatImageResize} from './image-processing-session';
+import {resolveChatImageResize} from './chat-image-resize';
 import {getLocale} from '@nestos/common';
 import {presentChatButton} from '../../independent/button-presentation';
 import {diagnoseDictation} from '../../shell/dictation-diagnostics';
@@ -33,9 +33,9 @@ import { TokenMeterPlugin } from './plugins/TokenMeterPlugin';
 import { PopupPanel } from '@nestos/llm-ui';
 import type { PopupItem } from '@nestos/llm-ui';
 import { AttachmentManager } from './AttachmentManager';
-import {knownImageFileState} from './image-file-state';
+import {knownImageFileState} from './image-file-cache';
 import {ImageResizeSettings} from './ImageResizeSettings';
-import {type ImageResizePolicy} from '@nestos/image-parser';
+import type {ImageResizePolicy} from '@nestos/image-parser';
 import { ToolOutputPanel } from './ToolOutputPanel';
 import { HelpPanel } from './HelpPanel';
 import { SkillPanel } from './SkillPanel';

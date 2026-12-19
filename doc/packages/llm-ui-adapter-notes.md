@@ -186,7 +186,7 @@ Markdown 嵌入统一通过 MDxController 设置 `scrollMode: 'host'`，正文�
 
 图片编辑统一使用 independent/createImageEditingPort，兼容 File 输入经 file-image-editing 桥接；面板 commit 保存成功后才关闭。远程 ConversationComposer 保存原图和参数到宿主不透明存储，输入设置一起恢复；新草稿按 harness attachmentKinds 开放附件。保存使用版本 CAS 和 operationId 核对，不自动重放未知写入。独立视图的 images 配置自动装配端口并拥有其释放，不关闭宿主存储或借入的 processor。
 
-图片处理共用 ImageProcessingSession；renderAttachments 只渲染，输入与策略变化显式调度。独立图片宿主通过 subscribeResize 通知变化，getRevision 同步提供策略版本。ConversationComposer 独立保存可变草稿和冻结提交；拥有 composer 存储时不双写原生草稿，仅按相同 submissionId 的回执清理匹配版本，不以最近 turn 或空草稿推断接纳。
+图片处理在首次使用时加载。纯文本输入仅校验缩放偏好，含图片编辑元数据的草稿先加载图片校验器再恢复。旧输入框在处理器加载完成前阻止提交，移除图片或销毁视图后忽略迟到的结果。图片处理共用 ImageProcessingSession；renderAttachments 只渲染，输入与策略变化显式调度。独立图片宿主通过 subscribeResize 通知变化，getRevision 同步提供策略版本。ConversationComposer 独立保存可变草稿和冻结提交；拥有 composer 存储时不双写原生草稿，仅按相同 submissionId 的回执清理匹配版本，不以最近 turn 或空草稿推断接纳。
 
 FlowParameterForm 的 images/json 字段通过 FlowImageFields 按 imageConstraints 校验可选 MIME、总字节和数量限制，返回标准 image_url 或宿主不透明资源引用并显示预览；Flow 核心没有固定上传上限，宿主上传预算独立生效。数量、总大小、格式、文件读取、上传和预览失败显示具体原因。flow-images 内存日志只保存 operationId、requestId、阶段、错误分类、数量、字节和格式，不记录文件名、正文或原始异常消息；上传错误 requestId 可关联宿主审计。提交等待当前文件读取完成，清除或关闭后忽略迟到结果。库恢复通过 app.flow-library.restore 交给应用层协调，UI 不自行发布修订。
 

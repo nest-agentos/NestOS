@@ -1,6 +1,6 @@
-import {resolveChatImageResize} from './image-processing-session';
+import {resolveChatImageResize} from './chat-image-resize';
 import {t} from '@nestos/common';
-import {type ImageResizePolicy} from '@nestos/image-parser';
+import type {ImageResizePolicy} from '@nestos/image-parser';
 
 export class ImageResizeSettings {
     private readonly select = document.createElement('select');

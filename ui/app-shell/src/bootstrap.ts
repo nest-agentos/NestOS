@@ -58,7 +58,6 @@ import type { EditorFileType as FileTypeDefinition } from './browser/types';
 import {NavigationRequest, NAVIGATION_EVENTS, formatDefaultFileTitle, traceBoot, setBootTraceEnabled} from '@nestos/common';
 import { MenuItem } from '@nestos/ui-common-adapter';
 import { EditorFactory, MOBILE_NAVIGATION_QUERY } from '@nestos/ui-common-adapter';
-import { Workbench } from './core/Workbench';
 import { setupMobileWorkspaceView } from './navigation/mobile-workspace-view';
 import { installMobileViewport } from './navigation/mobile-viewport';
 import { installMobileShellState } from './navigation/mobile-shell-state';
@@ -575,7 +574,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         const preparedNavigation = wsConfig.slug === 'notes' ? startupNotesNavigation
             : prepared && 'navigation' in prepared ? prepared.navigation : undefined;
         if (wsConfig.slug === 'notes') startupNotesNavigation = undefined;
-        const [navigation, study] = await Promise.all([
+        const [{Workbench}, navigation, study] = await Promise.all([
+            import('./core/Workbench'),
             !initialResource && !wsConfig.files && ['standard', 'agent'].includes(strategyType)
                 ? preparedNavigation ?? backend.navigationView({root: workspaceRoot(wsConfig.workspaceName), scope: elementId, fileFavorites}) : undefined,
             plugins?.includes('cloze:cloze') || options.studyGeneration || (strategyType === 'standard' && !wsConfig.readOnly)

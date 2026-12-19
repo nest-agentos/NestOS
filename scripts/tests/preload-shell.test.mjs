@@ -1,6 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
+import {startupChunk} from '../startup-chunks.mjs';
 import {preloadShell} from '../preload-shell.mjs';
 
 const handler = preloadShell({
@@ -103,7 +104,11 @@ test('only preloads the project draft on its own route', () => {
 });
 
 test('a merged optional implementation in shared startup assets is a build error', () => {
-    for (const id of ['/node_modules/yaml/browser/index.js', '/libraries/mdxeditor/src/services/front-matter.ts',
+    for (const id of ['/node_modules/yaml/browser/index.js', '/node_modules/js-yaml/dist/js-yaml.mjs',
+        '/ui/app-shell/src/core/Workbench.ts', '/ui/app-shell/src/projects/tag-editor-dialog.ts',
+        '/node_modules/@nestos/image-parser/dist/processing.js', '/libraries/image-parser/src/source.ts',
+        '/node_modules/@nestos/ocr/dist/index.js', '/libraries/llm-ui/src/ocr-session.ts',
+        '/node_modules/@nestos/llm-ui/dist/voice-Hej230Zm.js', '/libraries/mdxeditor/src/services/front-matter.ts',
         '/node_modules/@nestos/mdxeditor/dist/front-matter-1a2b3c4d.js', '/libraries/vfs-core/src/utils/serialization.ts',
         '/node_modules/@nestos/vfs-core/dist/serialization.js', '/libraries/llm-ui/src/settings/host.ts',
         '/ui/app-shell/src/projects/project-diagnostic-settings.ts', '/libraries/ui-common/src/settings-form-recovery.ts',
@@ -115,4 +120,15 @@ test('a merged optional implementation in shared startup assets is a build error
             'rpc.js': {...bundle['rpc.js'], dynamicImports: ['optional.js']}};
         assert.doesNotThrow(() => handler('', {bundle: deferred}));
     }
+});
+
+test('startup helpers coalesce without bundling the optional features into those groups', () => {
+    const chunkFor = (path, exports = []) => startupChunk(path, {getModuleInfo: () => ({exports})});
+    assert.equal(chunkFor('/shared/common/src/utils/digest.ts'), 'core-base');
+    assert.equal(chunkFor('/ui/app-shell/src/navigation/page-history.ts'), 'shell-navigation');
+    assert.equal(chunkFor('/ui/app-shell/src/navigation/assistant-dialog.ts'), undefined);
+    assert.equal(chunkFor('/node_modules/@nestos/ui-common/dist/chunk-Fixture.js', ['SettingsBaseEditor']), 'settings-base');
+    assert.equal(chunkFor('/node_modules/js-yaml/dist/js-yaml.mjs'), 'js-yaml');
+    assert.equal(chunkFor('/node_modules/yaml/browser/index.js'), 'yaml');
+    assert.equal(chunkFor('/libraries/image-parser/src/processing.ts'), undefined);
 });

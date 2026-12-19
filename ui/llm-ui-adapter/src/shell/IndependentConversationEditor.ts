@@ -2,7 +2,7 @@ import {projectReference} from './project-reference';
 import {composerNavigation, navigationCommandEntries} from './composer-navigation';
 import type {NativeCommandProvider} from '../independent/native-composer';
 import {type ConversationControls, type EditorOptions} from '../contracts';
-import {resolveChatImageResize} from '../components/input/image-processing-session';
+import {resolveChatImageResize} from '../components/input/chat-image-resize';
 import {mountNativeRecovery} from '../independent/native-recovery';
 import {mountEditorTitleBar} from './content-titlebar';
 import {mountEditableChatTitle} from './editable-chat-title';

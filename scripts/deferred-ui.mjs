@@ -1,5 +1,11 @@
 // Match source and packaged modules before Rollup renames or merges chunks.
 const implementations = [
+    ['image-parser', /\/image-parser\/(?:src|dist)\//],
+    ['ocr', /\/ocr\/(?:src|dist)\//],
+    ['ocr', /\/llm-ui\/(?:src|dist)\/ocr-session(?:-[\w-]+)?\.[jt]s$/],
+    ['voice', /\/llm-ui\/(?:src|dist)\/voice(?:-[\w-]+)?\.[jt]s$/],
+    ['tag-editor', /\/app-shell\/src\/projects\/tag-editor-dialog\.ts$/],
+    ['file-workbench', /\/app-shell\/src\/core\/Workbench\.ts$/],
     ['yaml', /\/node_modules\/(?:yaml|js-yaml|front-matter)\//],
     ['front-matter', /\/mdxeditor\/(?:src\/services|dist)\/front-matter(?:-[\w-]{8})?\.[jt]s$/],
     ['manifest-codec', /\/vfs-core\/(?:src\/utils|dist)\/serialization\.[jt]s$/],

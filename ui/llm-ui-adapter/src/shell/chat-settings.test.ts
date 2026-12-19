@@ -3,7 +3,7 @@ import {expect, it, vi} from 'vitest';
 import type {ChatView} from '@nestos/llm-ui';
 import type {ChatInputSettings} from '../domain/ports/IChatInputPresenter';
 import {chatSelectors, mountChatSettings, readThinkingPreset, thinkingSelection} from './chat-settings';
-import {resolveChatImageResize} from '../components/input/image-processing-session';
+import {resolveChatImageResize} from '../components/input/chat-image-resize';
 
 function fixture(supported = true, initial: ChatInputSettings = {executionMode: 'chat'}) {
     const root = document.createElement('div'), configureInput = vi.fn(), settings: ChatInputSettings = {...initial};

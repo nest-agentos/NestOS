@@ -7,7 +7,7 @@ export type {NativeChatView} from './independent/native';
 export type { NativeChatBindingOptions } from './independent/native';
 
 export type {NativeCommandProvider} from './independent/native-composer';
-export {createImageEditingPort} from './independent/image-editing';
+export {createLazyImageEditingPort as createImageEditingPort} from './independent/image-chat-view';
 export type {ImageEditingHost, ImageAssetMetadata} from './independent/image-editing';
 
 export type {ImageChatOptions} from './independent/image-chat-view';

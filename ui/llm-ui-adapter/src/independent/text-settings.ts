@@ -1,4 +1,4 @@
-import {resolveResize} from '@nestos/image-parser/processing';
+import {resolveChatImageResize} from '../components/input/chat-image-resize';
 import type {ChatInputSettings} from '../domain/ports/IChatInputPresenter';
 
 const booleans = ['streamMode', 'thinkingEnabled', 'webSearchEnabled'] as const;
@@ -13,7 +13,7 @@ export function chatSettings(selection: Readonly<Record<string, string>> | undef
         result[key] = value === '' ? undefined : Number(value);
     }
     for (const key of strings) if (selection && Object.hasOwn(selection, key)) Object.assign(result, {[key]: selection[key] || undefined});
-    if (selection?.imageResize) result.imageResize = resolveResize(JSON.parse(selection.imageResize));
+    if (selection?.imageResize) result.imageResize = resolveChatImageResize(JSON.parse(selection.imageResize), {mode: 'max-edge', maxEdge: 1024});
     if (base.executionModeLocked) result.executionMode = base.executionMode;
     return result;
 }

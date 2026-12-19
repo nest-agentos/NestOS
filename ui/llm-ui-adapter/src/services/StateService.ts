@@ -24,7 +24,7 @@ export class StateService {
     async readDraftCandidate(sessionId: string, branch: string): Promise<{raw?: ConversationUIState; state: UIState | null}> {
         const raw = await this.engine.getUIState(sessionId) ?? undefined;
         readBranchDraft(raw, branch);
-        return {raw, state: raw ? fromConversationState(raw, branch) : null};
+        return {raw, state: raw ? await fromConversationState(raw, branch) : null};
     }
 
     saveOperations(sessionId: string, records: readonly import('@nestos/llm-ui').OperationRecord[]): Promise<readonly import('@nestos/llm-ui').OperationRecord[]> {
@@ -37,7 +37,7 @@ export class StateService {
     async saveUIState(sessionId: string, state: UIState, branch = 'main', replaceConflictId?: string): Promise<void> {
         const started = Date.now();
         try {
-            const patch = toConversationState(state, branch);
+            const patch = await toConversationState(state, branch);
             if (patch.branchDrafts) await this.drafts.save(sessionId, branch, patch, replaceConflictId);
             else await this.engine.updateUIState(sessionId, patch);
         } catch (error) {reportStateError('save', sessionId, started, error); throw error;}
@@ -59,25 +59,25 @@ export class StateService {
     }
 }
 
-function toConversationState(state: UIState, branch: string): ConversationUIState {
+async function toConversationState(state: UIState, branch: string): Promise<ConversationUIState> {
     return {
         collapseStates: state.collapse_states,
         historyVisibility: state.history_visibility,
         ...(state.input_text !== undefined ? {branchDrafts: {[branch]: {inputText: state.input_text, inputAgentId: state.input_agent_id,
             ...(state.input_token !== undefined ? {inputToken: readToken(state.input_token)} : {}),
-            ...(state.input_files !== undefined ? {inputFiles: JSON.parse(JSON.stringify(readDraftFiles(state.input_files)))} : {}),
+            ...(state.input_files !== undefined ? {inputFiles: JSON.parse(JSON.stringify(await readDraftFiles(state.input_files)))} : {}),
             inputTarget: state.input_target, ...(state.input_arguments ? {inputArguments: JSON.parse(JSON.stringify(state.input_arguments))} : {}),
             ...(state.input_context ? {inputContext: readInputContextDraft(state.input_context)} : {})}}} : {}),
     };
 }
 
-export function fromConversationState(state: ConversationUIState, branch: string): UIState {
+export async function fromConversationState(state: ConversationUIState, branch: string): Promise<UIState> {
     return {
         collapse_states: state.collapseStates ?? {},
         history_visibility: state.historyVisibility,
         input_text: state.branchDrafts?.[branch]?.inputText,
         input_token: readToken(state.branchDrafts?.[branch]?.inputToken),
-        input_files: state.branchDrafts?.[branch]?.inputFiles === undefined ? undefined : readDraftFiles(state.branchDrafts[branch].inputFiles),
+        input_files: state.branchDrafts?.[branch]?.inputFiles === undefined ? undefined : await readDraftFiles(state.branchDrafts[branch].inputFiles),
         input_agent_id: state.branchDrafts?.[branch]?.inputAgentId,
         input_target: state.branchDrafts?.[branch]?.inputTarget,
         input_arguments: readInputDraft(state.branchDrafts?.[branch]?.inputArguments),

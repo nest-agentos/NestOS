@@ -1,6 +1,6 @@
 import {createModuleLogger, sha256Hex, t} from '@nestos/common';
-import {validateSpec, type ImageSpec} from '@nestos/image-parser/processing';
-import {knownImageFileState, setImageFileState} from '../components/input/image-file-state';
+import type {ImageSpec} from '@nestos/image-parser/processing';
+import {cacheImageFileState, knownImageFileState} from '../components/input/image-file-cache';
 import {draftFileId, restoreDraftFileId, validDraftToken} from '../domain/draft-file-identity';
 import {fileBytes} from '../utils/file-bytes';
 
@@ -20,10 +20,10 @@ export class DraftFilesCodec {
     constructor(private readonly port?: DraftFilePort) {}
     encode(files: readonly File[]): Promise<DraftFileRecord[]> {return Promise.all(files.map(file => this.encodeFile(file)));}
     async decode(value: unknown): Promise<File[]> {
-        const records = readDraftFiles(value);
+        const records = await readDraftFiles(value);
         return Promise.all(records.map(async stored => {
             const file = await this.decodeRaw(stored);
-            if (stored.image) setImageFileState(file, {...stored.image, original: await this.decodeRaw(stored.image.original)});
+            if (stored.image) cacheImageFileState(file, {...stored.image, original: await this.decodeRaw(stored.image.original)});
             return file;
         }));
     }
@@ -70,16 +70,21 @@ export class DraftFilesCodec {
 }
 
 /** Validate the whole reference envelope before performing any asset reads. */
-export function readDraftFiles(value: unknown): DraftFileRecord[] {
+export async function readDraftFiles(value: unknown): Promise<DraftFileRecord[]> {
     if (!Array.isArray(value) || !value.every(validRecord)) throw invalid('DRAFT_FILE_METADATA_INVALID');
-    return structuredClone(value);
+    const records: DraftFileRecord[] = structuredClone(value);
+    if (records.some(record => record.image)) {
+        const {validateSpec} = await import('@nestos/image-parser/processing');
+        try {for (const record of records) if (record.image) validateSpec(record.image.spec);}
+        catch {throw invalid('DRAFT_FILE_METADATA_INVALID');}
+    }
+    return records;
 }
 function validRecord(value: unknown): value is DraftFileRecord {
     if (!validBase(value)) return false;
     const image = (value as DraftFileRecord).image;
     if (image === undefined) return true;
-    if (!image || typeof image.id !== 'string' || !Number.isSafeInteger(image.revision) || image.revision < 0 || !validBase(image.original)) return false;
-    try {validateSpec(image.spec); return true;} catch {return false;}
+    return !!image && typeof image.id === 'string' && Number.isSafeInteger(image.revision) && image.revision >= 0 && validBase(image.original);
 }
 function validBase(value: unknown): value is DraftFileBase {
     if (!value || typeof value !== 'object') return false;

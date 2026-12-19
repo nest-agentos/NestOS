@@ -86,7 +86,7 @@ export class NativeChatStore {
         return this.controls.readComposerAsset!(id).then(bytes => {signal.throwIfAborted(); return new Blob([bytes], {type: ref.mimeType});});
     }
     private async restore(): Promise<void> {
-        this.images.restore(this.document.chatImages as Parameters<StoredChatImages['restore']>[0], this.document.files as Parameters<StoredChatImages['restore']>[1]);
+        await this.images.restore(this.document.chatImages as Parameters<StoredChatImages['restore']>[0], this.document.files as Parameters<StoredChatImages['restore']>[1]);
         const stored = this.document.independentChat as StoredChat | undefined;
         if (stored) {
             if (stored.version !== 1 || typeof stored.draft?.text !== 'string' || !Array.isArray(stored.draft.attachments)
@@ -101,7 +101,7 @@ export class NativeChatStore {
         const codec = new DraftDataCodec({put: bytes => this.controls.putComposerAsset!(bytes), read: id => this.controls.readComposerAsset!(id)});
         const old = data ? await codec.decode(data) : undefined, document = data ? JSON.parse(data) : undefined;
         const files = old?.files ?? restoreRemoteAttachments(this.controls.snapshot?.()?.draftAttachments ?? []);
-        const records = document?.version === 2 ? readDraftFiles(document.files) : [];
+        const records = document?.version === 2 ? await readDraftFiles(document.files) : [];
         const signal = new AbortController().signal;
         const attachments = await Promise.all(files.map(async (file, index) => ({id: draftFileId(file), revision: records[index]?.image?.revision ?? 0,
             file: records[index] ? {id: records[index].id, name: file.name, mimeType: file.type} : await this.upload(file, {signal})})));

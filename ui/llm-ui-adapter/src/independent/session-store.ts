@@ -8,7 +8,7 @@ import {AssetService} from '../services/AssetService';
 import {DraftPersistence, readBranchDraft, type BranchDraft} from '../services/DraftPersistence';
 import {persistOperations} from '../services/OperationPersistence';
 import {SessionUIStateWriter} from '../services/conditional-ui-state';
-import {readDraftFiles} from '../services/DraftFilesCodec';
+import {readDraftFiles, type DraftFileRecord} from '../services/DraftFilesCodec';
 import {readInputDraft} from '../domain/input-draft';
 import {isTargetRef} from '@nestos/llm-flow/contracts';
 import {validDraftToken} from '../domain/draft-file-identity';
@@ -44,7 +44,8 @@ export class SessionChatStore {
             if (initial) store.writer.seed(initial);
             store.persistence.observe(sessionId, branch, store.raw);
             const stored = readBranchDraft(store.raw, branch) as StoredBranch | undefined;
-            store.saved = restore(stored); store.images.restore(stored?.inputImageMetadata, readDraftFiles(stored?.inputFiles ?? []));
+            const files = await readDraftFiles(stored?.inputFiles ?? []);
+            store.saved = restore(stored, files); await store.images.restore(stored?.inputImageMetadata, files);
             reportRestore(operationId, sessionId, branch, stage, started); return store;
         } catch (error) {
             const raw = (error as {code?: unknown})?.code;
@@ -119,8 +120,8 @@ function reportRestore(operationId: string, sessionId: string, branch: string, s
         if (code) log.warn('chat.draft.restore', data); else log.debug('chat.draft.restore', data);
     } catch { /* Diagnostics cannot change draft restoration. */ }
 }
-function restore(stored?: StoredBranch): ComposerDraft {
-    const legacy = restoreLegacy(stored);
+function restore(stored: StoredBranch | undefined, files: DraftFileRecord[]): ComposerDraft {
+    const legacy = restoreLegacy(stored, files);
     if (stored?.inputView) {
         const value = stored.inputView;
         if (value.version !== 1 || typeof value.draft?.text !== 'string' || !Array.isArray(value.draft.attachments)
@@ -131,8 +132,7 @@ function restore(stored?: StoredBranch): ComposerDraft {
     }
     return legacy;
 }
-function restoreLegacy(stored?: StoredBranch): ComposerDraft {
-    const files = readDraftFiles(stored?.inputFiles ?? []);
+function restoreLegacy(stored: StoredBranch | undefined, files: DraftFileRecord[]): ComposerDraft {
     const context = readInputContextDraft(stored?.inputContext);
     return {revision: 0, textRevision: 0, scopeId: stored?.inputToken ?? randomUUID(), text: stored?.inputText ?? '', target: stored?.inputTarget,
         input: readInputDraft(stored?.inputArguments),

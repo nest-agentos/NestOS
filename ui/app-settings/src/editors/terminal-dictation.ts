@@ -20,7 +20,7 @@ async function loadDictation() {
     const operationId = randomUUID(), started = performance.now();
     const details = () => ({operationId, stage: 'load', durationMs: Math.round(performance.now() - started)});
     try {
-        const module = await import('@nestos/ui-common');
+        const module = await import('./terminal-input');
         log.info('terminal.dictation', {...details(), result: 'success'});
         return module;
     } catch {

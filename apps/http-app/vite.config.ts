@@ -1,5 +1,6 @@
 import {STARTUP_ZH, STARTUP_EN} from '../../shared/common/src/i18n/startup-strings';
 import { moduleSeparationPlugin } from '../../scripts/check-module-separation.mjs';
+import {startupChunk} from '../../scripts/startup-chunks.mjs';
 import {deferredUI} from '../../scripts/deferred-ui.mjs';
 import {preloadShell} from '../../scripts/preload-shell.mjs';
 import {firstPaintStyles} from '../../scripts/first-paint.mjs';
@@ -57,12 +58,7 @@ export default defineConfig({
             !id.includes('/node_modules/yaml/') && deferredUI(id) !== 'settings-base'}, output: {
             experimentalMinChunkSize: 2 * 1024,
             onlyExplicitManualChunks: true,
-            manualChunks(id, {getModuleInfo}) {
-                const feature = deferredUI(id, getModuleInfo(id)?.exports);
-                if (feature === 'settings-base' || feature === 'project-settings' || feature === 'manifest-codec') return feature;
-                if (id.includes('/node_modules/yaml/')) return 'yaml';
-                if (id.endsWith('/common/src/i18n/zh-CN.ts')) return 'locale-zh';
-            },
+            manualChunks: startupChunk,
         }},
         commonjsOptions: {strictRequires: true} },
     optimizeDeps: { exclude: workspaceExcludes() },

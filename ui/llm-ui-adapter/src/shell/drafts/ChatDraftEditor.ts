@@ -8,7 +8,7 @@ import {draftLoading} from './draft-loading';
 import {reportChatDispatchFailure, type ChatDiagnosticReporter} from '../chat-dispatch-diagnostics';
 import {draftPreparationDiagnostics} from './preparation-diagnostics';
 import {remotePromptTargets, draftHarnessTarget} from './remote-prompt-targets';
-import {resolveChatImageResize} from '../../components/input/image-processing-session';
+import {resolveChatImageResize} from '../../components/input/chat-image-resize';
 import {chatAttachmentMenu} from '../chat-attachment-menu';
 import {mountChatInputMenu} from '../chat-input-menu';
 import {refreshDraftTarget, restoreDraftTarget} from '../../independent/restore-draft-target';

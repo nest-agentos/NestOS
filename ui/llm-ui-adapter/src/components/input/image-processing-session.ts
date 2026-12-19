@@ -1,11 +1,6 @@
 import {DEFAULT_IMAGE_POLICY, IMAGE_PROCESSOR_VERSION, resolveResize, type ImageProcessor, type ImageResizePolicy, type ImageSource, type ImageSpec} from '@nestos/image-parser/processing';
 import {randomUUID, t} from '@nestos/common';
 
-/** Product default; explicit user and agent policies retain precedence. */
-export function resolveChatImageResize(override?: ImageResizePolicy, agent?: ImageResizePolicy): ImageResizePolicy {
-    return resolveResize(override, agent ?? {mode: 'max-edge', maxEdge: 1600});
-}
-
 /** Shared processing ownership and policy checks for both composer adapters. */
 export class ImageProcessingSession {
     private processor?: ImageProcessor;

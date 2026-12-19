@@ -1,8 +1,10 @@
 # @nestos/llm-ui-adapter
 
-NestOS 对独立 llm-ui 的适配与原产品编辑器兼容入口。通用 Chat + Flow 在 ../../libraries/llm-ui，仅依赖 mdxeditor；本包公开依赖实际领域契约，不宣称单依赖。
+NestOS 对独立 llm-ui 的适配与原产品编辑器兼容入口。通用 Chat 和 Flow 位于 `../../libraries/llm-ui`。适配层通过 `loadChatRendering` 在渲染正文或打印时加载 `@nestos/mdxeditor/render`。
 
 新的 Session/native ChatView 绑定通过 /independent 导出，宿主保留其 source、台账和连接生命周期。原 /chat、/conversation、/settings、/startup 入口继续保留项目草稿、配置、Flow 业务表单、导航及原编辑器行为。
+
+纯文本草稿、普通附件和缩放偏好使用轻量契约，无需加载 `@nestos/image-parser`。恢复带图片编辑信息的草稿时按需加载 `/processing`，校验整批记录后才读取附件。首次处理图片时加载图片源和处理器，打开编辑对话框时再加载图片编辑界面及样式。图片处理中或加载失败时暂停发送，移除图片或关闭视图后丢弃迟到的加载结果。
 
 独立输入框的 `/prompt 内容` 显式保存常用提示词，`/prompt` 列出并回填，均不发送；存储通过当前用户的 `PromptHistoryPort` 注入，独立于自动记录的输入历史。每次列出或保存会读取整个常用提示词文件，不提供分页或索引。`/history` 从当前绑定的已加载用户消息生成目录，按真实消息身份定位，按需加载更早消息；`/context-length 数字` 设置上下文历史长度。
 

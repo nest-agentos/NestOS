@@ -6,7 +6,7 @@ import { ChatInputTemplates } from '../templates/ChatInputTemplates';
 import { downscaleImageForOcr } from '../../utils/imageDownscale';
 import { t } from '@nestos/common';
 import { OcrReviewPanel } from './OcrReviewPanel';
-import {ImageAttachments} from './ImageAttachments';
+import {DeferredImageAttachments} from './deferred-image-attachments';
 import type {ImageResizePolicy} from '@nestos/image-parser';
 import type { PopupPanel, PopupItem } from '@nestos/llm-ui';
 
@@ -36,7 +36,7 @@ export interface AttachmentManagerOptions {
 
 export class AttachmentManager {
     canRecover(): boolean { return !this.activeOcr && !this.ocrPanel?.visible && !this.images.busy; }
-    readonly images: ImageAttachments;
+    readonly images: DeferredImageAttachments;
     private readonly previews = new AttachmentImagePreviews();
     private ocrPanel: OcrReviewPanel | null = null;
     private addPopup: PopupPanel | null = null;
@@ -45,7 +45,7 @@ export class AttachmentManager {
     private activeOcr?: AbortController;
 
     constructor(private opts: AttachmentManagerOptions) {
-        this.images = new ImageAttachments({getFiles: opts.getFiles, setFiles: files => {opts.setFiles(files); this.renderAttachments();},
+        this.images = new DeferredImageAttachments({getFiles: opts.getFiles, setFiles: files => {opts.setFiles(files); this.renderAttachments();},
             getResize: () => opts.getImageResize?.() ?? {mode: 'max-edge', maxEdge: 1024}, setResize: opts.setImageResize,
             flush: opts.flushFiles, persist: opts.persistFiles, changed: () => {opts.onImageStateChange?.();}});
         this.unsubscribe = opts.ocr?.subscribe(() => this.renderAttachments());

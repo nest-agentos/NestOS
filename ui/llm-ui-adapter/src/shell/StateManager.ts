@@ -241,7 +241,7 @@ export class StateManager {
     }
 
     async loadUIState(initial?: ConversationManifest, branch = initial?.currentBranch ?? this.branch): Promise<UIState | null> {
-        const result = initial ? (initial.uiState ? fromConversationState(initial.uiState, branch) : null)
+        const result = initial ? (initial.uiState ? await fromConversationState(initial.uiState, branch) : null)
             : await this.stateService.loadUIState(this.sessionId, branch);
         if (initial) this.stateService.observeDraft?.(this.sessionId, branch, initial.uiState);
         this.branch = branch;

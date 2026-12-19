@@ -5,6 +5,7 @@ import {cleanupGroup} from '../src/lifecycle/cleanup-group';
 import {pageEntries, type PageHost} from '../src/workspaces/page-entry';
 
 const loaded = vi.hoisted(() => vi.fn());
+vi.mock('../src/core/Workbench', () => {loaded('file-workbench'); return {};});
 vi.mock('../src/superadmin/managed-session', () => {loaded('management'); return {};});
 vi.mock('../src/superadmin/workbench-panels', () => {loaded('confirmations'); return {};});
 vi.mock('../src/superadmin/BlackboardView', () => {loaded('blackboard'); return {};});

@@ -1,5 +1,5 @@
 import {t} from '@nestos/common';
-import {knownImageFileState} from './image-file-state';
+import {knownImageFileState} from './image-file-cache';
 
 /** Preview URLs follow immutable attachment versions and are never persisted. */
 export class AttachmentImagePreviews {

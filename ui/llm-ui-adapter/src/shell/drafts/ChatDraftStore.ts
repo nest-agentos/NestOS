@@ -35,7 +35,7 @@ export class ChatDraftStore {
         const decoded = await this.codec.decode(this.controls.initialData);
         this.config = decoded.config ?? this.config;
         const document = this.controls.initialData ? JSON.parse(this.controls.initialData) : undefined;
-        this.images.restore(document?.chatImages, document?.files);
+        await this.images.restore(document?.chatImages, document?.files);
         const records = await this.filesCodec.encode(decoded.files);
         const attachments = records.map((record, index) => {
             this.files.set(record.id, decoded.files[index]);
