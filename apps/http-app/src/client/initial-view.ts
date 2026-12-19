@@ -22,7 +22,9 @@ export function initialView(hash: string) {
     const deferEvents = chat || pageInView || useAppBusPageEvents(route.slug);
     const initialRead = chat ? undefined : initialReadRequest(route);
     // Twin source settings can request model connections without leaving their workspace.
-    const deferCatalogs = !!initialRead?.twin || editor === 'chat' || isRemoteChat || isFileOrLightweightRoute || route.slug === 'emails';
+    // The project draft factory waits for catalogs before mounting its composer.
+    const draft = resourceId && !isRemoteChat && resolveBrowserTarget(resourceId).kind === 'project-draft';
+    const deferCatalogs = !!initialRead?.twin || (editor === 'chat' && !draft) || isRemoteChat || isFileOrLightweightRoute || route.slug === 'emails';
     if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
     return {workspace: initialWorkspaceRead(route), deferEvents, deferCatalogs, pageInView, page: route.slug,
         initialRead, request, editor: isRemoteChat ? 'native' : editor};

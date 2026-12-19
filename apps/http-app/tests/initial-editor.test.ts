@@ -21,6 +21,8 @@ it('prepares the same file bootstrap for readable and legacy project file URLs',
 it('includes draft preferences in the resource bootstrap and defers the event stream', () => {
     const path = '/folder:x1/@new', view = initialView('#/workbench/x1/draft');
     expect(view.deferEvents).toBe(true);
+    expect(view.deferCatalogs).toBe(false);
+    expect(initialView('#/workbench/x1/session/harness/codex/native').deferCatalogs).toBe(true);
     expect(view.request?.resourceId).toBe(path);
     expect(view.request?.documents).toEqual(INITIAL_CHAT_DOCUMENTS);
     expect(view).toEqual(initialView('#/workbench/' + encodeURIComponent(path)));

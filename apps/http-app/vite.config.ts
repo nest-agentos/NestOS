@@ -35,7 +35,7 @@ export default defineConfig({
         fallback: ['/client/hosted-application.ts'],
         nativeConversation: [entry('@nestos/llm-ui-adapter/conversation'), entry('@nestos/app-shell/projects'),
             '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
-        projectDraft: [entry('@nestos/llm-ui-adapter/session-editor'), entry('@nestos/app-shell/projects'),
+        projectDraft: [entry('@nestos/llm-ui-adapter/session-editor'), '/shell/drafts/ChatDraftEditor.ts', entry('@nestos/app-shell/projects'),
             '/client/live-connection.ts', entry('@nestos/app-shell/document-selection')],
         workbenchRoot: [entry('@nestos/app-shell/projects')],
         routes: {
