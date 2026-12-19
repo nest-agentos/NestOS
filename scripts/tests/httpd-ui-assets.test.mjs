@@ -56,3 +56,14 @@ test('serves the preceding asset generation after its release directory is recla
     assert.ok(readFileSync(path.join(f.staging,asset.file)).length);
     assert.ok(result.previousUiAssets.every(row => row.file !== asset.file));
 });
+
+test('retains old scripts without carrying over their build-specific Brotli variants', t => {
+    const f = fixture(t), prior = f.release('20260101T000000', 'prior');
+    writeFileSync(path.join(prior.directory, 'dist/assets/prior-abcdefgh.js.br'), 'encoded');
+    writeFileSync(path.join(prior.directory, 'release.json'), JSON.stringify({files:treeRecords(prior.directory,'dist')}));
+    writeFileSync(path.join(f.staging, 'dist/assets/current-abcdefgh.js.br'), 'encoded');
+    const result = retainUiAssets(f.root, f.staging);
+    assert.equal(result.retained, 1);
+    assert.deepEqual(result.uiAssets.map(row => row.file), ['dist/assets/current-abcdefgh.js']);
+    assert.deepEqual(result.previousUiAssets.map(row => row.file), ['dist/assets/prior-abcdefgh.js']);
+});

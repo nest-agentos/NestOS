@@ -3,7 +3,8 @@ import {copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, realpathSyn
 import {fileHash, readJSON, treeRecords} from './httpd-build-cache.mjs';
 
 const releaseId = /^\d{8}T\d{6}-[a-f0-9]{8}(?:-dirty)?$/;
-const hashedAsset = row => /^dist\/assets\/[\w.-]+-[\w-]{8,}\.[\w.]+$/.test(row.file);
+// Encodings are local to each build. Old tabs can still use the retained originals.
+const hashedAsset = row => !row.file.endsWith('.br') && /^dist\/assets\/[\w.-]+-[\w-]{8,}\.[\w.]+$/.test(row.file);
 
 /** Preserve two source generations, never recursively copy their retained assets or HTML. */
 export function retainUiAssets(releases, staging, limit = 2) {

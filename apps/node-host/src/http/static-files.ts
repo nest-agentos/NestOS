@@ -5,17 +5,19 @@ import path from 'node:path';
 import { gzip, brotliCompress, constants } from 'node:zlib';
 import { promisify } from 'node:util';
 import { FSError } from '@nestos/vfs-core';
+import { precompressedAsset } from './precompressed-asset';
 
 const compress = promisify(gzip), brotli = promisify(brotliCompress);
 type Encoding = 'br' | 'gzip' | undefined;
 type Asset = { body: Buffer; etag: string };
 const assets = new Map<string, { ready: Promise<Asset>; size: number }>();
 let cachedBytes = 0;
-function asset(file: string, revision: string, encoded: Encoding): Promise<Asset> {
-    const key = JSON.stringify([file, revision, encoded]), cached = assets.get(key);
+function asset(root: string, file: string, revision: string, encoded: Encoding): Promise<Asset> {
+    const key = JSON.stringify([root, file, revision, encoded]), cached = assets.get(key);
     if (cached) { assets.delete(key); assets.set(key, cached); return cached.ready; }
-    const entry: { size: number; ready: Promise<Asset> } = { size: 0, ready: readFile(file).then(async body => {
-        if (encoded === 'br') body = await brotli(body, {params: {[constants.BROTLI_PARAM_QUALITY]: 5}});
+    const entry: { size: number; ready: Promise<Asset> } = { size: 0, ready: readFile(file).then(async (body: Buffer) => {
+        if (encoded === 'br') body = await precompressedAsset(root, file, body)
+            ?? await brotli(body, {params: {[constants.BROTLI_PARAM_QUALITY]: 5}});
         else if (encoded === 'gzip') body = await compress(body);
         if (assets.get(key) === entry) { entry.size = body.length; cachedBytes += entry.size; trimAssets(); }
         return { body, etag: '"' + createHash('sha256').update(body).digest('base64url') + '"' };
@@ -27,14 +29,21 @@ function trimAssets(): void {
         const key = assets.keys().next().value!; cachedBytes -= assets.get(key)!.size; assets.delete(key);
     }
 }
+async function staticTarget(root: string, pathname: string): Promise<string> {
+    const target = path.resolve(root, `.${decodeURIComponent(pathname === '/' ? '/index.html' : pathname)}`);
+    if (!inside(root, target)) throw new FSError('EACCES', 'Static path is outside the UI root');
+    const resolved = await realpath(target);
+    if (!inside(root, resolved)) throw new FSError('EACCES', 'Static path is outside the UI root');
+    if (/\.br$/i.test(target) || /\.br$/i.test(resolved)) throw new FSError('ENOENT', 'Static file not found');
+    return target;
+}
 export async function serveStatic(response: ServerResponse, method: string, directory: string, pathname: string, acceptEncoding: boolean | string, ifNoneMatch?: string): Promise<void> {
     const root = await realpath(directory);
-    const target = path.resolve(root, `.${decodeURIComponent(pathname === '/' ? '/index.html' : pathname)}`);
-    if (!inside(root, target) || !inside(root, await realpath(target))) throw new FSError('EACCES', 'Static path is outside the UI root');
+    const target = await staticTarget(root, pathname);
     const info = await stat(target);
     if (!info.isFile()) throw new FSError('ENOENT', 'Static file not found');
     const encoded = /\.(html|m?js|css|json|svg)$/.test(target) ? encoding(acceptEncoding) : undefined;
-    const { body, etag } = await asset(target, `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`, encoded);
+    const { body, etag } = await asset(root, target, `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`, encoded);
     const immutable = /\/assets\/[^/]+-[\w-]{8,}\.[\w.]+$/.test(target);
     const unchanged = ifNoneMatch?.split(',').some(value => value.trim().replace(/^W\//, '') === etag || value.trim() === '*');
     response.writeHead(unchanged ? 304 : 200, { 'Content-Type': mime(target), ...(!unchanged ? { 'Content-Length': body.length } : {}),
