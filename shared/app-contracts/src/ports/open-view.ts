@@ -2,6 +2,7 @@ import type {ApplicationServices, ApplicationBackend} from './application-client
 import type {WorkbenchView, SessionEditorInitialData} from './session';
 
 export interface OpenViewRequest {
+    incrementalStatuses?: boolean;
     resourceId?: string;
     documents: string[];
     workbench: NonNullable<Parameters<ApplicationBackend['workbenchView']>[0]>;
@@ -21,7 +22,13 @@ export interface ApplicationViewSources {
     mounts: import('./projects').ProjectRemoteMountChange | undefined;
     navigation: import('@nestos/vfs-core').FSEvent;
     conversation: {resourceId: string};
-    remoteStatus: {projectId: string; rows: readonly import('@nestos/cells-driver/harness').HarnessStatusRow[]};
+    remoteStatus: {
+        projectId: string;
+        rows: readonly import('@nestos/cells-driver/harness').HarnessStatusRow[];
+        revision?: number;
+        /** Non-negative positions reuse baseline rows. Negative positions address new rows via -1-index. */
+        delta?: {base: number; order: number[]; observedAt: [number, number][]};
+    };
     session: Parameters<Parameters<ApplicationServices['sessionManager']['onEvent']>[0]>[0];
     global: Parameters<Parameters<ApplicationServices['sessionManager']['onGlobalEvent']>[0]>[0];
     applicationEvents: undefined;

@@ -1,3 +1,4 @@
+import {expandStatus} from './status-projection';
 import {randomUUID} from '@nestos/common';
 import {bindViewSources, overlay as delegate} from '../lifecycle/view-sources';
 import type {ApplicationBackend, ApplicationServices, ApplicationViewEvent, ApplicationViewSources, ConversationWorkbenchView, PreparedConversation, SessionEditorInitialData, WorkbenchNavigationView, WorkbenchView} from '@nestos/app-contracts/services';
@@ -20,6 +21,7 @@ function indexStatuses(rows: StatusRows): StatusIndex {
 /** Adapt one owned view observation to existing UI ports without extra remote listeners. */
 export class WorkbenchSources {
     private readonly listeners = new Map<keyof ApplicationViewSources, Set<(value: any) => void>>();
+    private readonly statusBaselines = new Map<string, ApplicationViewSources['remoteStatus']>();
     private readonly statuses = new Map<string, {rows: StatusRows; index?: StatusIndex}>();
     private stop?: () => void;
     private closed = false;
@@ -37,7 +39,7 @@ export class WorkbenchSources {
         if (this.cursor < snapshot.firstSequence - 1) this.recover('WORKBENCH_OBSERVATION_GAP');
         else for (const event of snapshot.events) this.deliver(event);
     }
-    close(): void {this.closed = true; this.stop?.(); this.stop = undefined; this.listeners.clear(); this.statuses.clear();}
+    close(): void {this.closed = true; this.stop?.(); this.stop = undefined; this.listeners.clear(); this.statuses.clear(); this.statusBaselines.clear();}
     private on<K extends keyof ApplicationViewSources>(topic: K, listener: (value: ApplicationViewSources[K]) => void): () => void {
         let listeners = this.listeners.get(topic);
         if (!listeners) this.listeners.set(topic, listeners = new Set());
@@ -58,15 +60,24 @@ export class WorkbenchSources {
         if (event.sequence > 0) {if (event.sequence <= this.cursor) return; this.cursor = event.sequence;}
         if (!(event.topic === 'repository' && event.value?.kind === 'ui-state' || event.topic === 'mounts' && event.value?.kind === 'status'))
             this.changes.set(event.topic, this.cursor);
-        if (event.topic === 'remoteStatus') this.statuses.set(event.value.projectId, {rows: event.value.rows});
-        for (const listener of [...(this.listeners.get(event.topic) ?? [])]) listener(event.value);
+        let value = event.value;
+        if (event.topic === 'remoteStatus') {
+            const id = event.value.projectId;
+            const snapshot = expandStatus(this.statusBaselines.get(id), event.value);
+            if (!snapshot) {this.recover('WORKBENCH_STATUS_GAP'); return;}
+            if (snapshot.revision !== undefined) this.statusBaselines.set(id, snapshot);
+            this.statuses.set(id, {rows: snapshot.rows});
+            value = snapshot;
+        }
+        for (const listener of [...(this.listeners.get(event.topic) ?? [])]) listener(value);
     }
     private recover(code: string): void {
         if (this.closed || this.recovering) return;
         const operationId = randomUUID(), started = performance.now();
+        this.statusBaselines.clear();
         this.cursor = this.opening.eventSnapshot().cursor;
         console.warn('[Workbench observation]', {operation: 'workbench.observe', stage: 'reconcile', result: 'failure', code, operationId, durationMs: 0});
-        this.recovering = this.opening.readNavigation({projectId: null}).then(view => {
+        this.recovering = this.opening.readNavigation({projectId: null, resetStatuses: true}).then(view => {
             if (this.closed) return;
             this.navigation(view);
             for (const [projectId, rows] of Object.entries(view.statuses)) this.deliver({sequence: 0, topic: 'remoteStatus', value: {projectId, rows}});

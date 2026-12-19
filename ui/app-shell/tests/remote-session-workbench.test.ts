@@ -608,3 +608,26 @@ it.each([
         expect(await fileSource.fs.driver.exists('/project')).toBe(true); expect(peer.turn).toHaveBeenCalledTimes(2);
     } finally {await workbench.destroy();await runtime.dispose();await fileSource.dispose();fetch.mockRestore();sidebar.remove();main.remove();}
 });
+
+it('restores full status rows on reorder and requests fresh navigation on a missing baseline', async () => {
+    let notify!: (event: ApplicationViewEvent) => void;
+    const readNavigation = vi.fn(async () => ({statuses: {p: []}}));
+    const sources = new WorkbenchSources({cursor: 0, eventSnapshot: () => ({firstSequence: 1, cursor: 3, events: []}),
+        readNavigation, subscribe: async (listener: typeof notify) => {notify = listener; return () => {};}} as never);
+    const status = sources.services({sessionManager: {}, sessionRepository: {}, sessionFiles: {}, kernel: {kernel: {}},
+        projects: {favorites: {}, drafts: {}, remoteMounts: {sessionStatus: {}}}} as never).projects.remoteMounts!.sessionStatus;
+    const row = (id: string) => ({profileId: 'native', sessionId: id, observation: {observedAt: 1}});
+    await sources.start();
+    try {
+        const original = row('b');
+        notify({topic: 'remoteStatus', sequence: 1, value: {projectId: 'p', revision: 1, rows: [row('a'), original]}} as never);
+        notify({topic: 'remoteStatus', sequence: 2, value: {projectId: 'p', revision: 2, rows: [row('c')],
+            delta: {base: 1, order: [-1, 1], observedAt: [[1, 5]]}}} as never);
+        expect(status.records!('p')).toEqual([row('c'), {...original, observation: {observedAt: 5}}]);
+        expect(original.observation.observedAt).toBe(1);
+        notify({topic: 'remoteStatus', sequence: 3, value: {projectId: 'p', revision: 5, rows: [],
+            delta: {base: 4, order: [0], observedAt: []}}});
+        expect(readNavigation).toHaveBeenCalledExactlyOnceWith({projectId: null, resetStatuses: true});
+        await vi.waitFor(() => expect(status.records!('p')).toEqual([]));
+    } finally {sources.close();}
+});

@@ -5,6 +5,7 @@ import {remoteSessionPath, workbenchHarnessTarget} from '@nestos/app-contracts/r
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import type {ApplicationBackend, ConversationWorkbenchRequest, ConversationWorkbenchView, LocalApplicationServices, PreparedConversation, ProjectFolder, WorkbenchNavigationRequest, WorkbenchNavigationView, WorkbenchRefreshRequest, WorkbenchRefreshView, WorkbenchView} from '@nestos/app-contracts/services';
 import {readStartup} from './startup-read';
+import {StatusProjection} from './status-projection';
 import {ViewScope} from './view-scope';
 import {ViewObservation} from './view-observation';
 import {prepareConversation} from './prepare-conversation';
@@ -34,6 +35,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     private readonly interests = new Set<string>();
     private closing?: Promise<void>;
     private readonly resources = new ViewScope();
+    private incrementalStatuses = false;
+    private readonly projections = new Map<string, StatusProjection>();
     private readonly deferredStatuses = new Set<string>();
     private readonly scheduleStatus = new Map<string, () => void>();
     private readonly statusStops = new Map<string, () => void>();
@@ -41,6 +44,7 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
     private backend?:ApplicationBackend;
     async initialize(backend: ApplicationBackend, request: ConversationWorkbenchRequest): Promise<this> {
         this.backend=backend;
+        this.incrementalStatuses = request.incrementalStatuses === true;
         const started = performance.now(), operationId = randomUUID();
         try {
             const harness = workbenchHarnessTarget(request.resourceId);
@@ -66,6 +70,9 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
             if (request.resourceId === '/') await this.prepareInitialNavigation('/');
             if (this.closed) throw new FSError('EIO', 'Workbench closed');
             this.cursor = this.eventSource.getViewCursor();
+            for (const [id, projection] of this.projections) {
+                projection.reset(); this.deferredStatuses.add(id);
+            }
             for (const id of this.deferredStatuses) this.scheduleStatus.get(id)?.();
             log.info('resource.open', {operation: 'workbench.open', operationId, stage: 'prepare', result: 'success', resourceKind: target.kind, durationMs: Math.round(performance.now() - started)});
             return this;
@@ -240,6 +247,8 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         try {
             const data = await this.workbench.browser.readDirectory!(path, {projectId: request.projectId, refresh: request.refresh === true,
                 includeAncestors: true, includePaths: paths});
+            // Navigation already carries full rows. Rebase on the next source change instead of echoing them.
+            if (request.resetStatuses === true) for (const projection of this.projections.values()) projection.reset();
             const statuses: WorkbenchNavigationView['statuses'] = {};
             for (const project of (data.navigation?.projects ?? []).filter(project => !request.projectId || project.project.id === request.projectId).slice(0, 16)) {
                 const id = project.project.id;
@@ -307,6 +316,12 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         }
         this.observeStatus(projectId);
     }
+    private statusUpdate(projectId: string, rows: WorkbenchNavigationView['statuses'][string]) {
+        if (!this.incrementalStatuses) return {projectId, rows};
+        let projection = this.projections.get(projectId);
+        if (!projection) this.projections.set(projectId, projection = new StatusProjection());
+        return projection.next(projectId, rows);
+    }
     private observeStatus(projectId: string): void {
         this.interests.add(projectId);
         const status = this.services.projects.remoteMounts?.sessionStatus;
@@ -318,13 +333,15 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
                 timer ??= setTimeout(() => {
                     timer = undefined;
                     this.deferredStatuses.delete(projectId);
-                    listener({projectId, rows: status.records?.(projectId) ?? []});
+                    const rows = status.records?.(projectId) ?? [];
+                    const update = this.statusUpdate(projectId, rows);
+                    if (update) listener(update);
                 }, 150);
             };
             const unsubscribe = status.subscribe(projectId, schedule);
             this.scheduleStatus.set(projectId, schedule);
             if (this.deferredStatuses.has(projectId)) schedule();
-            return () => {clearTimeout(timer); this.scheduleStatus.delete(projectId); unsubscribe();};
+            return () => {clearTimeout(timer); this.scheduleStatus.delete(projectId); this.projections.delete(projectId); unsubscribe();};
         });
         this.statusStops.set(projectId, () => {stop(); this.statusStops.delete(projectId);});
     }

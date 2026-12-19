@@ -1,0 +1,4 @@
+/* Standalone consumers do not load the application navigation stylesheet. */
+@import '@nestos/ui-common/components.css';
+@import '@nestos/ui-common/navigation.css';
+@import './workspace.css';

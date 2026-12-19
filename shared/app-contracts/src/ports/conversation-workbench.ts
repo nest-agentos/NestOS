@@ -32,6 +32,7 @@ export interface PreparedConversation {
     issues: Partial<Record<'models' | 'commands' | 'metrics', string>>;
 }
 export interface WorkbenchOpenRequest {
+    incrementalStatuses?: boolean;
     resourceId: string;
     documents: string[];
     displayedFilesPolicy?: 'gitignore' | 'all';
@@ -40,6 +41,7 @@ export interface WorkbenchOpenRequest {
     initialPage?: { sidebar: boolean; composer: boolean; sidebarDocument?: string; historyWindow?: 'compact' };
 }
 export interface WorkbenchNavigationRequest {
+    resetStatuses?: boolean;
     projectId?: string | null;
     resourceId?: string;
     expandedPaths?: string[];

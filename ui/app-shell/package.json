@@ -14,7 +14,7 @@
     },
     "./startup": "./src/startup.ts",
     "./editor-connector": "./src/browser/editor-connector.ts",
-    "./workspace.css": "./src/styles/workspace.css",
+    "./workspace.css": "./src/styles/standalone-workspace.css",
     "./projects": "./src/projects/index.ts",
     "./kanban": "./src/kanban/index.ts",
     "./http-mail": "./src/mail/http-page.ts",

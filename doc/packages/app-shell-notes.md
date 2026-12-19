@@ -277,3 +277,9 @@ WorkbenchSidebar 只适配 WorkbenchSnapshot 与 vfs-ui SidebarState，页签 DO
 首次进入远程会话并行准备编辑器模块和会话数据。已经打开的项目草稿在自身标签页上保留项目和会话目录，切回时仍刷新草稿与配置。路径重映射、草稿提升为正式会话或关闭标签页后不再沿用旧目录。定位已打开的远程会话优先复用同一项目的路径，后端继续逐次检查访问权限。
 
 HTTP 断线时合并工作台可见性变化，收到重连通知后只同步最后一个值。过期视图由宿主重新建立，待保存的编辑与提交保留独立回执流程。
+
+### 公共样式与工作台样式
+
+跨宿主控件和导航规则由 ui-common 的 components.css、navigation.css 提供。完整应用在 app-shell/navigation.css 引入一次，工作台内部样式只定义自身布局。独立编辑器通过公开的 app-shell/workspace.css 保留完整公共样式。Web 宿主通过 UI 模块与会话编辑器共享 llm-ui-adapter/style.css，避免 HTML 全局样式再次展开相同规则。
+
+工作台请求通过 `incrementalStatuses` 声明能接收远程状态增量。客户端仅以同一项目的事件快照作基线，侧栏筛选结果不参与增量计算。基线缺失或游标中断时通过 `readNavigation` 请求重置，继续以完整状态通知原有组件。

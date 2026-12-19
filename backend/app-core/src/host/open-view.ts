@@ -119,7 +119,7 @@ async function closeOpenedView(observation: ViewObservation, view?: WorkbenchVie
 
 async function openResourceView(services: LocalApplicationServices, backend: ApplicationBackend, request: OpenViewRequest,
     createWorkbench: WorkbenchOpener = input => new ResourceWorkbench(services).initialize(backend, input)): Promise<OpenedApplicationView> {
-    const opening = await createWorkbench({resourceId: request.resourceId!, documents: request.documents, displayedFilesPolicy: request.workbench.displayedFilesPolicy,
+    const opening = await createWorkbench({...(request.incrementalStatuses && {incrementalStatuses: true}), resourceId: request.resourceId!, documents: request.documents, displayedFilesPolicy: request.workbench.displayedFilesPolicy,
         initialPage: request.initialPage ?? {sidebar: true, composer: true}});
     return {documents: opening.documents, workbench: opening.workbench, conversationWorkbench: opening,
         observation: opening.observation, cursor: opening.cursor, dispose: () => opening.dispose()};

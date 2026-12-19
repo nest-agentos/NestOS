@@ -343,3 +343,30 @@ it('includes Codex input catalogs with standard tab history without starting a t
         expect(f.conversation.send).not.toHaveBeenCalled();
     } finally {await view.dispose();}
 });
+
+it('sends one status baseline then ordered changes and resets after an observation gap', async () => {
+    const f = fixture(), rows = Array.from({length: 1000}, (_, i) => ({
+        profileId: 'native', sessionId: String(i), title: 'old', observation: {observedAt: 1},
+    }));
+    let notify!: () => void;
+    Object.assign(f.projects.remoteMounts, {sessionStatus: {records: () => rows,
+        subscribe: (_: string, changed: () => void) => {notify = changed; return () => {};}}});
+    const view = await new ConversationWorkbench(f.services).initialize(f.backend, {...request, incrementalStatuses: true});
+    const receive = vi.fn(); await view.subscribe(receive);
+    const sample = async () => {notify(); await vi.advanceTimersByTimeAsync(150);};
+    vi.useFakeTimers();
+    try {
+        await sample(); await sample();
+        expect(receive).toHaveBeenCalledOnce();
+        expect(receive.mock.calls[0][0].value.rows).toHaveLength(1000);
+        rows.shift(); rows[0].observation.observedAt = 2; rows[1].title = 'changed';
+        await sample();
+        const next = receive.mock.calls[1][0].value;
+        expect(next.rows).toEqual([rows[1]]);
+        expect(next.delta.order.slice(0, 3)).toEqual([1, -1, 3]);
+        expect(next.delta.observedAt).toEqual([[0, 2]]);
+        expect(JSON.stringify(next).length).toBeLessThan(JSON.stringify(rows).length / 10);
+        await view.readNavigation({resetStatuses: true}); await sample();
+        expect(receive.mock.calls[2][0].value.rows).toHaveLength(999);
+    } finally {vi.useRealTimers(); await view.dispose();}
+});

@@ -25,7 +25,7 @@ export function initialViewRequest(documents: string[], resource?: string): Open
                 ...(compact && {historyWindow: 'compact' as const})};
         }
     } catch { /* The normal resource loader owns malformed-route diagnostics. */ }
-    return {documents, resourceId: initialResource, branch, taskAttachmentKey: 'ui.privileged.active-task', ...(initialPage && {initialPage}),
+    return {documents, ...(initialResource && {incrementalStatuses: true}), resourceId: initialResource, branch, taskAttachmentKey: 'ui.privileged.active-task', ...(initialPage && {initialPage}),
         ...(initialSessionId && {includeFlowInvocations: false}),
         workbench: {chatControls: true, initialNavigation: !resource, initialSessionId, displayedFilesPolicy: 'gitignore' as const}};
 }

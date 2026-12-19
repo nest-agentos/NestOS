@@ -1,5 +1,4 @@
-@import '@nestos/ui-common/components.css';
-@import '@nestos/ui-common/navigation.css';
+/* The shell navigation stylesheet owns the shared controls and navigation rules. */
 
 /* Hosts supply .mm-layout, .mm-sidebar and .mm-editor-area to the editor connector. */
 
