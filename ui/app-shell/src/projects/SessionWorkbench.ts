@@ -80,6 +80,7 @@ import { EditorLease } from '../browser/editor-lease';
 import { openProjectFileEditor, localizeRemoteWriteError, type ProjectFileEditorOptions } from './project-file-editor';
 import {decodeEditorFileText, encodeEditorFileText} from '../browser/file-text';
 import { fileContentFormat } from '../browser/file-format';
+import { loadMdxEditor } from '../browser/lazy-mdx';
 import { ViewLoad, ViewLoadCancelled, LatestViewLoad } from '../lifecycle/view-load';
 import { SubscriptionScope } from '../lifecycle/subscription-scope';
 import { archiveTarget } from './archive-targets';
@@ -3292,6 +3293,9 @@ export class SessionWorkbench implements WorkspaceController {
     private async openSessionDocument(mount: HTMLElement, path: string, anchor?: string): Promise<void> {
         const source = this.active, tab = this.tabs.current, assets = this.assets;
         if (!source || !tab?.panel.contains(mount)) return;
+        // Fetch code alongside the lookup. The normal open path reports any import failure.
+        if (fileContentFormat(path).contentFormat === 'markdown') void loadMdxEditor().catch(() => {});
+        if (!assets && this.backend.projectFiles) void import('./project-file-resource-editor').catch(() => {});
         const session = assets ? {root: await this.sessionPath(source), attachments: assets.driver} : undefined;
         const folder = session ? folderPathFromBrowserPath(session.root) : folderPathFromBrowserPath(source);
         const route = await sessionDocumentRoute(path, folder ? folderBrowserPath(folder) : undefined, session);

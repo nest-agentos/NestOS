@@ -6,12 +6,11 @@ import {preloadShell} from '../../scripts/preload-shell.mjs';
 import {firstPaintStyles} from '../../scripts/first-paint.mjs';
 import { httpBuildGraph } from '../../scripts/httpd-build-graph.mjs';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, normalizePath } from 'vite';
 import { workspaceAliases, workspaceExcludes } from '../../scripts/workspace-sources.mjs';
 
-const resolveEntry = createRequire(import.meta.url).resolve;
-const entry = (specifier: string) => normalizePath(resolveEntry(specifier));
+const entry = (specifier: string) => normalizePath(fileURLToPath(import.meta.resolve(specifier)));
 
 const startupRoutes = {
     defaultSlug: 'start',
