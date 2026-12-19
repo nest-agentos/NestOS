@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import {afterEach,it,expect,vi} from 'vitest';
 import {createVFS,MemoryBackend} from '@nestos/vfs-core';
-import {ProjectStudyStore} from '../src/projects/project-study-store';
+import {ProjectStudyStore,studyCandidate} from '../src/projects/project-study-store';
 import {ProjectStudy} from '../src/projects/project-study';
 import {writeStudyMetadata} from '@nestos/mdxeditor/study';
 import {folderBrowserPath} from '@nestos/app-contracts';
@@ -17,6 +17,14 @@ async function setup(){
     const fs=await manager.openFileSystem('/');
     return vi.fn(async()=>fs);
 }
+it('skips study registration for Markdown tables while keeping cards in cells',()=>{
+    const table='| A | B |\r\n| --- | :---: |\r\n| x | y |';
+    expect(studyCandidate(table)).toBe(false);
+    expect(studyCandidate('A | B\n:--- | ---:\n1 | 2')).toBe(false);
+    expect(studyCandidate(table.replace(' x ',question))).toBe(true);
+    expect(studyCandidate('---\nstudy: {}\n---\n'+table)).toBe(true);
+    expect(studyCandidate(table+'\n:::card q')).toBe(true);
+});
 it('keeps project membership separate from notes and other projects and restores grades after reenabling',async()=>{
     const storage=await setup(),index=new ProjectStudyStore('one',storage);
     await index.track(path,'```\n--code--\n```');

@@ -1,7 +1,6 @@
 import {WORKSPACE_PATH,clozeDocumentPrefix,parseClozeStorageKey,CLOZE_DOCUMENT_KEY,projectRelativePath} from '@nestos/app-contracts';
 import {createModuleLogger,randomUUID,sha256HexSync} from '@nestos/common';
 import {type ScopedPersistenceStore} from '@nestos/mdxeditor';
-import {extractStudyCards, readStudyMetadata} from '@nestos/mdxeditor/study';
 import type {IFileSystem} from '@nestos/vfs-core';
 
 export type StudyStorage=()=>Promise<IFileSystem>;
@@ -9,9 +8,16 @@ const directory='/.nestos/project-study',log=createModuleLogger('project-study')
 const valid=(path:string)=>path.startsWith(WORKSPACE_PATH+'/')&&/\.(md|mdx|markdown|mind)$/i.test(path)
     &&path.split('/').slice(1).every(part=>part&&!part.startsWith('.'));
 export function studyCandidate(text:string){
-    return /^(?:\uFEFF?---[ \t]*\r?\n[\s\S]*?^study\s*:|:::card )|--.+--/m.test(text);
+    if (/^(?:\uFEFF?---[ \t]*\r?\n[\s\S]*?^study\s*:|:::card )/m.test(text)) return true;
+    if (!text.includes('--')) return false;
+    return text.split('\n').some(line => /--.+--/.test(line) && !tableDivider(line));
 }
-function membership(path:string,content:string){
+function tableDivider(line:string){
+    if (!line.includes('|')) return false;
+    return line.trim().replace(/^\||\|$/g,'').split('|').every(cell => /^:?-+:?$/.test(cell.trim()));
+}
+async function membership(path:string,content:string){
+    const {extractStudyCards,readStudyMetadata}=await import('@nestos/mdxeditor/study');
     const meta=readStudyMetadata(content);
     if(meta?.enabled===false)return false;
     return !!meta||extractStudyCards({id:path,kind:'document',title:''},{content,revision:''}).length>0;
@@ -78,7 +84,7 @@ export class ProjectStudyStore {
         if(!valid(path))return Promise.resolve();
         return this.persist('register',async()=>{
             const key=clozeDocumentPrefix(path)+CLOZE_DOCUMENT_KEY;
-            const enabled=studyCandidate(text)&&membership(path,text);
+            const enabled=studyCandidate(text)&&await membership(path,text);
             if(!!(await this.snapshot()).get(key)!==enabled)await this.write(key,enabled||undefined);
         });
     }

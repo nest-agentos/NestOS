@@ -3294,12 +3294,16 @@ export class SessionWorkbench implements WorkspaceController {
         const source = this.active, tab = this.tabs.current, assets = this.assets;
         if (!source || !tab?.panel.contains(mount)) return;
         // Fetch code alongside the lookup. The normal open path reports any import failure.
-        if (fileContentFormat(path).contentFormat === 'markdown') void loadMdxEditor().catch(() => {});
-        if (!assets && this.backend.projectFiles) void import('./project-file-resource-editor').catch(() => {});
+        const markdown = fileContentFormat(path).contentFormat === 'markdown';
+        if (markdown) void loadMdxEditor().catch(() => {});
         const session = assets ? {root: await this.sessionPath(source), attachments: assets.driver} : undefined;
         const folder = session ? folderPathFromBrowserPath(session.root) : folderPathFromBrowserPath(source);
         const route = await sessionDocumentRoute(path, folder ? folderBrowserPath(folder) : undefined, session);
         if (this.closed || !this.visible || this.active !== source || this.tabs.current !== tab) return;
+        if (resolveBrowserTarget(route).kind === 'project-files') {
+            if (this.backend.projectFiles) void import('./project-file-resource-editor').catch(() => {});
+            if (markdown && this.studyStorage) void import('./project-study').catch(() => {});
+        }
         await this.openLinkedFile(route, anchor);
     }
     private async editorMount(folder?: string | null, sessionId?: string, prepared?: { manifest?: ConversationManifest; project?: ProjectFolder | null }): Promise<HTMLElement> {

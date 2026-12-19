@@ -7,12 +7,10 @@ import type {ProjectFileAccess,ProjectService} from '@nestos/app-contracts/servi
 import type {MDxAdapterOptions} from '@nestos/mdx-adapter';
 import {createAssetProvider} from '@nestos/mdx-adapter';
 import {type StudyHost, type StudyDocument, type StudyDraft, type MDxPlugin, type MDxEditor} from '@nestos/mdxeditor';
-import {StudyView, readStudyMetadata, writeStudyMetadata} from '@nestos/mdxeditor/study';
 import {FSError} from '@nestos/vfs-core';
 import {decodeEditorFileText} from '../browser/file-text';
 import {ProjectStudyStore,studyCandidate,type StudyStorage} from './project-study-store';
 import {PROJECT_EDITOR_MAX_BYTES} from './large-file-preview';
-import './project-study.css';
 
 export interface ProjectStudyContext {
     bindExplanation?:StudyHost['bindExplanation'];
@@ -98,6 +96,7 @@ export class ProjectStudy {
             if(/^[.]|[\\/]/.test(name))throw new FSError('EINVAL',t('editor.studyInvalidName'));
             const path=workspacePath('/'+name);
             const signature=sha256HexSync(JSON.stringify([path,draft.content]));
+            const {readStudyMetadata,writeStudyMetadata}=await import('@nestos/mdxeditor/study');
             const meta=readStudyMetadata(draft.content);
             const content=meta||studyCandidate(draft.content)?draft.content:writeStudyMetadata(draft.content,{type:'cloze'});
             const project=await this.ctx.projects.get(id),parent=folderBrowserPath(project.path)+'/@files';
@@ -116,9 +115,21 @@ export class ProjectStudy {
         };
         return {label:t('editor.studyCreate'),documents:{save}};
     }
+    private enableEditing(host:StudyHost,id:string,dismiss:()=>void){
+        let notify:Parameters<NonNullable<StudyHost['watch']>>[0]|undefined;
+        if(this.ctx.edit)host.editCard=async(file,cardId)=>{
+            const latest=await this.ctx.projects.get(id);
+            await this.ctx.edit!(folderBrowserPath(latest.path)+'/@files'+projectRelativePath(file),cardId);
+            dismiss();
+        };
+        host.watch=listener=>{notify=listener;return ()=>{notify=undefined;};};
+        host.creation=this.creation(id,()=>notify?.({type:'sources'}));
+    }
     async show(id:string,path?:string,autoStart=false){
         const {projects,signal}=this.ctx;
-        const project=await projects.get(id);
+        const [project,{StudyView}]=await Promise.all([
+            projects.get(id),import('@nestos/mdxeditor/study'),import('./project-study.css'),
+        ]);
         signal.throwIfAborted();
         const {dialog,close,mount}=dialogFrame((project.displayName??project.name)+' · '+t('studyMeta.library'));
         const lifetime=new AbortController(),files=await source(this.ctx,project.path,lifetime.signal);
@@ -130,16 +141,7 @@ export class ProjectStudy {
             dismiss();
         });
         host.bindExplanation=this.ctx.bindExplanation;
-        if(this.ctx.create&&this.ctx.projects.workspaceAccess(project)==='rw'){
-            let notify:Parameters<NonNullable<StudyHost['watch']>>[0]|undefined;
-            if(this.ctx.edit)host.editCard=async(file,cardId)=>{
-                const latest=await projects.get(id);
-                await this.ctx.edit!(folderBrowserPath(latest.path)+'/@files'+projectRelativePath(file),cardId);
-                dismiss();
-            };
-            host.watch=listener=>{notify=listener;return ()=>{notify=undefined;};};
-            host.creation=this.creation(id,()=>notify?.({type:'sources'}));
-        }
+        if(this.ctx.create&&projects.workspaceAccess(project)==='rw')this.enableEditing(host,id,dismiss);
         document.body.append(dialog);dialog.showModal();
         const view=new StudyView(mount,host);
         dialog.onclose=()=>{
