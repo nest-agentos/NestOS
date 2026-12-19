@@ -35,3 +35,15 @@ it('counts actual executions of a reused SQLite statement inside the current req
     expect(timed).toContain('reads=2 metadata=0 control=2 writes=0');
     expect(timed).not.toMatch(/secret|private/);
 });
+
+it('bounds the ordered point trace and exposes only fixed families, counts and sizes',async()=>{
+    const {recordBatch}=await import('../src/storage/record-flow');
+    const point={path:'/var/lib/kanban/automation.seq',field:'__vfs_seq__:management-current/1/private'};
+    const header=profileSeqReads(()=>{
+        for(let i=0;i<82;i++)recordBatch([point],['秘密']);
+        return seqTiming();
+    });
+    expect(header).toContain('/current/1/6');
+    expect(header).toContain('skipped=2');
+    expect(header).not.toMatch(/private|秘密|automation.seq/);
+});

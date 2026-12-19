@@ -1,3 +1,4 @@
+import {profileFlow,flowTiming} from '../storage/record-flow';
 import {profileSql,sqlTiming} from '../storage/profile-sql';
 import {AsyncLocalStorage} from 'node:async_hooks';
 import {setSeqReadMetricProvider,type SeqReadMetric} from '@nestos/vfs-core';
@@ -30,10 +31,10 @@ function record(sample:SeqReadMetric){
     if(sample.failed)row.failures++;
     rows.set(id,row);
 }
-export function profileSeqReads<T>(run:()=>T):T{return profileSql(()=>scope.run(new Map(),run));}
+export function profileSeqReads<T>(run:()=>T):T{return profileSql(()=>profileFlow(()=>scope.run(new Map(),run)));}
 export function seqTiming(){
     const rows=scope.getStore();
     if(!rows)return;
     const seq=[...rows].map(([id,row])=>`seq-${id};dur=${row.ms.toFixed(1)};desc="reads=${row.reads} keys=${row.keys} bytes=${row.bytes} failures=${row.failures}"`).join(', ');
-    return [sqlTiming(),seq].filter(Boolean).join(', ')||undefined;
+    return [sqlTiming(),seq,flowTiming()].filter(Boolean).join(', ')||undefined;
 }

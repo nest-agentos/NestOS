@@ -1,3 +1,4 @@
+import {recordBatch} from './record-flow';
 import {instrumentSql} from './profile-sql';
 import { performance } from 'node:perf_hooks';
 import { SqliteSidecarDb, type RowDatabase } from '@nestos/vfsdriver-local';
@@ -8,6 +9,12 @@ type DatabaseSyncConstructor = new (path: string) => DatabaseSync;
 
 export class NodeSqliteSidecarDb extends SqliteSidecarDb {
     private constructor(db: DatabaseSync) { super(instrumentSql(db), 'full'); }
+
+    override async getRecordFieldsMany(points:readonly {path:string;field:string}[]){
+        const values=await super.getRecordFieldsMany(points);
+        recordBatch(points,values);
+        return values;
+    }
 
     static async open(filePath: string): Promise<NodeSqliteSidecarDb> {
         assertNodeVersion();

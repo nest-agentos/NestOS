@@ -50,3 +50,24 @@ it('updates live cleanup and approval summaries in the receipt transaction',asyn
         expect(await read()).toMatchObject({state:'completed'});
     }finally{await manager.dispose();}
 });
+
+it('migrates compact conversation rows and publishes consistent batched updates without proposal bodies',async()=>{
+    const {conversationSummaries,conversationIndexKey}=await import('../src/kanban/conversation-index');
+    const {manager}=await createVFS({rootBackend:new MemoryBackend()});
+    try{
+        const fs=await manager.openFileSystem('/'),legacy=new KanbanAutomationJournal(fs);
+        await legacy.open();
+        await legacy.update('record-conversation:c',()=>({id:'c',boardId:'b',binding:{projectId:'p',directory:'PRIVATE'}}));
+        await legacy.update('decision-conversation-proposal:c',()=>({record:{title:'Start',content:'PRIVATE'}}));
+        const baseline=await conversationSummaries(legacy,['c']);
+        const journal=new KanbanAutomationJournal(fs,{projection:deliveryProjection});
+        await journal.open();
+        expect(await conversationSummaries(journal,['c'])).toEqual(baseline);
+        await journal.updateMany([{key:'decision-native:c',change:()=>({sessionId:'s'})},
+            {key:'decision-conversation-proposal:c',change:()=>({record:{title:'Updated',content:'PRIVATE'}})}]);
+        const reads=vi.spyOn(journal,'getMany');
+        expect(await conversationSummaries(journal,['c'])).toMatchObject([{title:'Updated',sessionId:'s',binding:{projectId:'p'}}]);
+        expect(reads).toHaveBeenCalledExactlyOnceWith([conversationIndexKey('c')]);
+        expect(JSON.stringify(await journal.get(conversationIndexKey('c')))).not.toContain('PRIVATE');
+    }finally{await manager.dispose();}
+});
