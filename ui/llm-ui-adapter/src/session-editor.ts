@@ -1,5 +1,4 @@
 import {EditorOptions} from './contracts';
-import {IndependentSessionEditor} from './shell/IndependentSessionEditor';
 import {savedPromptControls} from './saved-prompt-controls';
 import type {RetainedWorkspaceHandoff} from './shell/drafts/workspace-handoff';
 import {normalizeEditorOptions} from '@nestos/ui-common-adapter';
@@ -112,6 +111,8 @@ export const createLLMFactory = (
         const createPromise = (async () => {
             let editor: IEditor | undefined;
             try {
+                const {IndependentSessionEditor} = await import('./shell/IndependentSessionEditor');
+                options.signal?.throwIfAborted();
                 editor = new IndependentSessionEditor(container, editorOptions, handoff);
                 await editor.init(container, options.initialContent);
                 return editor;

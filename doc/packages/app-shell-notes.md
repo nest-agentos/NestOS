@@ -267,3 +267,7 @@ WorkbenchSidebar 只适配 WorkbenchSnapshot 与 vfs-ui SidebarState，页签 DO
 创建项目先显示弹窗，再通过 ProjectService.navigationFolders 单次读取项目/组织目录分组；不读取完整 Session 导航，也不逐个目录调用 forFolder。分组加载中、失败及重试状态保留输入；关闭后丢弃迟到结果，未就绪时禁止实际创建。
 
 文件工作台与示例应用经 `@nestos/app-shell/editor-connector` 复用编辑器装配，宿主按需引入 `@nestos/app-shell/workspace.css`。编辑器保存、版本核对、文档恢复和授权归宿主，事件筛选、文件节点映射与侧栏状态经 `@nestos/vfs-ui` 公开端口处理。
+
+### OCR 按需加载
+
+工作台启动只建立 OCR 服务访问入口和订阅。首次识别、图片审阅、配置读写或删除影响检查时共享加载操作模块。关闭工作台后释放访问入口。识别与配置对话框沿用原有服务和授权流程。
