@@ -1481,3 +1481,11 @@
     align-self:flex-end; flex:none; min-width:36px; min-height:36px; margin:4px 10px;
     cursor:pointer; background:transparent; color:inherit; border:1px solid var(--mm-border-color,#ddd); border-radius:6px;
 }
+
+.workbench-tabs__loading {
+    position: absolute; z-index: 10; top: 15%; left: 50%; transform: translateX(-50%);
+    display: flex; align-items: center; gap: 12px; padding: 8px 14px; border-radius: 12px;
+    background: var(--color-bg-primary, Canvas); color: var(--color-text-primary, CanvasText);
+    box-shadow: 0 2px 12px #0002; font-size: 14px;
+}
+.workbench-tabs__loading button { cursor: pointer; white-space: nowrap; }

@@ -850,3 +850,18 @@ it('evicts least recently accessed clean files and caps sessions and swarms inde
         ]);
     } finally {await tabs.destroy();}
 });
+
+it('offers retry on slow reads and removes the status when superseded', async () => {
+    const {tabs, container} = tabsFixture(), abort = new AbortController(), retry = vi.fn();
+    vi.useFakeTimers();
+    try {
+        tabs.showLoading(abort.signal, retry);
+        const hint = container.querySelector('.workbench-tabs__loading')!;
+        expect(hint.querySelector('button')).toBeNull();
+        await vi.advanceTimersByTimeAsync(2000);
+        hint.querySelector('button')!.click();
+        expect(retry).toHaveBeenCalledOnce();
+        abort.abort();
+        expect(container.contains(hint)).toBe(false);
+    } finally {vi.useRealTimers(); await tabs.destroy();}
+});

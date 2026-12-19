@@ -1575,6 +1575,7 @@ export class SessionWorkbench implements WorkspaceController {
         if (blocked) panel.setAttribute('aria-disabled', 'true'); else panel.removeAttribute('aria-disabled');
     }
     private async activateTab(id: string): Promise<void> {
+        if (this.pendingTarget?.id === id && !this.pendingTarget.load.signal.aborted) return this.tail;
         const tab = this.tabs.get(id);
         const complete = beginNavigationTiming(!!tab?.value && !tab.failed, diagnostic => this.backend.reportClientDiagnostic?.(diagnostic));
         try {
@@ -1638,6 +1639,14 @@ export class SessionWorkbench implements WorkspaceController {
         const branch = options.branch ?? route.branch;
         const id = target.kind === 'session' ? target.sessionId : path;
         const conversation = target.kind === 'session' || target.kind === 'remote' && !!target.nativeSessionId;
+        const retained = this.tabs.get(id);
+        const pending = !retained?.value || retained.failed || options.reload;
+        const retry = conversation ? () => {
+            if (this.pendingTarget?.load !== load || load.signal.aborted) return;
+            void this.openResource(resourceId, {branch, reload: true}).catch(error => this.report(error));
+        } : undefined;
+        const finishLoading = pending && (conversation || options.navigation?.source === 'tab-activation')
+            ? this.tabs.showLoading(load.signal, retry) : undefined;
         const directoryTarget = target.kind === 'folder' || target.kind === 'favorites' || target.kind === 'project-conversations' || target.kind === 'remote' && !target.nativeSessionId && !target.draft;
         let opened: SessionOpenView | undefined, unopenedConversation: PreparedConversation | undefined;
         let finishPresentation: (() => void) | undefined;
@@ -1666,7 +1675,7 @@ export class SessionWorkbench implements WorkspaceController {
             }
             this.openingProjects = new Map(this.initialConversation?.resourceId === path ? [[this.initialConversation.project.path, Promise.resolve(this.initialConversation.project)]] : []);
             if (options.systemPathOpening) this.openingProjects.set(options.systemPathOpening.value.project.path, Promise.resolve(options.systemPathOpening.value.project));
-            if (id === this.active && !options.reload && !this.tabs.current?.failed && (branch === undefined || branch === this.activeBranch)) {
+            if (id === this.active && !options.reload && (!conversation || this.tabs.current?.value) && !this.tabs.current?.failed && (branch === undefined || branch === this.activeBranch)) {
                 if (target.kind === 'project-files' || target.kind === 'files') this.scheduleFileNavigation(path, options.fileNavigation);
                 else if (directoryTarget) {
                     if (!options.preserveProject) this.projectNavigation?.selectScope(path);
@@ -1769,7 +1778,7 @@ export class SessionWorkbench implements WorkspaceController {
                 return;
             }
             if (target.kind === 'remote') {
-                this.message(t('status.loading'));
+                if (!finishLoading) this.message(t('status.loading'));
                 const failure = this.initialFailure; this.initialFailure = undefined;
                 if (failure?.resourceId === path) throw Object.assign(new FSError('EIO', failure.code), failure);
                 const prepared = this.initialConversation?.resourceId === path ? this.initialConversation : this.opening
@@ -1935,7 +1944,7 @@ export class SessionWorkbench implements WorkspaceController {
             if (!current()) return;
             this.onSelect(this.getActiveResourceId()!);
             this.scheduleNavigation(path, {reveal: true, preserveProject: true});
-        }).finally(() => finishPresentation?.());
+        }).finally(() => {finishLoading?.(); finishPresentation?.();});
         const result = operation.then(async () => {
             if (this.viewLoads.isCurrent(load) && this.tabs.current) {
                 this.pendingTarget = undefined;

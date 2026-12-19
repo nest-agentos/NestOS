@@ -177,6 +177,24 @@ it('releases late resources if closure races preparation', async () => {
     await expect(opening).rejects.toMatchObject({code: 'EIO'});
     expect(f.conversation.close).toHaveBeenCalledOnce(); expect(f.browser.dispose).toHaveBeenCalledOnce();
 });
+it('samples a burst of project status snapshots before sequencing and cancels pending reads on hide', async () => {
+    const f = fixture(), records = vi.fn(() => []); let changed!: () => void;
+    Object.assign(f.projects.remoteMounts, {sessionStatus: {records, subscribe: (_: string, notify: () => void) => {
+        changed = notify; return () => {};
+    }}});
+    const view = await new ConversationWorkbench(f.services).initialize(f.backend, request);
+    const before = view.eventSnapshot().cursor;
+    records.mockClear(); vi.useFakeTimers();
+    try {
+        for (let i = 0; i < 20; i++) changed();
+        await vi.advanceTimersByTimeAsync(150);
+        expect(records).toHaveBeenCalledOnce();
+        expect(view.eventSnapshot().cursor).toBe(before + 1);
+        changed(); await view.setVisible(false);
+        await vi.advanceTimersByTimeAsync(200);
+        expect(records).toHaveBeenCalledOnce();
+    } finally {vi.useRealTimers(); await view.dispose();}
+});
 it('suspends metadata interests while hidden and releases each registration once', async () => {
     const f = fixture(), released = vi.fn(), subscribe = vi.fn(() => released);
     Object.assign(f.projects.remoteMounts, {sessionStatus: {subscribe, records: () => []}});

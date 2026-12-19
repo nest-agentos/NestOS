@@ -3,7 +3,8 @@ import type { ServerResponse } from './message-types';
 import {writeText} from './message-types';
 
 type ViewStreamCode = 'VIEW_STREAM_BACKPRESSURE' | 'VIEW_STREAM_FRAME_TOO_LARGE' | 'VIEW_NOTIFICATION_QUEUE_LIMIT' | 'VIEW_NOTIFICATION_REFRESH_FAILED';
-type StreamDiagnostic = {code: ViewStreamCode; bufferedBytes: number; journalBytes: number; head: number; frameBytes?: number};
+type QueueStats = {queueBytes: number; queueCount: number};
+type StreamDiagnostic = Partial<QueueStats> & {code: ViewStreamCode; bufferedBytes: number; journalBytes: number; head: number; frameBytes?: number};
 
 /** A bounded journal bridges transport interruptions without recreating view capabilities. */
 export class ViewEventStream {
@@ -41,12 +42,12 @@ export class ViewEventStream {
         const stream = this.stream; this.stream = undefined;
         stream?.end();
     }
-    end(code?: Exclude<ViewStreamCode, 'VIEW_STREAM_BACKPRESSURE'>, frameBytes?: number): void {
-        if (code) this.diagnostic(code, frameBytes);
+    end(code?: Exclude<ViewStreamCode, 'VIEW_STREAM_BACKPRESSURE'>, frameBytes?: number, queue?: QueueStats): void {
+        if (code) this.diagnostic(code, frameBytes, queue);
         this.destroyed = true; this.stream?.end(); this.stream = undefined; this.frames = []; this.bytes = 0;
     }
-    private diagnostic(code: ViewStreamCode, frameBytes?: number): void {
-        try { this.report?.({code, frameBytes, bufferedBytes: this.writableLength, journalBytes: this.bytes, head: this.sequence}); }
+    private diagnostic(code: ViewStreamCode, frameBytes?: number, queue?: QueueStats): void {
+        try { this.report?.({code, frameBytes, ...queue, bufferedBytes: this.writableLength, journalBytes: this.bytes, head: this.sequence}); }
         catch { /* Diagnostics do not control event delivery. */ }
     }
 }

@@ -204,7 +204,9 @@ it.each([
                 const loading = cold.openResource(remoteSessionPath(project.path, 'codex', 'pending-native'), {newTab: true});
                 try {
                     await vi.waitFor(() => expect(open).toHaveBeenCalledOnce());
+                    expect(coldEditor.querySelector('.workbench-tabs__loading')).toBeTruthy();
                     await cold.openResource(resourceId);
+                    expect(coldEditor.querySelector('.workbench-tabs__loading')).toBeNull();
                     expect(coldEditor.querySelector('.workbench-tabs__panel:not([hidden])')).toBe(panel);
                 } finally {finish(); await loading;}
                 await vi.waitFor(() => expect(closeLate).toHaveBeenCalledOnce());

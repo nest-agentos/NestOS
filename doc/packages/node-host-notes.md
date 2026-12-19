@@ -1,5 +1,7 @@
 # @nestos/node-host 实现说明
 
+HTTP 视图通知按排队与刷新中的合计量限制为 256 条和 1 MiB。超限使视图失效，审计 queueCount 与 queueBytes 包含触发超限的一条。会话工作台在分配序号前按项目合并 150 毫秒内的 remoteStatus 全量状态，读取当前投影，隐藏和释放时取消。其他事件仍逐条传递。
+
 按主题查阅，当前约束以 [apps/node-host/AGENTS.md](../../apps/node-host/AGENTS.md) 和源码为准。
 
 CLI 与 httpd 共用的 Node 宿主适配包，不是业务策略层，不导入 UI。

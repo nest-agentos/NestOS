@@ -58,3 +58,12 @@ body[data-http-shell] > .app-startup { inset-inline-start: 96px; }
     body[data-http-shell]:not([data-http-nav-ready]) .main-nav-list > .app-nav-item--secondary { display: flex; }
     body[data-http-shell] > .app-startup { inset-inline-start: 16px; }
 }
+
+.http-startup-wait, html:lang(en) .http-startup-wait [lang="zh-CN"],
+html:not(:lang(en)) .http-startup-wait [lang="en"] { display: none; }
+body[data-app-starting] > .http-startup-wait {
+    display: block; position: fixed; z-index: 9002; top: 40%; left: 50%; transform: translateX(-50%);
+    padding: 10px 16px; border-radius: 12px; background: #263345; color: white; font: 14px/1.5 system-ui;
+    pointer-events: none; visibility: hidden; animation: http-show-wait 0s 2s forwards;
+}
+@keyframes http-show-wait { to { visibility: visible; } }

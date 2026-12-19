@@ -299,8 +299,17 @@ export class ResourceWorkbench implements ConversationWorkbenchView {
         this.interests.add(projectId);
         const status = this.services.projects.remoteMounts?.sessionStatus;
         if (!this.visible || !status || this.statusStops.has(projectId)) return;
-        const stop = this.eventSource.addSource('remoteStatus', listener =>
-            status.subscribe(projectId, () => listener({projectId, rows: status.records?.(projectId) ?? []})));
+        const stop = this.eventSource.addSource('remoteStatus', listener => {
+            // Read the latest complete projection once per window, before assigning a view sequence.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            const unsubscribe = status.subscribe(projectId, () => {
+                timer ??= setTimeout(() => {
+                    timer = undefined;
+                    listener({projectId, rows: status.records?.(projectId) ?? []});
+                }, 150);
+            });
+            return () => {clearTimeout(timer); unsubscribe();};
+        });
         this.statusStops.set(projectId, () => {stop(); this.statusStops.delete(projectId);});
     }
     async hideAndRead(target:'kanban',autoOpenLocale?:string) {

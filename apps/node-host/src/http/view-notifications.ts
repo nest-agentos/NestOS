@@ -4,7 +4,7 @@ import type {ApplicationViewEvent} from '@nestos/app-contracts/services';
 interface NotificationStream {
     destroyed: boolean;
     write(frame: string): unknown;
-    end(code?: 'VIEW_NOTIFICATION_QUEUE_LIMIT' | 'VIEW_NOTIFICATION_REFRESH_FAILED'): unknown;
+    end(code?: 'VIEW_NOTIFICATION_QUEUE_LIMIT' | 'VIEW_NOTIFICATION_REFRESH_FAILED', frameBytes?: number, queue?: {queueBytes: number; queueCount: number}): unknown;
 }
 
 /** Preserve event order while computing and transmitting one view update per short batch. */
@@ -21,23 +21,28 @@ export class ViewNotifications {
     private lastBatchLarge = false;
     constructor(private readonly stream: () => NotificationStream | undefined, private readonly refresh: () => Promise<Reply['updates']>,
         private readonly report: (error: unknown) => void, private readonly delay = 16, private readonly stage?: (data: string, fallback?: object, detail?: Record<string, unknown>) => string) {}
+    private overflow(bytes: number): boolean {
+        const queueCount = this.calls.length + this.viewEvents.length + this.inFlight + 1;
+        const queueBytes = this.queuedBytes + this.inFlightBytes + bytes;
+        if (queueCount <= 256 && queueBytes <= 1024 * 1024) return false;
+        this.stream()?.end('VIEW_NOTIFICATION_QUEUE_LIMIT', undefined, {queueCount, queueBytes});
+        this.close();
+        return true;
+    }
     enqueue(call?: Call): Promise<Reply> {
         const stream = this.stream();
         if (this.closed || !stream || stream.destroyed) return Promise.resolve({ value: null });
         const bytes = call ? Buffer.byteLength(JSON.stringify(call)) : 0;
-        if ((call && this.calls.length + this.viewEvents.length + this.inFlight >= 256) || this.queuedBytes + this.inFlightBytes + bytes > 1024 * 1024) {
-            stream.end('VIEW_NOTIFICATION_QUEUE_LIMIT'); this.close(); return Promise.resolve({ value: null });
-        }
+        if (call && this.overflow(bytes)) return Promise.resolve({value: null});
         if (call) { this.calls.push(call); this.queuedBytes += bytes; }
         this.dirty = true; this.schedule();
         return Promise.resolve({ value: null });
     }
     enqueueView(event: ApplicationViewEvent): void {
         if (this.closed) return;
-        this.viewEvents.push(event); this.queuedBytes += Buffer.byteLength(JSON.stringify(event));
-        if (this.calls.length + this.viewEvents.length + this.inFlight > 256 || this.queuedBytes + this.inFlightBytes > 1024 * 1024) {
-            this.stream()?.end('VIEW_NOTIFICATION_QUEUE_LIMIT'); this.close(); return;
-        }
+        const bytes = Buffer.byteLength(JSON.stringify(event));
+        if (this.overflow(bytes)) return;
+        this.viewEvents.push(event); this.queuedBytes += bytes;
         void this.enqueue();
     }
     private schedule(): void {

@@ -7294,6 +7294,7 @@ export const en: LocaleStrings = {
     'status.idle':       'Disconnected',
     'status.enabled':    'Enabled',
     'status.disabled':   'Disabled',
+    'workbench.tabSlow': 'Still loading tab data…',
     'status.loading':    'Loading…',
     'status.testing':    'Testing…',
     'status.noDesc':     'No description',

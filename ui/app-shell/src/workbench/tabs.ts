@@ -369,6 +369,28 @@ export class WorkbenchTabs<T> {
         if (!alreadyActive) await this.requestActivate(id);
         document.querySelectorAll<HTMLDialogElement>('.workbench-opened-sheet[open]').forEach(dialog => dialog.close());
     }
+    showLoading(signal: AbortSignal, retry?: () => void): () => void {
+        if (signal.aborted) return () => {};
+        const status = document.createElement('div');
+        status.className = 'workbench-tabs__loading';
+        status.setAttribute('role', 'status');
+        status.textContent = t('status.loading');
+        this.body.append(status);
+        const timer = setTimeout(() => {
+            status.textContent = t('workbench.tabSlow');
+            if (!retry) return;
+            const button = document.createElement('button');
+            button.type = 'button'; button.textContent = t('application.retry');
+            button.onclick = () => {button.disabled = true; retry();};
+            status.append(button);
+        }, 2000);
+        const finish = () => {
+            signal.removeEventListener('abort', finish);
+            clearTimeout(timer); status.remove();
+        };
+        signal.addEventListener('abort', finish, {once: true});
+        return finish;
+    }
     get content(): HTMLElement { return this.current?.panel ?? this.emptyPanel; }
     get(id: string): WorkbenchTab<T> | undefined { return this.entries.get(id); }
     isClosing(id: string): boolean { return this.closing.has(id); }

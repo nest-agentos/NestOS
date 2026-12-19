@@ -7299,6 +7299,7 @@ export const zhCN = {
     'status.idle':       '未连接',
     'status.enabled':    '启用',
     'status.disabled':   '停用',
+    'workbench.tabSlow': '加载时间较长，仍在读取标签页数据…',
     'status.loading':    '加载中…',
     'status.testing':    '测试中…',
     'status.noDesc':     '暂无描述',

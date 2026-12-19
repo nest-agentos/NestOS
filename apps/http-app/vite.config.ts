@@ -1,3 +1,4 @@
+import {STARTUP_ZH, STARTUP_EN} from '../../shared/common/src/i18n/startup-strings';
 import { moduleSeparationPlugin } from '../../scripts/check-module-separation.mjs';
 import {preloadShell} from '../../scripts/preload-shell.mjs';
 import {firstPaintStyles} from '../../scripts/first-paint.mjs';
@@ -20,7 +21,11 @@ export default defineConfig({
             const presentation = readFileSync(new URL('./src/startup-presentation.js', import.meta.url), 'utf8');
             return readFileSync(source, 'utf8')
                 .replace('</head>', `<script>${presentation}</script><style>${navigationCss}</style></head>`)
-                .replace('<body data-app-starting>', '<body data-app-starting data-http-shell>')
+                .replace('<body data-app-starting>', `<body data-app-starting data-http-shell>
+                    <div class="http-startup-wait" role="status">
+                        <span lang="zh-CN">${STARTUP_ZH['httpApp.slow']}</span>
+                        <span lang="en">${STARTUP_EN['httpApp.slow']}</span>
+                    </div>`)
                 .replace('<head>', '<head>\n<link rel="icon" href="data:,">')
                 .replace('src/styles/index.css', './src/style.css')
                 .replace(/\s*<link rel="(?:manifest|apple-touch-icon)"[^>]+>/g, '');

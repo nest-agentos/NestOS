@@ -309,7 +309,9 @@ it('bounds notification bytes including a blocked in-flight batch', async () => 
     const queue = new ViewNotifications(() => stream as unknown as ServerResponse, () => new Promise(resolve => { resume = () => resolve([]); }), console.error);
     const call = { target: 'event', method: 'call', args: ['x'.repeat(600_000)] };
     await queue.enqueue(call); await vi.advanceTimersByTimeAsync(16); await queue.enqueue(call);
-    expect(stream.end).toHaveBeenCalledOnce(); resume(); await vi.advanceTimersByTimeAsync(16); expect(stream.write).not.toHaveBeenCalled();
+    expect(stream.end).toHaveBeenCalledExactlyOnceWith('VIEW_NOTIFICATION_QUEUE_LIMIT', undefined,
+        {queueCount: 2, queueBytes: 2 * Buffer.byteLength(JSON.stringify(call))});
+    resume(); await vi.advanceTimersByTimeAsync(16); expect(stream.write).not.toHaveBeenCalled();
 });
 
 

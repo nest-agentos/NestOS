@@ -1,5 +1,7 @@
 # @nestos/http-app 实现说明
 
+HTML 内联样式在启动骨架持续 2 秒时显示慢加载提示，外部模块尚未加载时也可见。提示跟随 data-app-starting 移除而隐藏。
+
 按主题查阅，当前约束以 [apps/http-app/AGENTS.md](../../apps/http-app/AGENTS.md) 和源码为准。
 
 HTTP 应用薄入口；Node 能力统一位于 apps/node-host，传输统一位于 shared/app-transport。服务端持有 ApplicationRuntime，浏览器通过共享服务端口展示和控制，完整复用 app-shell.initApp。
