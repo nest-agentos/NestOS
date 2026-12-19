@@ -54,7 +54,7 @@ export async function createPersonalKanban(fs: IFileSystem, events: UserEventSer
     let operations:ReturnType<typeof import('@nestos/kanban-development').createItemOperations>|undefined;
     const base=personalOptions({store,journal,events,diagnostics,sessions,activity,automationOptions:automationOptions?{...automationOptions,
         relatedSessions:async(board,item)=>[...await automationOptions.relatedSessions?.(board,item)??[],...await operations?.sessions(board,item)??[]]}:undefined});
-    const runtime=await assembleKanbanRuntime({...base,listReadContext:lifecycleOptions?.listReadContext,onCommitted:lifecycleOptions?.onCommitted,assertRestartIdle,fs,store,journal,directory:'/var/lib/kanban',actor:{kind:'human',id:'admin'},
+    const runtime=await assembleKanbanRuntime({...base,persistSettledSummaries:true,listReadContext:lifecycleOptions?.listReadContext,onCommitted:lifecycleOptions?.onCommitted,assertRestartIdle,fs,store,journal,directory:'/var/lib/kanban',actor:{kind:'human',id:'admin'},
         workLog:workLogOptions(events,base.log),resources:automationOptions?.projects?projectResourceCatalog(automationOptions.projects):undefined,
         recurringAutomation:automationOptions?recurringAutomation(automationOptions):undefined,
         requiresItemResource:automationOptions?.requiresItemResource,archiveSession:automationOptions?.archiveSession,
