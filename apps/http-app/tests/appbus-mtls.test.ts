@@ -160,6 +160,12 @@ describe('AppBus mTLS protection and stateless API migration', () => {
       task: {boardId: 'page-fixture', itemId: 'guide', includeSidebar: false}};
     const url = (page: string, request: unknown) => origin() + '/api/v1/bus/pages/' + page +
       '?' + new URLSearchParams({read: JSON.stringify(request)});
+    const required = await clientAuth.fetcher(url('assistant', {modules: {assistant: 'required'}}));
+    expect(await required.json()).toMatchObject({modules: {assistant: {value: {level: 'required', data: {unread: expect.any(Number)}}}}});
+    const full = await clientAuth.fetcher(url('assistant', {modules: {assistant: 'full'}}));
+    expect(await full.json()).toMatchObject({modules: {assistant: {value: {level: 'full', data: {
+      overview: {events: expect.any(Array)}, notifications: {items: expect.any(Array)},
+    }}}}});
     const task = await clientAuth.fetcher(url('kanban', read));
     expect(task.status).toBe(200);
     expect(task.headers.get('cache-control')).toBe('no-store');

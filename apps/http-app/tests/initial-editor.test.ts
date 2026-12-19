@@ -21,7 +21,7 @@ it('prepares the same file bootstrap for readable and legacy project file URLs',
 it('includes draft preferences in the resource bootstrap and defers the event stream', () => {
     const path = '/folder:x1/@new', view = initialView('#/workbench/x1/draft');
     expect(view.deferEvents).toBe(true);
-    expect(view.deferCatalogs).toBe(false);
+    expect(view.deferCatalogs).toBe(true);
     expect(initialView('#/workbench/x1/session/harness/codex/native').deferCatalogs).toBe(true);
     expect(view.request?.resourceId).toBe(path);
     expect(view.request?.documents).toEqual(INITIAL_CHAT_DOCUMENTS);
@@ -64,7 +64,7 @@ it('prepares settings presentation only for routes that stay in settings', () =>
     expect(initialView('#/toolbox/skills/demo').workspace).toEqual({workspaceRoot: 'toolbox', observeToolbox: true});
     const documents = (route: string) => initialView(route).initialRead?.documents;
     expect(documents('#/settings/personal-models')).toEqual([
-        'theme', 'locale', 'nestos_assistant_menu_v1', 'reading-background', 'settings-workspace.ui',
+        'theme', 'locale', 'reading-background', 'settings-workspace.ui',
     ]);
     expect(documents('#/settings/providers')).not.toContain('settings-workspace.ui');
     expect(documents('#/flows')).not.toContain('settings-workspace.workbench');
@@ -72,12 +72,12 @@ it('prepares settings presentation only for routes that stay in settings', () =>
 it('declares only route-required startup reads and includes decision query conditions',()=>{
  const decision=initialView('#/kanban/board/development/@decision');
  expect(decision).toEqual(initialView('#/kanban/'+encodeURIComponent('/board/development/@decision')));
- expect(decision.initialRead).toEqual(expect.objectContaining({documents:['theme','locale','nestos_assistant_menu_v1','reading-background'],eventBaseline:true,decision:{boardId:'development',query:expect.objectContaining({sort:'priority',sections:['page','catalog','projects'],attentionOnly:false,archived:false})}}));
+ expect(decision.initialRead).toEqual(expect.objectContaining({documents:['theme','locale','reading-background'],eventBaseline:true,decision:{boardId:'development',query:expect.objectContaining({sort:'priority',sections:['page','catalog','projects'],attentionOnly:false,archived:false})}}));
  expect(initialView('#/flows').initialRead?.decision).toBeUndefined();expect(initialView('#/workbench').initialRead).toBeUndefined();
 });
 it('prepares an authorized task snapshot only for a task detail route',()=>{
  const read=initialView('#/kanban/'+encodeURIComponent('/board/development/task-1')).initialRead;
- expect(read?.task).toEqual({boardId:'development',itemId:'task-1'});
+ expect(read?.task).toEqual({boardId:'development',itemId:'task-1',includeSidebar:false});
  expect(read?.documents).toEqual(['theme','locale','reading-background']);
  expect(initialView('#/kanban/'+encodeURIComponent('/board/development/@worktrees')).initialRead?.task).toBeUndefined();
 });
@@ -121,6 +121,34 @@ it.each([false, true])('opens a management conversation before reading the sideb
 
 it.each(['#/workbench/x1/session/harness/codex/s1', '#/workbench/' + encodeURIComponent('/folder:x1/@harness/codex/s1')])(
     'requests the visible desktop Codex controls within bootstrap for %s', hash => {
-        expect(initialView(hash).request?.initialPage).toMatchObject({sidebar: true, composer: true});
+        expect(initialView(hash).request?.initialPage).toMatchObject({sidebar: false, composer: true});
         expect(initialView(hash.replace('codex', 'agy')).request?.initialPage?.composer).toBe(false);
     });
+
+it('shares one refresh plan across detail routes and retains full startup', () => {
+    const native = '#/workbench/x1/session/harness/codex/s1';
+    const full = initialView(native, 'full');
+    expect(full.request?.modules).toEqual({assistant: 'full', templates: 'full', flows: 'full'});
+    expect(full.request?.initialPage?.sidebar).toBe(true);
+    for (const hash of [native, '#/kanban/board/development/task-1', '#/notes/file.md', '#/emails/thread', '#/settings/providers']) {
+        const page = initialView(hash);
+        expect(page.sidebar).toBe('after-paint');
+        expect((page.request ?? page.initialRead)?.modules?.assistant).toBe('required');
+    }
+    expect(initialView('#/emails/thread').initialRead?.inbox).toBeUndefined();
+    expect(initialView('#/emails').initialRead?.inbox).toBe(true);
+    expect(initialView('#/kanban').sidebar).toBe('initial');
+});
+
+it('uses the shared mobile breakpoint for list-only and content-only reads', () => {
+    expect(initialView('#/workbench').request?.tagLanding).toBe('first');
+    expect(initialView('#/emails').initialRead?.inboxPreview).toBe(true);
+    vi.stubGlobal('matchMedia', (rule: string) => ({matches: rule === '(max-width: 768px)'}));
+    try {
+        expect(initialView('#/workbench').request?.tagLanding).toBe('list');
+        expect(initialView('#/workbench/x1/session/harness/codex/s1').sidebar).toBe('on-demand');
+        expect(initialView('#/emails').initialRead?.inboxPreview).toBeUndefined();
+        expect(initialView('#/emails/thread').initialRead?.inbox).toBeUndefined();
+        expect(initialView('#/kanban').initialRead?.kanbanCatalog).toBe(true);
+    } finally {vi.unstubAllGlobals();}
+});

@@ -4445,7 +4445,8 @@ export class SessionWorkbench implements WorkspaceController {
         }
         await this.selectPath(path);
     }
-    firstSidebarResource(): string | undefined {
+    firstSidebarResource(): string | undefined | Promise<string | undefined> {
+        if (!this.openIntent && this.sidebarLayout.activeView === 'tags') return this.tagDrawer?.firstResource();
         if (!this.resourceNavigationVisible || this.openIntent) return;
         return this.sidebarUI?.getFirstNavigationResource(node => node.type === 'directory'
             && (!this.projects || typeof node.metadata.custom.projectId === 'string'));

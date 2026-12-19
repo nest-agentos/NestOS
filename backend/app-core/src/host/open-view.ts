@@ -1,3 +1,4 @@
+import {openTagLanding} from './tag-landing';
 import {FSError} from '@nestos/vfs-core';
 import {FlowInvocationCommand, SessionCommand} from '@nestos/llm-session/contracts';
 import type {SessionPresentationState, ApplicationBackend, LocalApplicationServices, OpenedApplicationView, OpenViewRequest, WorkbenchView} from '@nestos/app-contracts/services';
@@ -10,6 +11,7 @@ import {prepareEditorPresentation} from './editor-presentation';
 
 /** A cold view can activate immediately because it cannot replace an existing editor binding. */
 export async function openView(services: LocalApplicationServices, backend: ApplicationBackend, request: OpenViewRequest, createWorkbench?: WorkbenchOpener): Promise<OpenedApplicationView> {
+    if (request.tagLanding !== undefined) return openTagLanding(backend, request, next => openView(services, backend, next, createWorkbench));
     if (request.workbench.initialSessionId && services.sessionManager.getSnapshot().sessionId)
         throw new FSError('EBUSY', 'Cold view opening requires an unbound client');
     const sessionId = request.workbench.initialSessionId;
@@ -27,7 +29,7 @@ export async function openView(services: LocalApplicationServices, backend: Appl
         }
         return {...view.value, ...events.value, sharedEventHints};
     }
-    const eventBaseline = await services.events?.eventBaseline();
+    const events = await resourceEventBaseline(services);
     const observation = new ViewObservation(services);
     let workbench: WorkbenchView | undefined;
     try {
@@ -52,7 +54,7 @@ export async function openView(services: LocalApplicationServices, backend: Appl
         const cursor = observation.getViewCursor();
         // This synchronous projection and cursor form the baseline for subsequent Session events.
         if (initial) alignSnapshot(services, initial);
-        return {eventBaseline, sharedEventHints, management, documents: (results[1] as PromiseFulfilledResult<Record<string, unknown>>).value, workbench: workbench!, initial, observation, cursor,
+        return {...events, sharedEventHints, management, documents: (results[1] as PromiseFulfilledResult<Record<string, unknown>>).value, workbench: workbench!, initial, observation, cursor,
             taskAttachmentKey: request.taskAttachmentKey,
             connectionInterests,
             dispose: () => closeOpenedView(observation, workbench)};

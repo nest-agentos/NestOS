@@ -20,6 +20,7 @@ export interface HttpPageOptions {
     adminAudit?: boolean;
     events: ApplicationEvents;
     documents: Pick<ApplicationBackend, 'readUiDocuments' | 'writeUiDocuments'>;
+    readAssistant?: import('../types').AppOptions['readAssistant'];
     assistantOverview: NonNullable<ApplicationBackend['assistantOverview']>;
     actions(): Promise<ApplicationClient>;
     navigate(hash: string): void;
@@ -53,6 +54,7 @@ export function observeHttpPage(options: HttpPageOptions, documents: VfsJsonStor
     const abort = new AbortController(), signal = abort.signal;
     const feed = new ShellApplicationEvents(options.events, invalidate, () => !document.hidden);
     const close = installAssistantMenu({services: async () => (await options.actions()).services, documents, signal, events: feed,
+        readAssistant: options.readAssistant,
         backend: {assistantOverview: options.assistantOverview, events: options.events},
         notificationBadge: {unread: options.startup.unreadNotifications?.value, subscribe: listener => feed.subscribeNotificationCount(listener)},
         current, navigate: async ({target, resourceId}) => options.navigate(httpPageHash(target, resourceId)),

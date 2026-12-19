@@ -12,7 +12,7 @@ import {MOBILE_NAVIGATION_QUERY} from '@nestos/ui-common';
 import type {WorkspaceOpenOptions} from '@nestos/app-contracts';
 
 const log = createModuleLogger('kanban-windows');
-export type KanbanWorkspaceOptions = Omit<KanbanUIOptions, 'presentation' | 'sidebar'> & {sidebar: HTMLElement; windows?: WorkbenchWindowBinding; initialCatalog?: KanbanBoardSummary[]};
+export type KanbanWorkspaceOptions = Omit<KanbanUIOptions, 'presentation' | 'sidebar'> & {sidebar: HTMLElement; windows?: WorkbenchWindowBinding; deferSidebar?: boolean; initialCatalog?: KanbanBoardSummary[]};
 interface Page {view: KanbanView; ready: Promise<void>; visible?: boolean}
 
 /** Each opened resource keeps its view, inspector, drafts and scroll in its own tab. */
@@ -52,7 +52,7 @@ export class KanbanWindowWorkbench {
     }
     private async openInitial():Promise<void>{
         const initial=this.options.initialResource;
-        if (initial && initial !== '/' && mobileTaskDetails()) {
+        if (initial && initial !== '/' && (this.options.deferSidebar || mobileTaskDetails())) {
             this.navigationVisible=false;this.navigation.setVisible(false);
             await this.openResource(initial);
             return;
@@ -66,7 +66,7 @@ export class KanbanWindowWorkbench {
         if(initial&&initial!=='/') {await Promise.all([this.startNavigation(),this.openResource(initial)]);return;}
         await this.startNavigation();
         const visible=this.boardSnapshots?.filter(board=>!isKanbanRecurringRunBoard(board));
-        const board=!mobileTaskDetails()&&visible?.length===1?visible[0]:undefined;
+        const board=mobileTaskDetails()?undefined:visible?.[0];
         await this.openResource(board?`/board/${encodeURIComponent(board.id)}/@decision`:'/', undefined, true);
     }
     async openResource(path: string, options?: WorkspaceOpenOptions, useInitialCatalog = false): Promise<void> {
@@ -129,7 +129,7 @@ export class KanbanWindowWorkbench {
         }) : this.options.service;
         const view = new KanbanView({...this.options, sidebar: undefined, editor, initialResource: tab.id,
             service,
-            includeTaskSidebar:()=>!mobileTaskDetails(),
+            includeTaskSidebar:()=>this.navigationVisible && !mobileTaskDetails(),
             openLoopCreation: () => this.navigation.openLoopCreation(),
             openSettings:async id=>{this.tabs.keep(tab.id);this.navigation.openSettings(id);},
             attentionObserved:(id,revision,count)=>this.navigation.observeAttention(id,revision,count),

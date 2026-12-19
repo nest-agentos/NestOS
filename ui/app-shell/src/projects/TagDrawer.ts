@@ -688,7 +688,19 @@ export class TagDrawer {
         this.projectChipBar.update(items, this.projectChipSelection());
     }
 
-    private async refresh(force = false): Promise<void> {
+    private refreshing?: Promise<void>;
+    async firstResource(): Promise<string | undefined> {
+        await this.refreshing;
+        if (!this.isVisible() || this.abort.signal.aborted || this.loading) return;
+        return this.selectableEntries().find(entry => entry.kind !== 'directory')?.path;
+    }
+
+    private refresh(force = false): Promise<void> {
+        if (!force && this.loading && this.refreshing) return this.refreshing;
+        return this.refreshing = this.refreshEntries(force);
+    }
+
+    private async refreshEntries(force: boolean): Promise<void> {
         if (!force && this.loading) return;
         if (this.options.readPage) {
             clearTimeout(this.searchTimer);

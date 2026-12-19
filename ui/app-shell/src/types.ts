@@ -143,6 +143,8 @@ export interface AppOptions {
     backend: import('@nestos/app-contracts/services').ApplicationBackend;
     workspaces: WorkspaceConfig[];
     /** Product templates are provided by the host, never loaded from an execution adapter. */
+    readAssistant?: () => Promise<import('@nestos/app-contracts/services').StartupData['assistant']['full']>;
+    loadFileTemplates?: () => Promise<Readonly<Record<string, string>>>;
     fileTemplates?: Readonly<Record<string, string>>;
     /** Startup slug; defaults to start when enabled, otherwise the first workspace. */
     defaultSlug?: string;

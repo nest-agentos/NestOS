@@ -10,7 +10,7 @@ export type WorkspaceHandle = WorkspaceController & Partial<WorkspaceCreation> &
     invalidateFromEvents?(event?:ApplicationEventFact): void;
     restoreResource?(id: string, options?: WorkspaceOpenOptions): Promise<void>;
     /** Read the first available sidebar target from the current projection. */
-    firstSidebarResource?(): string | undefined;
+    firstSidebarResource?(): string | undefined | Promise<string | undefined>;
     /** Optional read-only presentation for a restored route. */
     openInitialResource?(id: string): Promise<void>;
     getNavigationScope?(): string;
@@ -56,7 +56,7 @@ export function restoreWorkspaceResource(workspace: WorkspaceHandle, id: string,
 }
 
 /** A restored route takes precedence over workspace and list defaults. */
-export function initialWorkspaceResource(workspace: WorkspaceHandle, requested: string | undefined): string | undefined {
+export async function initialWorkspaceResource(workspace: WorkspaceHandle, requested: string | undefined): Promise<string | undefined> {
     if (requested || workspace.getActiveResourceId()) return requested;
     return workspace.firstSidebarResource?.();
 }

@@ -1,6 +1,7 @@
+import {startupSources} from './startup-sources';
 import {randomUUID} from '@nestos/common/startup';
 import {PreparedHttpBootstrap, SnapshotCache, RPC_VERSION, readPageStartup} from '@nestos/app-transport/http/startup';
-import {setFileRecoveryOwner} from '@nestos/app-shell/startup';
+import {setFileRecoveryOwner, usesTagSidebar} from '@nestos/app-shell/startup';
 import {BrowserRequestTrace} from './request-trace';
 import {ConnectionStatus, type ConnectionState} from './connection-status';
 import {acceptAuthenticatedUser, authenticatedUserHint, pinnedPageUser, rememberAuthenticatedUser, resolveUser} from './identity';
@@ -13,16 +14,17 @@ export type {ConnectionState} from './connection-status';
 let preparedVmmUser: string | undefined;
 
 /** Start authenticated data transfer independently of the UI and RPC implementation. */
-export function connectApplication(terminalUser?: string, demandEvents = false) {
+export function connectApplication(terminalUser?: string, demandEvents = false, level: import('@nestos/app-contracts/services').StartupLevel = 'required') {
     const terminalOnly = terminalUser !== undefined;
     const listeners = new AbortController(), status = new ConnectionStatus(!terminalOnly);
-    const route = initialView(terminalOnly ? '' : location.hash);
+    const route = initialView(terminalOnly ? '' : location.hash, level);
     const tracing = new BrowserRequestTrace();
     if (!terminalOnly) tracing.bindNavigation(listeners.signal);
     // A remembered certificate user lets bootstrap start without waiting for /api/identity;
     // every response is still checked against the authenticated user header.
     const pinned = pinnedPageUser();
     const hint = terminalOnly || pinned ? undefined : authenticatedUserHint();
+    if (route.request?.tagLanding && !usesTagSidebar(pinned ?? hint)) delete route.request.tagLanding;
     const deferEvents = demandEvents || route.deferEvents || !!hint;
     const eventsOnDemand=demandEvents || !terminalOnly && useAppBusPageEvents(route.page);
     let verifiedUser: string | undefined;
@@ -50,7 +52,8 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
         if (userId && !terminalOnly) {pinUser(userId); rememberAuthenticatedUser(userId);}
         const snapshots = !terminalOnly && (userId || deferEvents) ? authenticatedSnapshots(() => userId ?? hint, () => verifiedUser) : undefined;
         const prepared = new PreparedHttpBootstrap({clientId, fetcher, snapshots, initialView: route.request,
-            startup: route.pageInView && startup ? {read: startup, ...route.workspace} : undefined,
+            startup: route.pageInView && startup ? {read: startup, ...route.workspace}
+                : !route.request ? {read: {modules: {flows: level, templates: level}}} : undefined,
             deferCatalogs: terminalOnly || route.deferCatalogs});
         tracing.bootstrap(prepared.packet); return prepared;
     });
@@ -62,7 +65,9 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
         }, deferEvents, eventsOnDemand);
         return live.ready;
     }).then(async root => {
-        const initialRead = root.initialRead ?? await page;
+        const initialRead = page ? await page : root.initialRead;
+        const modules = root.modules ?? root.initialRead?.modules;
+        const sources = modules && startupSources({...modules, ...initialRead?.modules}, applicationBus.bus, listeners.signal);
         const report = root.backend.reportClientDiagnostic?.bind(root.backend);
         if (!terminalOnly) {
             if(report&&!deferEvents)tracing.setReporter(report);
@@ -72,7 +77,7 @@ export function connectApplication(terminalUser?: string, demandEvents = false) 
                 void cellsIdentities(fetchAuthenticated).ownProjects?.prepare(randomUUID()).catch(() => {});
             }
         }
-        return {...root, initialRead};
+        return {...root, initialRead, sources};
     });
     let closing: Promise<void> | undefined;
     const startDeferredEvents=deferEvents?async()=>{

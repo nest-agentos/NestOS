@@ -1,3 +1,4 @@
+import {deferSidebar} from '../lifecycle/page-refresh';
 import {createModuleLogger,t} from '@nestos/common';
 import '@nestos/kanban-ui/style.css';
 import '../styles/kanban-theme.css';
@@ -28,7 +29,7 @@ export function createPage(host: PageHost) {
     const prepared=landing?.value ? {...landing,value:{...landing.value,boards:initial?.kanbanCatalog?.value}} : landing;
     const openChat = (resourceId: string) => navigate({target: 'chat', resourceId, options: {newTab: true}});
     return createKanbanWorkspace({
-        initialCatalog: initial?.kanbanCatalog?.value,
+        deferSidebar: deferSidebar(initialResource), initialCatalog: initial?.kanbanCatalog?.value,
         initialDecision: initial?.request.decision ? {...initial.request.decision, ...initial.decision} : prepared,
         initialTask: initial?.request.task && initial.task ? {...initial.request.task, ...initial.task} : undefined,
         service: services.kanban, sidebar, editor, windows, initialResource, selected, sessionUrl,

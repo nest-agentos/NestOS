@@ -3,9 +3,8 @@ import { Toast, type ContextMenuConfig } from '@nestos/ui-common-adapter';
 import type { FlowLauncher, FlowRunOptions } from './run-flow';
 import {flowIdFromNodeId} from './flow-node-id';
 import { restoreFlowLibrary } from './library';
-import type { FlowDraft } from '@nestos/llm-flow/contracts';
 
-export interface FlowContextMenuOptions extends FlowRunOptions { library?: readonly FlowDraft[]; }
+export interface FlowContextMenuOptions extends FlowRunOptions { library?: Parameters<typeof restoreFlowLibrary>[1]; }
 
 export interface FlowMenuNode { id: string; type: 'file' | 'directory'; }
 
@@ -14,7 +13,7 @@ export function createFlowContextMenuConfig<TNode extends FlowMenuNode>(options:
     let launcher: FlowLauncher | undefined;
     let restoring = false;
     return { items(node, defaults) {
-        if (options.library?.length && node.type === 'directory' && ['/', '/@flows'].includes(node.id)) return [...defaults,
+        if ((typeof options.library === 'function' || options.library?.length) && node.type === 'directory' && ['/', '/@flows'].includes(node.id)) return [...defaults,
             { id: 'flow:restore', label: t('flow.library.restore'), onClick: async () => {
                 if (restoring) return;
                 restoring = true;

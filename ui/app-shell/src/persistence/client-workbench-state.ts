@@ -1,7 +1,7 @@
 import {createModuleLogger, randomUUID} from '@nestos/common';
 import {readWorkbenchSnapshot, type WorkbenchStatePort} from '@nestos/workbench';
 
-const prefix = 'nestos.workbench.client.v1:';
+import {workbenchStorageKey, workbenchStoragePrefix as prefix} from './workbench-storage-key';
 const retentionMs = 3 * 24 * 60 * 60 * 1000;
 const log = createModuleLogger('workbench-state');
 
@@ -18,7 +18,7 @@ export class ClientWorkbenchState {
     }
 
     port(scope: string): WorkbenchStatePort {
-        const key = prefix + JSON.stringify([this.owner, scope]);
+        const key = workbenchStorageKey(this.owner, scope);
         let snapshot = this.local('restore', storage => {
             const raw = storage.getItem(key);
             return raw && !this.expired(raw) ? readWorkbenchSnapshot(JSON.parse(raw).snapshot) : undefined;

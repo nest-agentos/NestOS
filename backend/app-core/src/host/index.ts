@@ -7,3 +7,4 @@ export type { ApplicationViewOptions } from './application-client';
 export { restrictApplicationFiles } from './application-access';
 export { openApplicationView } from './application-view';
 export { DocumentChatFileView } from '../document-chat/file';
+export {readStartupModules, validateModules} from './module-startup';

@@ -4,7 +4,8 @@ import type {Reply, WireValue} from '@nestos/app-transport/rpc';
 import type {RpcPeer} from '@nestos/app-transport/application';
 import type {HostedApplicationClient, HostedFileText, HostedStartupRead, OpenViewRequest} from '@nestos/app-contracts/services';
 import {workspaceRoot} from '@nestos/app-contracts';
-import {openObservedToolbox, readStartup, readStartupSection} from '@nestos/app-core/host';
+import {randomUUID} from '@nestos/common';
+import {readStartupModules, validateModules, openObservedToolbox, readStartup, readStartupSection} from '@nestos/app-core/host';
 import type {HostedView} from './view-services';
 import type {ViewNotifications} from './view-notifications';
 import {readInitialFileText} from './view-file-text';
@@ -48,7 +49,9 @@ async function prepareBootstrap(client: BootstrapClient, {initialView: request, 
     if (startup !== undefined && (!startup || request || startup.notesRoot !== undefined && startup.notesRoot !== true))
         throw new FSError('EINVAL', 'Invalid startup selection');
     const {backend, services} = client.view.root;
+    if (request?.modules !== undefined) validateModules(request.modules);
     const initialView = request ? await backend.openView(request) : undefined;
+    const modules = request?.modules && await readStartupModules(backend, request.modules, randomUUID(), initialView?.initialUnreadNotifications);
     const page = startup && await readStartup(backend, services, startup.read, undefined,
         id => prepareWorkspace(client, startup, id));
     const {prepared, ...initialRead} = page ?? {};
@@ -60,7 +63,8 @@ async function prepareBootstrap(client: BootstrapClient, {initialView: request, 
     if (deferred) client.peer.deferSnapshots(deferredCatalogs);
     const opened = performance.now();
     timing.open = Math.round(opened - started);
-    const reply = await client.peer.bootstrap({...client.view.root, ...(initialView ? {initialView} : {}), ...(page && {initialRead}),
+    const root = modules || page?.modules ? {backend, services, modules, flowLibrary: [], fileTemplates: {}} : client.view.root;
+    const reply = await client.peer.bootstrap({...root, ...(initialView ? {initialView} : {}), ...(page && {initialRead}),
         ...workspace,
         ...(deferred ? {deferredCatalogs: true} : {})});
     timing.encode = Math.round(performance.now() - opened);

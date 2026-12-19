@@ -31,6 +31,7 @@ export interface HostedFileMetadata extends Pick<import('./navigation').Navigati
 }
 
 export interface HostedApplicationClient extends ApplicationClient {
+    modules?: import('./module-startup').StartupModules;
     deferredCatalogs?: boolean;
     initialView?: import('./open-view').OpenedApplicationView;
     initialRead?: StartupReadResult;

@@ -6,7 +6,9 @@ export interface TwinStartupSelector {
     page: Exclude<TwinViewRequest['page'], 'sources'>;
     runId?: string;
 }
+export type * from './module-startup';
 export interface StartupReadRequest {
+    modules?: import('./module-startup').StartupSelection;
     documents?: string[];
     eventBaseline?: boolean;
     task?: {boardId:string;itemId:string}&KanbanTaskSnapshotOptions;
@@ -24,6 +26,7 @@ export type StartupReadSection<T>={value:T;code?:never}|{value?:never;code:strin
 /** A single-use route response, not a cross-request cache or a command receipt. */
 export interface StartupReadResult {
     request:StartupReadRequest;
+    modules?: import('./module-startup').StartupModules;
     documents?:StartupReadSection<Record<string,unknown>>;
     eventBaseline?:StartupReadSection<EventCursor>;
     unreadNotifications?:StartupReadSection<number>;

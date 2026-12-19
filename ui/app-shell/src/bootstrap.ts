@@ -1,3 +1,4 @@
+import {deferSidebar} from './lifecycle/page-refresh';
 import {composerAccountDetails} from './composer-account-details';
 import {showAuditNavigation} from './navigation/audit-navigation';
 import {SUPERADMIN_PROJECT_ID, SUPERADMIN_PROJECT_PATH} from '@nestos/app-contracts/superadmin';
@@ -234,7 +235,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         return async (container, config) => {
             const initial = config.initialData as import('@nestos/app-contracts/services').SessionEditorInitialData | undefined;
             if (!('conversation' in config) || !config.conversation) {
-                const prepared = Boolean(initial?.targets && (controls?.configuration || initial?.modelConnections));
+                const hasDraft = 'sessionDraft' in config && !!config.sessionDraft && typeof config.sessionDraft === 'object' && 'readConfiguration' in config.sessionDraft && !!config.sessionDraft.readConfiguration;
+                const prepared = hasDraft && !!controls?.configuration || Boolean(initial?.targets && (controls?.configuration || initial?.modelConnections));
                 await Promise.all([prepared ? undefined : options.prepareCatalogs?.(), executorUsage.load()]);
             }
             const inManagement = initial?.manifest?.folder?.endsWith(SUPERADMIN_PROJECT_PATH + '/@sessions') ?? false;
@@ -479,16 +481,16 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const opening = initialOpening && (initialOpening.resourceId ?? initialOpening.native?.resourceId ?? initialOpening.failure?.resourceId) === (resourcePath ?? initialResource) ? initialOpening
                 : target && !preparedLocal && backend.openWorkbench
                 ? await backend.openWorkbench({incrementalStatuses: true, resourceId: resourcePath!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
-                    ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}}), ...(trace ? {trace} : {})})
+                    ...(target.kind === 'remote' && target.nativeSessionId && {initialPage: {sidebar: false, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}}), ...(trace ? {trace} : {})})
                 : target && target.kind === 'remote' && target.nativeSessionId && backend.openConversationWorkbench
                 ? await backend.openConversationWorkbench({incrementalStatuses: true, resourceId: initialResource!, documents: [`${SESSION_BROWSER_SCOPE}.ui`], displayedFilesPolicy: 'gitignore',
-                    initialPage: {sidebar: contentFirst, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}, ...(trace ? {trace} : {})}) : undefined;
+                    initialPage: {sidebar: false, composer: false, sidebarDocument: `${SESSION_BROWSER_SCOPE}.ui`, ...(!contentFirst && {historyWindow: 'compact' as const})}, ...(trace ? {trace} : {})}) : undefined;
             if (opening) uiDocs.seed(opening.documents);
             const scope = SESSION_BROWSER_SCOPE;
             const [uiPersistence, workbenchState] = await traceBoot('workspace.chatState (parallel)', () => Promise.all([
                 uiState.port(scope), windowState.port(scope),
             ]));
-            const module = createProjectModule({ preloadNativeEditor: options.ui.preloadNativeEditor, bindExplanation,services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
+            const module = createProjectModule({ preloadNativeEditor: options.ui.preloadNativeEditor, bindExplanation,services, backend, opening, management, ownCellsProjects:options.userPermissions?.ownProjects, createFactory: controls => createChatFactory(controls), initialResource, deferNavigation: !!initialResource && !opened?.initialTags, projectSyncSetup: options.projectSyncSetup, projectSyncDirectory: options.projectSyncDirectory, sidebar: sidebarEl, container: editorEl,
                 onUnavailableResource: services.kanban ? unavailableResource(services.kanban) : undefined,
                 createLoopFromSession: services.kanban?.startRecordConversation ? boards.createLoop : undefined,
                 projectDream: services.dream && {service: services.dream,
@@ -525,6 +527,8 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             .filter((x): x is FileTypeDefinition => !!x);
 
         const primaryType = supportedFileTypes?.[0];
+        const templates = primaryType === 'agent' && uiPassThrough.fileCreation?.content == null && options.loadFileTemplates
+            ? await options.loadFileTemplates() : options.fileTemplates;
         const primaryDef = primaryType ? fileRegistry[primaryType] : undefined;
 
         const flowContextMenu = strategyType === 'flows' && options.ui.createFlowContextMenu<VFSNodeUI>({
@@ -539,7 +543,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                 ...uiPassThrough.fileCreation,
                 label:           uiPassThrough.fileCreation?.label           ?? primaryDef?.label           ?? 'File',
                 title:           uiPassThrough.fileCreation?.title           ?? formatDefaultFileTitle(),
-                content:         uiPassThrough.fileCreation?.content ?? (primaryType ? options.fileTemplates?.[primaryType] : undefined) ?? primaryDef?.defaultContent,
+                content:         uiPassThrough.fileCreation?.content ?? (primaryType ? templates?.[primaryType] : undefined) ?? primaryDef?.defaultContent,
             },
             contextMenu: {
                 items: withAssistantShortcut((_item: VFSNodeUI, defaults: MenuItem<VFSNodeUI>[]) => {
@@ -816,7 +820,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const navigation = {operationId:completeNavigation.operationId, source:openSource??(historyReplay?'history-restore' as const:'navigation' as const)};
             const mgr = wsConfig ? await loadWorkspace(wsConfig, resourceId, navigation, navigationRead) : undefined;
             if (closed || revision !== navigationRevision) return;
-            if (mgr && revision === 1 && !initialMobile) resourceId = initialWorkspaceResource(mgr, resourceId);
+            if (mgr && !resourceId && !historyReplay && !window.matchMedia?.(MOBILE_NAVIGATION_QUERY)?.matches) {
+                resourceId = await initialWorkspaceResource(mgr, resourceId);
+                if (closed || revision !== navigationRevision) return;
+            }
             if (mgr && resourceId) {
                 stage = 'resource';
                 const wasAlreadyOpen = mgr.getActiveResourceId() === resourceId;
@@ -862,7 +869,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         console.error('[Navigation]', error);
                         workspaceStatus(sidebar, error, () => { void Promise.resolve().then(() => manager.setNavigationVisible!(true)).catch(console.error); });
                     });
-                }, !!resourceId && !navigationFailure && (isProjectWorkspace(workspaceId)));
+                }, deferSidebar(resourceId) && !navigationFailure);
                 navigationObservers.set(manager, stop);
                 cleanupFns.push(() => {stop(); navigationObservers.delete(manager);});
             }
@@ -965,7 +972,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
                         console.error('[Shell] Workspace visibility failed', error);
                 });
     }, {signal: navigationSignal});
-    const entryResource = (id: string) => isProjectWorkspace(id) ? '/' : managerCache.get(id)?.getActiveResourceId() ?? null;
+    const entryResource = (id: string) => managerCache.get(id)?.getActiveResourceId() ?? null;
 
     const navigateWorkspace = async (targetId: string): Promise<void> => {
         rememberCurrentPage();
@@ -1038,8 +1045,10 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
     if (options.startPage) cleanupFns.push(installStartPage(workspaces, navigationSignal, id => {void navigateWorkspace(id);}));
     const initialRoute = parseWorkspaceHash(location.hash, resolvedDefault);
     const initWs = resolveTarget(initialRoute.slug, initialRoute.resource);
-    const mobileRoot = initialMobile && isProjectWorkspace(initWs) && initialRoute.resource === '/';
-    const initialLoad = performNavigation(initWs, mobileRoot ? undefined : initialRoute.resource, initialRoute.slug);
+    const projectLanding = isProjectWorkspace(initWs) && initialRoute.resource === '/';
+    const first = initialMobile ? undefined : opened?.initialTags?.rows.find(row => row.kind !== 'directory')?.path;
+    const mobileRoot = initialMobile && projectLanding;
+    const initialLoad = performNavigation(initWs, projectLanding ? first : initialRoute.resource, initialRoute.slug);
     const initialRevision = navigationRevision;
     options.onShellReady?.();
     await initialLoad;
@@ -1047,7 +1056,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
         ? {unread: opened?.initialUnreadNotifications ?? options.initialRead?.unreadNotifications?.value, read: backend.events.notificationSummary.bind(backend.events),
             subscribe: (opened?.sharedEventHints || options.applicationEventSource) && applicationEvents
                 ? applicationEvents.subscribeNotificationCount.bind(applicationEvents) : undefined} : undefined;
-    cleanupFns.push(installAssistantMenu({services, backend, events:applicationEvents, notificationBadge, documents: uiDocs, signal: navigationSignal,
+    cleanupFns.push(installAssistantMenu({services, backend, readAssistant: options.readAssistant, events:applicationEvents, notificationBadge, documents: uiDocs, signal: navigationSignal,
         current: () => {
             const workspace = reverseRouteMap[visibleWorkspaceId ?? ''] ?? resolvedDefault;
             const resource = managerCache.get(visibleWorkspaceId ?? '')?.getActiveResourceId() ?? '';
@@ -1190,7 +1199,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
 /** Keep data-only workspaces independent of model and tool catalogs on subsequent navigations. */
 function needsCatalogs(workspace: WorkspaceConfig, resourceId?: string): boolean {
-    if (workspace.type === 'chat') return !isNativeConversationRoute(resourceId);
+    if (workspace.type === 'chat') return !isNativeConversationRoute(resourceId) && resourceTarget(resourceId ?? '')?.kind !== 'project-draft';
     if (workspace.type === 'twin') return !initialTwinRequest(resourceId);
     return !['kanban', 'mail', 'calendar'].includes(workspace.type ?? '') && !isFileWorkspace(workspace.slug);
 }

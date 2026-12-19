@@ -2,7 +2,7 @@ import { createStartupStatus } from './client/startup-status';
 import {authenticatedStartupFetch, connectApplication} from './client/application-connection';
 import {isDirectPage} from './client/initial-view';
 import {authenticatedUserHint} from './client/identity';
-import {initialReadRequest, parseWorkspaceHash} from '@nestos/app-shell/startup';
+import {pageRefresh, parseWorkspaceHash} from '@nestos/app-shell/startup';
 import {readPageStartup} from '@nestos/app-transport/http/startup';
 import {installStartupNavigation} from './client/startup-navigation';
 import {preloadBrowserEditor} from 'nestos-web/preload';
@@ -21,7 +21,7 @@ function startDirectPage(route: {slug: string; resource?: string}) {
     window.addEventListener('pagehide', event => {if (!event.persisted) abort.abort();}, {signal: abort.signal});
     const appBus = createBrowserAppBus(fetcher, abort.signal);
     abort.signal.addEventListener('abort', () => {void appBus.bus.close();}, {once: true});
-    const request = initialReadRequest(route);
+    const request = pageRefresh(route, false).content.read!;
     const result = readPageStartup(appBus.bus, route.slug, request, abort.signal).then(data => {
         performance.mark('nestos:data-ready'); return data;
     });

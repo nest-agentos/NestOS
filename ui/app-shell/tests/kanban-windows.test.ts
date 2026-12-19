@@ -310,14 +310,13 @@ it('defaults the Kanban entry to decisions and keeps an explicit task board acce
     expect(f.active().querySelector('[data-context=board]')?.getAttribute('aria-current')).toBe('page');
 });
 
-it('keeps the catalog for multiple boards and opens its selection on decisions', async () => {
+it('opens the first visible board and keeps other boards available in the sidebar', async () => {
     const seed = await fixture('/board/b');
     await seed.service.create({id: 'second', title: 'Second', scope: {kind: 'system'}, members: [{kind: 'human', id: 'admin', responsibility: 'Work', roles: ['coordinator', 'worker']}]});
     const f = await fixture('/', seed);
     const view = f.active();
-    expect(f.workbench.getActiveResourceId()).toBe('/');
-    f.active().querySelector<HTMLButtonElement>('[data-board=b]')!.click();
-    await vi.waitFor(() => expect(f.workbench.getActiveResourceId()).toBe('/board/b/@decision'));
+    expect(f.workbench.getActiveResourceId()).toBe('/board/b/@decision');
+    expect(f.sidebar.textContent).toContain('Second');
     await idle(f.active); expect(f.active().querySelector('.kanban__decision-table')).not.toBeNull();
     expect(f.active()).toBe(view);
     expect(f.registry.items().map(item => item.id)).toEqual(['/board/b/@decision']);

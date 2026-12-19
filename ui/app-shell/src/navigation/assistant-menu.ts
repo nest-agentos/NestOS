@@ -27,6 +27,7 @@ interface Options {
     documents: Pick<VfsJsonStore, 'read' | 'write' | 'flush'>;
     current(): {workspace: string; resource: string; title: string}; navigate(target: {target: string; resourceId?: string}): Promise<void>;
     events?:{subscribe(listener:(events:readonly ApplicationEventFact[])=>void):()=>void};
+    readAssistant?: import('../types').AppOptions['readAssistant'];
     notificationBadge?: {unread?: number; read?: () => Promise<{unread: number}>; subscribe?: (listener: (count: number) => void) => () => void};
     home?(): Promise<void>; openSuperadmin?(): Promise<void>; signal: AbortSignal;
 }
@@ -103,8 +104,9 @@ class AssistantMenu {
         button.className = 'assistant-launcher' + (mobile ? ' app-nav-btn' : ''); if (mobile) navigationItem(button); button.setAttribute('aria-haspopup', 'dialog'); button.setAttribute('aria-expanded', 'false');
         button.innerHTML = `<span class="assistant-launcher__icon">${this.icon('assistant', 'nav')}<span class="assistant-launcher__count" data-assistant-count>…</span></span><span class="assistant-launcher__label">${escape(label('nav'))}</span>`;
         button.addEventListener('click', () => {
-            void this.ensureState();
-            this.origin = button; this.all = false; this.render(); if (!this.dialog.open) this.dialog.showModal(); button.setAttribute('aria-expanded', 'true'); this.schedule();
+            if (!this.options.readAssistant) void this.ensureState();
+            this.origin = button; this.all = false; this.render(); if (!this.dialog.open) this.dialog.showModal(); button.setAttribute('aria-expanded', 'true'); if (this.options.readAssistant && !this.reading) void this.refresh();
+            else this.schedule();
         }, {signal: this.lifetime.signal}); this.buttons.push(button); return button;
     }
     private ensureState(): Promise<void> {return this.stateLoaded ??= this.loadState();}
@@ -121,6 +123,25 @@ class AssistantMenu {
         if (this.timer || this.reading) return;
         this.timer = setTimeout(() => {this.timer = undefined; void this.refresh();}, 400);
     }
+    private async details(started: number) {
+        if (this.options.readAssistant && !this.stateLoaded) {
+            const details = await this.options.readAssistant();
+            if (!this.closed && !this.stateLoaded) {
+                this.state = readAssistantState(details.document);
+                this.stateLoaded = Promise.resolve();
+                this.ready = true;
+                this.unreadNotifications ??= details.unread;
+            }
+            return details;
+        }
+        await this.ensureState();
+        const [overview, notifications] = await Promise.all([this.options.backend.assistantOverview!(),
+            this.options.notificationBadge?.subscribe ? this.options.backend.events?.listNotifications().catch(() => {
+                this.report('notification-list', 'NOTIFICATION_LIST_FAILED', undefined, performance.now() - started);
+                return undefined;
+            }) : undefined]);
+        return {overview, notifications};
+    }
     private async refresh(): Promise<void> {
         if (this.closed || this.reading || document.hidden) return;
         this.reading = true; this.dirty = false; const started = performance.now();
@@ -130,13 +151,7 @@ class AssistantMenu {
                 if(summary)this.unreadNotifications=summary.unread;
                 return;
             }
-            await this.ensureState();
-            if (this.closed) return;
-            const [result, notifications] = await Promise.all([this.options.backend.assistantOverview!(),
-                this.options.notificationBadge?.subscribe ? this.options.backend.events?.listNotifications().catch(() => {
-                    this.report('notification-list', 'NOTIFICATION_LIST_FAILED', undefined, performance.now() - started);
-                    return undefined;
-                }) : undefined]);
+            const {overview: result, notifications} = await this.details(started);
             if (this.closed) return;
             if (notifications) this.notifications = notifications.items.filter(item => !item.read);
             const retained = this.overview.events.filter(item => result.unavailable.includes(item.source));

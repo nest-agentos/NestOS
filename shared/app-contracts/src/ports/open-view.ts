@@ -2,6 +2,8 @@ import type {ApplicationServices, ApplicationBackend} from './application-client
 import type {WorkbenchView, SessionEditorInitialData} from './session';
 
 export interface OpenViewRequest {
+    tagLanding?: 'list' | 'first';
+    modules?: import('./module-startup').StartupSelection;
     incrementalStatuses?: boolean;
     resourceId?: string;
     documents: string[];
@@ -51,6 +53,7 @@ export interface OpenedApplicationView {
     eventBaseline?: import('@nestos/vfs-core').EventCursor;
     /** Present when the journal head still matches the opening baseline. */
     initialUnreadNotifications?: number;
+    initialTags?: import('./tags').WorkbenchTagPage;
     sharedEventHints?: true;
     conversationWorkbench?: import('./conversation-workbench').ConversationWorkbenchView;
     connectionInterests?: string[];

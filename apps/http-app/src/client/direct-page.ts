@@ -1,3 +1,4 @@
+import {startupSources} from './startup-sources';
 import {workbenchHash} from '@nestos/app-contracts/routing';
 import {appBusApplicationEvents, appBusMailClient, appBusUiDocuments} from '@nestos/app-transport/http';
 import type {ApplicationClient, StartupReadResult} from '@nestos/app-contracts/services';
@@ -17,6 +18,7 @@ export function openDirectPage(route: Page, result: Promise<StartupReadResult>, 
     const ready = Promise.all([result, stylesReady(), loadPage(route, appBusMailClient(appBus), preloadThread)]).then(async ([startup, , mount]) => {
         signal.throwIfAborted();
         const close = await mount({startup, adminAudit: verifiedUser() === 'admin', events, documents: appBusUiDocuments(appBus), actions: actions.get, navigate,
+            readAssistant: startupSources(startup.modules ?? {}, appBus, signal).assistant,
             assistantOverview: () => appBus.request('assistant.overview', {})});
         if (signal.aborted) {await close(); return;}
         unmount = close;

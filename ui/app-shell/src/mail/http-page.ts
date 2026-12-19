@@ -54,7 +54,7 @@ export async function mountHttpMail(options: Options, resource?: string) {
         () => ({workspace: 'emails', resource: mail.getActiveResourceId(), title: t('mail.title')}),
         event => {if (workspaceConsumesEvent('mail', event)) mail.invalidateFromEvents(event);});
     bindMailNavigation(layout, mail, observation.signal);
-    const navigation = observeNavigationVisibility(layout, sidebar, visible => mail.setNavigationVisible(visible));
+    const navigation = observeNavigationVisibility(layout, sidebar, visible => mail.setNavigationVisible(visible), !!detail);
     return async () => {observation.close(); navigation(); mobileView(); chrome.close(); await module.dispose();};
 }
 

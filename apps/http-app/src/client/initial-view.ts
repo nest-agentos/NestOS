@@ -1,4 +1,4 @@
-import {initialReadRequest, initialViewRequest, initialWorkspaceRead, isFileWorkspace, INITIAL_CHAT_DOCUMENTS, INITIAL_NATIVE_CHAT_DOCUMENTS, parseWorkspaceHash} from '@nestos/app-shell/startup';
+import {pageRefresh, isFileWorkspace, INITIAL_NATIVE_CHAT_DOCUMENTS, parseWorkspaceHash} from '@nestos/app-shell/startup';
 import {ROUTE_ALIASES} from 'nestos-web/routes';
 import {parseSessionRoute, resolveBrowserTarget, workbenchHarnessTarget} from '@nestos/app-contracts/routing';
 
@@ -6,11 +6,11 @@ const LIGHTWEIGHT_DEFERRED_SLUGS = new Set(['kanban', 'dream', 'rooms']);
 export function isDirectPage(slug: string): boolean {return slug === 'start' || slug === 'emails';}
 export function useAppBusPageEvents(slug: string): boolean {return slug === 'kanban' || slug === 'emails' || slug === 'twin';}
 
-export function initialView(hash: string) {
+export function initialView(hash: string, level: import('@nestos/app-contracts/services').StartupLevel = 'required') {
     const route = parseWorkspaceHash(hash, 'start');
     const chat = route.slug === 'chat' || Object.hasOwn(ROUTE_ALIASES, route.slug);
     const editor = chat ? chatEditor(route.resource) : route.slug;
-    const request = chat ? initialViewRequest(INITIAL_CHAT_DOCUMENTS, route.resource) : undefined;
+    const {content: {request, read: initialRead, workspace}, sidebar} = pageRefresh(route, chat, level);
     const resourceId = editor === 'chat' ? request?.resourceId : undefined;
     const isRemoteChat = Boolean(resourceId && (workbenchHarnessTarget(resourceId) || resolveBrowserTarget(resourceId).kind === 'remote'));
     const isFileOrLightweightRoute =
@@ -20,13 +20,9 @@ export function initialView(hash: string) {
     // Hosted pages acquire their baseline and authenticated identity in the bootstrap reply.
     const pageInView = !chat && !isDirectPage(route.slug);
     const deferEvents = chat || pageInView || useAppBusPageEvents(route.slug);
-    const initialRead = chat ? undefined : initialReadRequest(route);
-    // Twin source settings can request model connections without leaving their workspace.
-    // The project draft factory waits for catalogs before mounting its composer.
-    const draft = resourceId && !isRemoteChat && resolveBrowserTarget(resourceId).kind === 'project-draft';
-    const deferCatalogs = !!initialRead?.twin || (editor === 'chat' && !draft) || isRemoteChat || isFileOrLightweightRoute || route.slug === 'emails';
+    const deferCatalogs = level === 'required' && (!!initialRead?.twin || editor === 'chat' || isFileOrLightweightRoute || route.slug === 'emails');
     if (request && isRemoteChat) request.documents = INITIAL_NATIVE_CHAT_DOCUMENTS;
-    return {workspace: initialWorkspaceRead(route), deferEvents, deferCatalogs, pageInView, page: route.slug,
+    return {workspace, sidebar, deferEvents, deferCatalogs, pageInView, page: route.slug,
         initialRead, request, editor: isRemoteChat ? 'native' : editor};
 }
 

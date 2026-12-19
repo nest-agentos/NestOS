@@ -30,7 +30,15 @@ export class OpenedViewProjection {
         this.opening = opening && overlay(opening, {
             subscribe: async listener => this.subscribeEvents(listener),
         });
+        let tags = view.initialTags;
         this.backend = overlay(backend, {
+            ...(tags && backend.readWorkbenchTags && {readWorkbenchTags: (query: import('@nestos/app-contracts/services').WorkbenchTagQuery) => {
+                const page = tags;
+                tags = undefined;
+                if (page && !query.query && !query.cursor && !query.familyParent && !query.archived && query.kind === 'all'
+                    && query.attentionOnly === 'all' && !query.selectedTagIds?.length && query.selectedTagId === '@all') return Promise.resolve(page);
+                return backend.readWorkbenchTags!(query);
+            }}),
             ...(backend.events && view.sharedEventHints && {events: overlay(backend.events, {onChange: listener => this.subscribeApplicationEvents(listener)})}),
             workbenchView: settings => {const ready = this.prepared; this.prepared = undefined; return ready ? Promise.resolve(ready) : backend.workbenchView(settings);},
             taskAttachment: async (id, key) => {

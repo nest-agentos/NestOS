@@ -24,7 +24,8 @@ export async function createHostedView(runtime: ApplicationRuntime, configuratio
         terminalDirectory ? new TerminalStore(terminalDirectory) : undefined, modules, allowHostTerminals) : undefined;
     try {
         const root: HostedApplicationClient = { ...client, backend: {...client.backend, serverTerminals: terminals, remoteTerminals}, services: { ...client.services, startBackground: undefined },
-            flowLibrary: createNestosFlowLibrary(), fileTemplates: { agent: JSON.stringify(createNestosLlmPresets().agents, null, 2) } };
+            get flowLibrary() {return createNestosFlowLibrary();},
+            get fileTemplates() {return {agent: JSON.stringify(createNestosLlmPresets().agents, null, 2)};} };
         return { root, prepare: (peer, domains) => prepareSnapshots(peer, root.services, domains, runtime.projects.remoteMounts?.mountedProjectIds() ?? []),
             close: async () => { try { await Promise.all([terminals?.dispose(), remoteTerminals?.dispose()]); } finally { await view.close(); } } };
     } catch (error) { await Promise.all([terminals?.dispose(), remoteTerminals?.dispose()]); await view.close(); throw error; }
