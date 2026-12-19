@@ -130,7 +130,7 @@ export interface ISessionRepository extends SessionDeletionStore {
     listSummariesInFolder?(folder: string | null): Promise<SessionSummary[]>;
     listChildSummaries?(parentSessionId: string): Promise<SessionSummary[]>;
     /** Read an ordered metadata page without scanning other Session summaries. */
-    listActiveRootWindow?(folders: string[], limit: number): Promise<SessionSummary[] | undefined>;
+    listActiveRootWindow?(folders: string[], limit: number, before?: number): Promise<SessionSummary[] | undefined>;
     listSummaryPage(folder: string | null, options: {cursor?: string; limit: number; agentId?: string; includeParentTitles?: boolean; rootsOnly?: boolean}): Promise<{items: SessionSummary[]; nextCursor?: string}>;
     /** Delete a Session and its owned storage. */
     deleteSession(sessionId: string): Promise<void>;

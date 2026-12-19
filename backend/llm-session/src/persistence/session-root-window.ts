@@ -29,16 +29,20 @@ export async function prepareRootWindow(fs: IFileSystem) {
     return current?.keyPrefix === schema.keyPrefix && current.version === schema.version;
 }
 
-export async function readRootWindow(tx: ISeqFileReadTransaction, folders: string[], limit: number) {
+export async function readRootWindow(tx: ISeqFileReadTransaction, folders: string[], limit: number, before?: number) {
     if (!tx.ioctl || folders.length > 100) return;
     if (!folders.length) return [];
+    const window = before === undefined ? limit : limit + 8;
     const query: SeqRowQuery = {
-        select: ['updatedAt'], limit: limit + 1, orderBy: [recent],
+        select: ['updatedAt'], limit: window + 1, orderBy: [recent],
         where: {and: [{column: 'folder', op: 'in', values: folders}, {column: 'archivedAt', op: 'eq', value: null}]},
     };
+    if (before !== undefined) query.where = {and:[query.where!,{column:'updatedAt',op:'lte',value:before}]};
     const {rows} = await tx.ioctl(NAVIGATION_PATH, 'seq.rows.query.v1', query) as SeqRowPage;
     // Browser path ordering is host-specific. Never split a tie at the SQL boundary.
-    if (rows.length > limit && rows[limit]!.values.updatedAt === rows[limit - 1]!.values.updatedAt) return;
-    const items = await readNavigationKeys(tx, rows.slice(0, limit).map(row => row.key), true);
+    if (rows.length > window && rows[window]!.values.updatedAt === rows[window - 1]!.values.updatedAt) return;
+    // Leave room for the host to drop all equal-time predecessors without exhausting the page.
+    if (rows.length > window && before !== undefined && rows[window - limit]!.values.updatedAt === before) return;
+    const items = await readNavigationKeys(tx, rows.slice(0, window).map(row => row.key), true);
     return items.some(item => item.moving) ? undefined : items;
 }

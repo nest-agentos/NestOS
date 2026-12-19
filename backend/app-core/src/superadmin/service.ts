@@ -103,7 +103,7 @@ import type {KanbanActivityQuery} from './kanban-activity';
 
 import { isSuperadminSessionFolder, LEGACY_SUPERADMIN_TITLE, SUPERADMIN_INSTRUCTIONS, SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 import {readSessionHistory, SESSION_HISTORY_LIMIT} from './session-history';
-import {localSessionAccess} from './session-access';
+import {localSessionAccess,localSessionBindings} from './session-access';
 
 export { SUPERADMIN_SESSIONS_FOLDER } from './session-context';
 
@@ -1164,6 +1164,11 @@ export class SuperadminService implements SuperadminPort {
     }
 
     /** Authorize a read without projecting a title or rereading the binding verified by the authorizer. */
+    async [localSessionBindings](ids:string[]) {
+        await this.authorizer.require({capability:'view',operation:'superadmin.session.list'});
+        return this.store.ownedSessionIds(this.hostPort.actorId,ids);
+    }
+
     async [localSessionAccess](sessionId: string, manifest?: ConversationManifest): Promise<void> {
         if (!sessionId) throw new FSError('EINVAL', 'A superadmin session identity is required');
         const revision = await this.requireSessionView(sessionId);

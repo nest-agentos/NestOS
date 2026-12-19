@@ -39,6 +39,12 @@ it('filters older sessions in each project, merges bounded pages and excludes ac
     expect(unfiltered.facets?.tags).toContain('Archive review');
     const unfilteredNext = await read({...filters, cursor: unfiltered.cursor});
     expect(unfilteredNext.rows).toHaveLength(50);
+    expect(summaryPage).not.toHaveBeenCalled();
+    const last = await read({...filters, cursor:unfilteredNext.cursor});
+    const all = [...unfiltered.rows,...unfilteredNext.rows,...last.rows];
+    expect(all).toHaveLength(135);
+    expect(new Set(all.map(row => row.key)).size).toBe(135);
+    expect(last.cursor).toBeUndefined();
     expect(new Set([...unfiltered.rows, ...unfilteredNext.rows].map(row => row.key)).size).toBe(100);
 
     const query = {...filters, query: '数字分身'};

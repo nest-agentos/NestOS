@@ -94,6 +94,17 @@ export class SuperadminStore {
         if (await tx.getEntry(SUPERADMIN_STATE_PATH, key) !== null) await tx.deleteEntry(SUPERADMIN_STATE_PATH, key);
     }
 
+    async ownedSessionIds(ownerId:string, ids:string[]) {
+        await this.ensureReady();
+        const rows = await this.fs.meta.seq!.getEntries(SUPERADMIN_STATE_PATH,ids.map(id=>SESSION_PREFIX+id));
+        return new Set(ids.filter(id=>{
+            const raw=rows[SESSION_PREFIX+id];
+            if (!raw) return false;
+            const binding=JSON.parse(raw) as SuperadminSessionBinding;
+            return binding.sessionId===id && binding.ownerId===ownerId && binding.archivedAt===undefined;
+        }));
+    }
+
     async listSessions(ownerId?: string): Promise<SuperadminSessionBinding[]> {
         const rows = await this.scanPrefix<SuperadminSessionBinding>(SESSION_PREFIX);
         return rows

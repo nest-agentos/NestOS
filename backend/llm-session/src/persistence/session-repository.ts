@@ -395,13 +395,25 @@ export class SessionRepository implements ISessionRepository {
     async listSummariesInFolder(folder: string | null): Promise<SessionSummary[]> {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
         const normalized = normalizeFolderPath(folder);
-        if (await this.fs.meta.seq!.getEntry(FOLDERS_PATH, NAVIGATION_VERSION) !== NAVIGATION_SCHEMA)
-            return (await this.listSummaries()).filter(session => (session.folder ?? null) === normalized);
-        const rows: SessionSummary[] = [];
-        await this.fs.meta.seq!.walkEntries(FOLDERS_PATH, entry => { rows.push(JSON.parse(entry.value)); return true; },
-            { keyPrefix: navigationPrefix(normalized) });
-        const moving = await this.pendingStorageSessionIds();
-        return rows.filter(row => !moving.has(row.id)).sort((a, b) => b.updatedAt - a.updatedAt);
+        const seq = this.fs.meta.seq!;
+        const read = async (tx:ISeqFileReadTransaction) => {
+            const rows:SessionSummary[] = [];
+            const keyPrefix=navigationPrefix(normalized);
+            await tx.walkEntries(FOLDERS_PATH, entry=>{
+                const row=decodeNavigationSummary(entry.value);
+                if ((row.folder??null)!==normalized || entry.key!==keyPrefix+row.id)
+                    throw new FSError('EIO','Invalid navigation identity');
+                rows.push(row);
+                return true;
+            },{keyPrefix});
+            const keys=rows.flatMap(row=>['moving/'+row.id,sessionDeletionKey(row.id)]);
+            const flags=await tx.getEntries(FOLDERS_PATH,[NAVIGATION_VERSION,...keys]);
+            if (flags[NAVIGATION_VERSION]!==NAVIGATION_SCHEMA) return;
+            return rows.filter(row=>!Object.hasOwn(flags,'moving/'+row.id) && !Object.hasOwn(flags,sessionDeletionKey(row.id)));
+        };
+        const rows=await (seq.readTransaction?seq.readTransaction(read,FOLDERS_PATH):seq.transaction!(read));
+        if (!rows) return (await this.listSummaries()).filter(session=>(session.folder??null)===normalized);
+        return rows.sort((a,b)=>b.updatedAt-a.updatedAt);
     }
     async listChildSummaries(parentSessionId: string): Promise<SessionSummary[]> {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
@@ -417,12 +429,12 @@ export class SessionRepository implements ISessionRepository {
         return rows.filter(row => !moving.has(row.id)).sort((a, b) => b.updatedAt - a.updatedAt || a.id.localeCompare(b.id));
     }
     private rootIndex = false;
-    async listActiveRootWindow(folders: string[], limit: number) {
+    async listActiveRootWindow(folders: string[], limit: number, before?: number) {
         if (this.closed) throw new FSError('EACCES', 'Session repository is closed');
         if (!this.rootIndex) return;
         if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new FSError('EINVAL', 'Invalid window size');
         const seq = this.fs.meta.seq!;
-        const read = (tx: ISeqFileReadTransaction) => readRootWindow(tx, folders, limit);
+        const read = (tx: ISeqFileReadTransaction) => readRootWindow(tx, folders, limit, before);
         const rows = await (seq.readTransaction ? seq.readTransaction(read, FOLDERS_PATH) : seq.transaction!(read));
         const allowed = new Set(folders);
         return rows?.map(({raw, id, hasChildren}) => {

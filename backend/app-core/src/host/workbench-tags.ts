@@ -74,7 +74,7 @@ async function prepareSources(input: Omit<Context, 'legacy'>, projects: ProjectS
     const store = new SeqProjectTagStore(fs), legacy = readLegacy(documents[RESOURCE_TAGS_DOCUMENT]);
     const targets = query.cursor ? scoped : allowed;
     const [roots,readers] = await Promise.all([
-        firstRootWindow(input, scoped.flatMap(project => groups.get(project.path) ?? []), operationId),
+        rootWindow(input, scoped.flatMap(project => groups.get(project.path) ?? []), operationId),
         store.navigationReaders(targets.map(project => project.project.id)).catch(error => {
             log.warn('workbench.tags.page', {operationId, stage: 'tag-index', result: 'fallback', code: failure('', error).code});
             return undefined;
@@ -229,21 +229,24 @@ interface Context {
     legacy: LegacyTags;
 }
 
-async function firstRootWindow(context: Omit<Context, 'legacy'>, folders: string[], operationId: string) {
+async function rootWindow(context: Omit<Context, 'legacy'>, folders: string[], operationId: string) {
     const started = performance.now();
     const {query, repository, selection, tokens} = context;
-    if (query.cursor || query.archived || query.attentionOnly !== 'all' || tokens.length || selection.userTags.length
+    if (query.archived || query.attentionOnly !== 'all' || tokens.length || selection.userTags.length
         || selection.untagged || !['session', 'all'].includes(query.kind) || !repository.listChildSummaries) return;
     const allowed = folders.filter(folder => !isManagementFolder(folder));
     // Leave a candidate beyond the merged page so continuation is observable even with only local roots.
-    const rows = await repository.listActiveRootWindow?.(allowed, batchSize + 2).catch(error => {
+    const rows = await repository.listActiveRootWindow?.(allowed, batchSize + 2, context.boundary?.activityAt).catch(error => {
         log.warn('workbench.tags.page', {operationId, stage: 'root-window', result: 'fallback',
             code: failure('', error).code, durationMs: Math.round(performance.now() - started)});
         return undefined;
     });
     if (!rows) return;
     const groups = new Map(allowed.map(folder => [folder, [] as SessionSummary[]]));
-    for (const row of rows) groups.get(row.folder!)!.push(row);
+    for (const row of rows) {
+        const key = {activityAt:row.updatedAt, orderKey:folderBrowserPath(row.folder) + '/' + row.id};
+        if (!context.boundary || compare(key,context.boundary)>0) groups.get(row.folder!)!.push(row);
+    }
     return groups;
 }
 
@@ -363,7 +366,7 @@ function localSource(repository: ISessionRepository, project: ProjectFolder, fol
 
 function localRootSource(repository: ISessionRepository, project: ProjectFolder, folder: string, initial?: SessionSummary[]): Source {
     return {id: sourceId(project, 'roots:' + folder), cursorAfter: item => item.after!, async read(cursor) {
-        if (initial && !cursor) return {nodes: initial.map(item => localRow(project, item))};
+        if (initial) return {nodes: initial.map(item => localRow(project, item))};
         const {items, nextCursor} = await repository.listSummaryPage(folder, {cursor, limit: batchSize, rootsOnly: true, includeParentTitles: false});
         return {nodes: items.map(item => localRow(project, item)), nextCursor};
     }};

@@ -7,8 +7,10 @@ import {isSuperadminSessionFolder} from './session-context';
 import {deletionBatchIds, rejectedDeletion, reportDeletionFailure, requestSessionDeletions, type DeletionDiagnosticSink} from '@nestos/llm-session';
 
 /** Only the local host can supply a manifest it just read. This hook is not part of the RPC port. */
+export const localSessionBindings = Symbol('superadmin.session.bindings');
 export const localSessionAccess = Symbol('superadmin.session.access');
 type ManagementAccess = SuperadminPort & {
+    [localSessionBindings]?(ids:string[]): Promise<Set<string>>;
     [localSessionAccess]?(sessionId: string, manifest?: ConversationManifest): Promise<void>;
 };
 
@@ -92,12 +94,12 @@ export function protectManagementRepository(repository: ISessionRepository, mana
                 const canView = (await management.capabilities()).canView;
                 return rows.filter(row => isManagementFolder(row.path) ? canView : managementProject === 'all');
             }
-            const authorized = await managementRows(management, rows);
+            const authorized = await managementRows(management, rows, method==='listSummariesInFolder');
             return managementProject === 'all' ? [...rows.filter(row => !isManagementFolder(row.folder ?? row.path)), ...authorized] : authorized;
         };
-        if (key === 'listActiveRootWindow') return async (folders: string[], limit: number) => {
+        if (key === 'listActiveRootWindow') return async (folders: string[], limit: number, before?: number) => {
             if (managementProject === true || folders.some(folder => isManagementFolder(folder))) return;
-            return target.listActiveRootWindow!(folders, limit);
+            return target.listActiveRootWindow!(folders, limit, before);
         };
         if (key === 'listSummaryPage') return async (folder: string | null, options: Parameters<ISessionRepository['listSummaryPage']>[1]) => {
             const managed = isManagementFolder(folder);
@@ -131,10 +133,12 @@ export function protectManagementRepository(repository: ISessionRepository, mana
     }});
 }
 
-async function managementRows<T extends {id?: string; folder?: string | null}>(port: SuperadminPort, rows: T[]): Promise<T[]> {
-    if (!rows.length) return rows;
-    const owned = new Set((await port.listSessions()).filter(item => item.archivedAt === undefined).map(item => item.sessionId));
-    return rows.filter(row => row.id && isManagementFolder(row.folder) && owned.has(row.id));
+async function managementRows<T extends {id?: string; folder?: string | null}>(port: SuperadminPort, rows: T[], indexed=false): Promise<T[]> {
+    const candidates = rows.filter(row => row.id && isManagementFolder(row.folder));
+    if (!candidates.length) return [];
+    const local = indexed && candidates.every(row=>isSuperadminSessionFolder(row.folder)) && (port as ManagementAccess)[localSessionBindings];
+    const owned = local ? await local.call(port,candidates.map(row=>row.id!)) : new Set((await port.listSessions()).filter(item => item.archivedAt === undefined).map(item => item.sessionId));
+    return candidates.filter(row => owned.has(row.id!));
 }
 
 export async function authorizeManagementSessionRead(repository: ISessionRepository, management: SuperadminPort | undefined, id: string) {
