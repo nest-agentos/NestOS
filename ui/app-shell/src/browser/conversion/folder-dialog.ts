@@ -252,5 +252,7 @@ class BatchDialog {
 }
 
 export async function convertFolder(host:Host){
+    const {ensureLocaleDomain} = await import('@nestos/common');
+    await ensureLocaleDomain('convert');
     if(!host.signal.aborted)await new BatchDialog(host).show();
 }

@@ -265,8 +265,14 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
 
     // Workflows workspace: standalone design surface over the flows VFS module.
     const flowsFactory = options.ui.createFlowEditor({
-        inspectDependencies: backend.flowInstallations ? async (id, signal) => (await import('./configuration/flow-dependencies-dialog')).showFlowDependencies(backend.flowInstallations!, id, signal,
-            () => handleNavigationRequest({target: 'toolbox', resourceId: '/tools'})) : undefined,
+        inspectDependencies: backend.flowInstallations ? async (id, signal) => {
+            const [{showFlowDependencies}] = await Promise.all([
+                import('./configuration/flow-dependencies-dialog'),
+                import('@nestos/common').then(m => m.ensureLocaleDomain('flow')),
+            ]);
+            return showFlowDependencies(backend.flowInstallations!, id, signal,
+                () => handleNavigationRequest({target: 'toolbox', resourceId: '/tools'}));
+        } : undefined,
         sessionRepository,
         commands: commandBus,
         listConnections: async () => {
@@ -432,6 +438,7 @@ export async function initApp(options: AppOptions): Promise<AppHandle> {
             const [{createToolboxModule}, storedPreferences, uiPersistence, workbenchState] = await Promise.all([
                 import('./toolbox'), uiDocs.read(TOOLBOX_PREFERENCES_DOC), uiState.port(TOOLBOX_SCOPE),
                 windowState.port(TOOLBOX_SCOPE), executorUsage.load(),
+                import('@nestos/common').then(m => m.ensureLocaleDomain('toolbox')),
             ]);
             const module = await createToolboxModule({ services, backend, ocr, initialView: prepared?.kind === 'toolbox' ? prepared.toolbox : undefined, ui: options.ui, sidebar: sidebarEl, editor: editorEl,
                 userPermissions: options.userPermissions,

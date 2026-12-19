@@ -39,7 +39,10 @@ export function openSessionFlowOutputs(commands: ICommandBus, sessionId: string,
         if (!select.value || signal.aborted) return;
         const current = ++selection, taskId = select.value;
         try {
-            const {DagWorkbench} = await import('../components/DagWorkbench');
+            const [{DagWorkbench}] = await Promise.all([
+                import('../components/DagWorkbench'),
+                import('@nestos/common').then(m => m.ensureLocaleDomain('flow')),
+            ]);
             if (current !== selection || signal.aborted || !dialog.open || taskId !== select.value) return;
             workbench ??= new DagWorkbench(body, {commands, readOnly: true, hideBackButton: true, backLabel: t('flow.transcript.close'),
                 onModeChange: mode => { if (mode === 'design') dialog.close(); }});

@@ -53,7 +53,9 @@ export function createTwinWindows(options: WindowOptions, services: Pick<Applica
     });
 }
 
-export function createPage(host: import('../workspaces/page-entry').PageHost) {
+export async function createPage(host: import('../workspaces/page-entry').PageHost) {
+    const {ensureLocaleDomain} = await import('@nestos/common');
+    await ensureLocaleDomain('twin');
     const {sidebar, editor, windows, initialResource, selected, initialRead, sharedEvents} = host;
     return createTwinWindows({sidebar, editor, windows, initialResource, selected, initialRead, sharedEvents}, host.services, host.backend, host.own);
 }

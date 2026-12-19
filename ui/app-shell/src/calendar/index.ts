@@ -5,7 +5,7 @@ import type {CalendarSnapshot} from '@nestos/app-contracts/services';
 import {copyText} from '@nestos/ui-common';
 import {dateKey, matchesCalendarQuery, onDay, parseDateKey, shiftDate, type CalendarEvent, type CalendarViewMode} from './model';
 import {calendarSidebar, label, renderCalendarMain} from './view';
-import {t} from '@nestos/common';
+import {ensureLocaleDomain,t} from '@nestos/common';
 import {afterPaint} from '../lifecycle/after-paint';
 import type {PageHost} from '../workspaces/page-entry';
 import {createPageWindows} from '../workspaces/page-windows';
@@ -14,6 +14,7 @@ import {createCalendarAiHandler, buildCalendarAiRequest, type CalendarAiAction, 
 export {createCalendarAiHandler, type CalendarAiAction, type CalendarAiHandler, type CalendarAiRequest} from './ai';
 
 export async function createPage(host: PageHost) {
+    await ensureLocaleDomain('calendar');
     const {sidebar, editor, windows, initialResource, selected, services, backend, navigate} = host;
     const view = host.initialCalendar ?? await backend.calendarView();
     host.own(() => view.dispose());

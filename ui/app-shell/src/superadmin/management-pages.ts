@@ -1,8 +1,9 @@
-import {t} from '@nestos/common';
+import {ensureLocaleDomain,t} from '@nestos/common';
 import {setManagementArchive} from './archive';
 import {mountManagementConfirmations, type ManagementPanels} from './workbench-panels';
 
 export async function mountManagementArchive(root: HTMLElement, options: ManagementPanels, open: (id: string) => Promise<void>, report: (error: unknown) => void) {
+    await ensureLocaleDomain('superadmin');
     const list = document.createElement('ul');
     list.className = 'superadmin__list';
     const refresh = async () => {
@@ -24,6 +25,7 @@ export async function mountManagementArchive(root: HTMLElement, options: Managem
 }
 
 export async function mountManagementPage(root: HTMLElement, id: 'resources' | 'schedules', options: ManagementPanels, report: (error: unknown) => void) {
+    await ensureLocaleDomain('superadmin');
     const confirmation = mountManagementConfirmations(root, options, null, report);
     const body = document.createElement('div');
     body.className = 'superadmin__pane';

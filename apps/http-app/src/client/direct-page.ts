@@ -31,7 +31,10 @@ type Options = Parameters<typeof import('@nestos/app-shell/http-start').mountHtt
 
 async function loadPage(route: Page, client: ReturnType<typeof appBusMailClient>, preloadThread: boolean) {
     if (route.slug === 'emails') {
-        const {mountHttpMail, preloadMailThreadReader} = await import('@nestos/app-shell/http-mail');
+        const [{mountHttpMail, preloadMailThreadReader}] = await Promise.all([
+            import('@nestos/app-shell/http-mail'),
+            import('@nestos/common').then(m => m.ensureLocaleDomain('mail')),
+        ]);
         if (preloadThread) void preloadMailThreadReader().catch(() => {});
         return (options: Options) => mountHttpMail({...options, client, onContentSelection: selectionHandler(options.actions)}, route.resource);
     }

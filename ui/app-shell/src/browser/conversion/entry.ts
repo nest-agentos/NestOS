@@ -13,7 +13,12 @@ export function conversionActions(run?:ConvertFile,folderProperties?:(id:string)
                 const visible=!!target&&!target.readOnly&&!target.disabled&&accept(target);
                 return {visible,enabled:visible};
             },
-            run:async({target})=>{if(target)await execute(target.id);}});
+            run:async({target})=>{
+                if(!target)return;
+                const {ensureLocaleDomain}=await import('@nestos/common');
+                await ensureLocaleDomain('convert');
+                await execute(target.id);
+            }});
     };
     const directory=(node:BrowserNode)=>node.kind==='directory';
     if(run){

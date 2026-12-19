@@ -3632,7 +3632,10 @@ export class SessionWorkbench implements WorkspaceController {
                 return this.mountRoomChain(tab,{projectId,chain:true,chainId:roomId,branchId:view.branch.branchId},owner,load,view);
             }
         }
-        const {RoomPage} = await load.read(() => import('../rooms/page'));
+        const [{RoomPage}] = await load.read(() => Promise.all([
+            import('../rooms/page'),
+            import('@nestos/common').then(m => m.ensureLocaleDomain('room')),
+        ]));
         const page = new RoomPage({...this.roomOptions(route.projectId,owner),roomId:route.roomId,initial});
         this.roomPages.set(tab.id, page);
         this.active = tab.id;
@@ -3665,14 +3668,20 @@ export class SessionWorkbench implements WorkspaceController {
     }
     private async mountRoomChain(tab: WorkbenchTab<RetainedEditor>, route: RoomRoute, owner: ProjectFolder, load: ViewLoad,
         initial?:Awaited<ReturnType<RoomWorkflowOperatorPort['readBranch']>>): Promise<void> {
-        const {RoomChainPage} = await load.read(() => import('../rooms/chain-page'));
+        const [{RoomChainPage}] = await load.read(() => Promise.all([
+            import('../rooms/chain-page'),
+            import('@nestos/common').then(m => m.ensureLocaleDomain('room')),
+        ]));
         const backend = this.backend;
         if (!backend.roomChains || !backend.changeRoomChain || !backend.listRooms || !backend.roomTargets || !backend.readRoom)
             throw new Error(t('toolbox.unavailable'));
         const room=this.roomOptions(route.projectId,owner);
         const page = new RoomChainPage({...route,initial,changed:()=>this.invalidateWorkflowLists(route.projectId),openRoom:room.open,
             renderRoom: async (id, readOnly) => {
-                const {RoomPage} = await import('../rooms/page');
+                const [{RoomPage}] = await Promise.all([
+                    import('../rooms/page'),
+                    import('@nestos/common').then(m => m.ensureLocaleDomain('room')),
+                ]);
                 return new RoomPage({...room, roomId: id, readOnly, changed: () => {}});
             },
             openNative:(profile,session)=>this.openResource(remoteSessionPath(owner.path,profile,session)),backend: {blackboard:backend.blackboard,roomWorkflows:backend.roomWorkflows,roomChains: backend.roomChains, changeRoomChain: backend.changeRoomChain,
@@ -3722,7 +3731,10 @@ export class SessionWorkbench implements WorkspaceController {
             this.setRemoteFileAvailability(false);
             if (tab.value) await this.restoreEditor(tab.value);
             else {
-                const {DreamPage} = await load.read(() => import('../dream/page'));
+                const [{DreamPage}] = await load.read(() => Promise.all([
+                    import('../dream/page'),
+                    import('@nestos/common').then(m => m.ensureLocaleDomain('dream')),
+                ]));
                 const page = new DreamPage(dream.service, projects, dream.openSession, dream.openTask, dream.openDecision, owner, dream.harness);
                 this.active = id; this.previewCleanup = () => page.destroy();
                 this.tabs.context(id, owner.displayName ?? owner.name);

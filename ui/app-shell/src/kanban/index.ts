@@ -1,5 +1,5 @@
 import {deferSidebar} from '../lifecycle/page-refresh';
-import {createModuleLogger,t} from '@nestos/common';
+import {createModuleLogger,ensureLocaleDomain,t} from '@nestos/common';
 import '@nestos/kanban-ui/style.css';
 import '../styles/kanban-theme.css';
 import {folderBrowserPath} from '@nestos/app-contracts';
@@ -23,7 +23,8 @@ export function createKanbanWorkspace(options: KanbanWorkspaceOptions) {
     return {...module, workbench};
 }
 
-export function createPage(host: PageHost) {
+export async function createPage(host: PageHost) {
+    await ensureLocaleDomain('kanban');
     const {initialRead: initial, services, backend, navigate, sidebar, editor, windows, initialResource, selected} = host;
     const landing=initial?.landingDecision;
     const prepared=landing?.value ? {...landing,value:{...landing.value,boards:initial?.kanbanCatalog?.value}} : landing;

@@ -46,8 +46,8 @@ export type { HoverPreviewData } from './interfaces/IHoverPreview';
 export type { Heading } from './types/heading';
 
 // ── i18n ──
-export { t, setLocale, getLocale, translatedValues } from './i18n';
-export type { Locale, LocaleKey, LocaleStrings } from './i18n';
+export { t, setLocale, getLocale, translatedValues, ensureLocaleDomain } from './i18n';
+export type { Locale, LocaleKey, LocaleStrings, I18nDomain } from './i18n';
 export {
     SKILL_TYPE_META, MCP_TRANSPORT_ICONS,
     MODEL_CAPABILITY_META, MODEL_CATEGORY_META, STATUS_META,

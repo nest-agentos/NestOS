@@ -97,7 +97,10 @@ export const createSettingsFactory = ({ settingsService, initialAppearance, agen
             case 'cells': editor = new CellsSettingsEditor(container, cells, options); break;
             case 'cells-management': {
                 if (cellsManagement) {
-                    const {CellsManagementEditor} = await import('../editors/CellsManagementEditor');
+                    const [{CellsManagementEditor}] = await Promise.all([
+                        import('../editors/CellsManagementEditor'),
+                        import('@nestos/common').then(m => m.ensureLocaleDomain('cells')),
+                    ]);
                     editor = new CellsManagementEditor(container, cellsManagement, options, cells, userPermissions);
                 }
                 break;
